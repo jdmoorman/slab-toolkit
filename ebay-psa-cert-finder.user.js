@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eBay PSA Cert Finder
 // @namespace    https://github.com/jdmoorman/ebay-psa-cert-userscript
-// @version      0.9.1
+// @version      0.9.2
 // @description  Reads PSA cert numbers from listing photos on eBay search results and flags listings whose cert falls in your range.
 // @author       jdmoorman
 // @license      MIT
@@ -94,6 +94,16 @@
       { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
       svgEl('path', { d: 'M12 2v20' }),
       svgEl('path', { d: 'M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6' }),
+    );
+  }
+
+  function makeExternalLinkIcon() {
+    return svgEl(
+      'svg',
+      { class: 'psa-cf-ext-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+      svgEl('path', { d: 'M15 3h6v6' }),
+      svgEl('path', { d: 'M10 14 21 3' }),
+      svgEl('path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }),
     );
   }
 
@@ -1814,6 +1824,7 @@
     white-space:normal;word-break:break-word;letter-spacing:.1px}
   .psa-cf-badge[hidden]{display:none!important}
   .psa-cf-badge a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+  .psa-cf-badge a .psa-cf-ext-icon{display:inline-block;width:.82em;height:.82em;vertical-align:-.1em;margin-left:.22em;opacity:.9}
   .psa-cf-mkt-btn{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:5px;padding:0;
     width:1.35em;height:1.35em;border-radius:999px;border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.16);
     color:inherit;cursor:pointer;line-height:1;flex-shrink:0;transition:background .12s ease,border-color .12s ease}
@@ -1830,28 +1841,41 @@
   #psa-cf-mkt-pop .psa-cf-mkt-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;color:#59636e;margin-bottom:9px}
   #psa-cf-mkt-pop .psa-cf-mkt-chip{background:#eef2f6;color:#1f2328;font-weight:600;padding:2px 7px;border-radius:999px}
   #psa-cf-mkt-pop .psa-cf-mkt-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:9px}
-  #psa-cf-mkt-pop .psa-cf-mkt-cell{background:#f6f8fa;border:1px solid #d8dee4;border-radius:8px;padding:6px 5px;text-align:center}
-  #psa-cf-mkt-pop .psa-cf-mkt-cell.is-current{background:#eef6ff;border-color:#0969da}
+  #psa-cf-mkt-pop .psa-cf-mkt-cell{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:100%;box-sizing:border-box;
+    font:inherit;color:inherit;background:#f6f8fa;border:1px solid #d8dee4;border-radius:8px;padding:6px 5px;text-align:center;
+    transition:background .12s ease,border-color .12s ease}
+  #psa-cf-mkt-pop button.psa-cf-mkt-cell{cursor:pointer}
+  #psa-cf-mkt-pop button.psa-cf-mkt-cell:hover{background:#eef6ff;border-color:#54aeff}
+  #psa-cf-mkt-pop .psa-cf-mkt-cell.is-selected{background:#eef6ff;border-color:#0969da;box-shadow:inset 0 0 0 1px #0969da}
   #psa-cf-mkt-pop .psa-cf-mkt-grade{font-size:11px;font-weight:700;color:#59636e;margin-bottom:2px}
-  #psa-cf-mkt-pop .psa-cf-mkt-cell.is-current .psa-cf-mkt-grade{color:#0969da}
+  #psa-cf-mkt-pop .psa-cf-mkt-cell.is-selected .psa-cf-mkt-grade{color:#0969da}
   #psa-cf-mkt-pop .psa-cf-mkt-val{font-size:14px;font-weight:700;color:#1f2328;line-height:1.2}
   #psa-cf-mkt-pop .psa-cf-mkt-sub{display:flex;flex-direction:column;gap:1px;font-size:10.5px;color:#59636e;margin-top:3px;line-height:1.3}
-  #psa-cf-mkt-pop .psa-cf-mkt-sub-line{white-space:nowrap}
+  #psa-cf-mkt-pop .psa-cf-mkt-sub-line{white-space:nowrap;min-height:1.3em}
   #psa-cf-mkt-pop .psa-cf-mkt-others{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:9px}
   #psa-cf-mkt-pop .psa-cf-mkt-other{font-size:11px;background:#f6f8fa;border:1px solid #d8dee4;border-radius:6px;padding:2px 6px;color:#1f2328}
   #psa-cf-mkt-pop .psa-cf-mkt-other.is-current{background:#eef6ff;border-color:#0969da;font-weight:600}
   #psa-cf-mkt-pop .psa-cf-mkt-sec{font-size:11px;font-weight:700;color:#59636e;text-transform:uppercase;letter-spacing:.3px;margin:6px 0 4px}
   #psa-cf-mkt-pop .psa-cf-mkt-comps{display:flex;flex-direction:column;gap:4px;margin-bottom:9px}
-  #psa-cf-mkt-pop .psa-cf-mkt-comp{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;padding:3px 0;border-bottom:1px solid #eef1f4}
+  #psa-cf-mkt-pop .psa-cf-mkt-comp{font-size:12px;padding:4px 0;border-bottom:1px solid #eef1f4}
   #psa-cf-mkt-pop .psa-cf-mkt-comp:last-child{border-bottom:0}
-  #psa-cf-mkt-pop .psa-cf-mkt-comp a{color:#0969da;text-decoration:none;font-weight:600;white-space:nowrap}
-  #psa-cf-mkt-pop .psa-cf-mkt-comp a:hover{text-decoration:underline}
+  #psa-cf-mkt-pop .psa-cf-mkt-comp-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  #psa-cf-mkt-pop .psa-cf-mkt-comp-btn{border:0;background:transparent;padding:1px 4px;margin:-1px -4px;border-radius:4px;color:#0969da;font:600 12px/1.3 inherit;cursor:pointer;white-space:nowrap}
+  #psa-cf-mkt-pop .psa-cf-mkt-comp-btn:hover,#psa-cf-mkt-pop .psa-cf-mkt-comp-btn[aria-expanded="true"]{background:#eef6ff;text-decoration:underline}
   #psa-cf-mkt-pop .psa-cf-mkt-comp-meta{color:#59636e;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #psa-cf-mkt-pop .psa-cf-sale-drawer{margin-top:6px;padding:8px;background:#f6f8fa;border:1px solid #d8dee4;border-radius:8px}
+  #psa-cf-mkt-pop .psa-cf-sale-hero{display:flex;gap:9px;align-items:flex-start}
+  #psa-cf-mkt-pop .psa-cf-sale-img{width:72px;height:96px;object-fit:contain;background:#fff;border:1px solid #d8dee4;border-radius:6px;flex-shrink:0}
+  #psa-cf-mkt-pop .psa-cf-sale-title{font-size:12px;font-weight:700;line-height:1.3;margin-bottom:3px;word-break:break-word;color:#1f2328}
+  #psa-cf-mkt-pop .psa-cf-sale-price{font-size:13.5px;font-weight:700;color:#1f2328;margin-top:3px}
+  #psa-cf-mkt-pop .psa-cf-sale-sub{font-size:11px;color:#59636e;margin-top:2px}
+  #psa-cf-mkt-pop .psa-cf-sale-actions{margin-top:6px;display:flex;gap:6px;flex-wrap:wrap}
   #psa-cf-mkt-pop .psa-cf-mkt-msg{font-size:12.5px;color:#59636e;padding:6px 0 8px}
   #psa-cf-mkt-pop .psa-cf-mkt-foot{display:flex;gap:6px;flex-wrap:wrap;padding-top:8px;border-top:1px solid #eef1f4}
   #psa-cf-mkt-pop .psa-cf-mkt-link{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;padding:5px 9px;border-radius:6px;
     border:1px solid #d0d7de;background:#f6f8fa;color:#1f2328;text-decoration:none;cursor:pointer}
   #psa-cf-mkt-pop .psa-cf-mkt-link:hover{background:#eaeef2}
+  #psa-cf-mkt-pop .psa-cf-mkt-link .psa-cf-ext-icon{width:1em;height:1em;flex-shrink:0;opacity:.8}
   .psa-cf-badge.psa-cf-match{background:#1a7f37}
   .psa-cf-badge.psa-cf-nomatch{background:rgba(90,90,90,.7)}
   .psa-cf-badge.psa-cf-norange{background:#0969da}
@@ -1943,17 +1967,79 @@
         href: grader.certUrl(safeCert),
         target: '_blank',
         rel: 'noopener noreferrer',
-      }, safeCert));
+      }, safeCert, makeExternalLinkIcon()));
     });
   }
 
   // ---------------------------------------------------------------------------
   // On-click Market Insights (eBay /wcs/get-market-data + /wcs/get-multi-grader-pop-report)
   // ---------------------------------------------------------------------------
-  const marketCache = new Map(); // itemId -> { market, pop, authRequired, error }
+  const marketCache = new Map(); // itemId -> { done, market, pop, gradeSales, authRequired, error }
+  const PSA_GRADER_ID = '275010';
+  const PSA_GRADE_IDS = { 10: '275020', 9: '275022', 8: '275024' };
   let marketPop = null;
   let marketAnchorBtn = null;
   let marketActiveId = null;
+  let expandedSaleKey = null;
+  let selectedSalesGrade = null;
+  let wcsApolloSrt = null;
+  let wcsApolloSrtPromise = null;
+
+  const OTHER_GRADE_SALES_QUERY = `
+    query getItemDataWithListingId(
+      $listingInput: ListingV2ByIdInput!
+      $upgInput: TradingCardViewItemGuidanceInput!
+      $priceGuidanceListingsInput: PriceGuidanceListingsInput!
+      $tradingCardPriceGuidanceGraderFilter: TradingCardPriceGuidanceGraderFilter!
+    ) {
+      listingV2ById(listingInput: $listingInput) {
+        listing {
+          items {
+            itemCollectiblePriceGuidance {
+              tradingCardsOnViewItem(input: $upgInput) {
+                priceGuidanceByGradingCompany(input: $tradingCardPriceGuidanceGraderFilter) {
+                  grader { id displayName }
+                  grades {
+                    grade { id displayName }
+                    priceGuidance {
+                      listings(priceGuidanceListingsInput: $priceGuidanceListingsInput) {
+                        proofPoint {
+                          listingId
+                          title
+                          image { url }
+                          mskuDetails {
+                            recommendedTradingCardProduct { title imageUrls }
+                          }
+                          listingFormat
+                          aspects { displayName aspectValues }
+                          bestOffer
+                          bidCount
+                          quantity
+                        }
+                        price {
+                          original { amount currency }
+                          converted { amount currency }
+                        }
+                        shippingCost {
+                          original { amount currency }
+                          converted { amount currency }
+                        }
+                        soldDate
+                      }
+                      meta {
+                        totalTransactions
+                        dateWindowAppliedInDays
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
 
   function shortGraderName(name, id) {
     if (id === '275010' || /\bPSA\b|Professional\s+Sports\s+Authenticator/i.test(name || '')) return 'PSA';
@@ -2000,6 +2086,49 @@
       .trim();
     if (grader && grade) q = `${q} ${grader} ${grade}`.trim();
     return q || String(rawTitle || '').trim();
+  }
+
+  function parseMoneyField(field) {
+    const obj = field && (field.converted || field.original || field);
+    if (!obj || typeof obj !== 'object') return null;
+    const raw = obj.amount != null ? obj.amount : obj.value;
+    if (raw == null || raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? { amount: n, currency: obj.currency || 'USD' } : null;
+  }
+
+  function parseSoldListings(rows) {
+    return (Array.isArray(rows) ? rows : [])
+      .map((row) => {
+        if (!row) return null;
+        const pp = row.proofPoint || {};
+        const p = parseMoneyField(row.price);
+        const sh = parseMoneyField(row.shippingCost);
+        const mskuProd = pp.mskuDetails && pp.mskuDetails.recommendedTradingCardProduct;
+        const rawImg = (pp.image && pp.image.url) || (mskuProd && Array.isArray(mskuProd.imageUrls) && mskuProd.imageUrls[0]) || '';
+        const imgUrl = typeof rawImg === 'string' && /^https:\/\//i.test(rawImg) ? rawImg : null;
+        const aspects = Array.isArray(pp.aspects)
+          ? pp.aspects
+            .filter((a) => a && a.displayName && Array.isArray(a.aspectValues) && a.aspectValues.length)
+            .map((a) => ({ name: String(a.displayName).trim(), value: a.aspectValues.join(', ').trim() }))
+          : [];
+        return {
+          listingId: pp.listingId || null,
+          title: pp.title || (mskuProd && mskuProd.title) || '',
+          imageUrl: imgUrl,
+          soldDate: row.soldDate || '',
+          price: p ? p.amount : null,
+          currency: (p && p.currency) || (sh && sh.currency) || 'USD',
+          shipping: sh ? sh.amount : 0,
+          format: pp.listingFormat || (Number(pp.bidCount || 0) > 0 ? 'AUCTION' : ''),
+          bestOffer: !!pp.bestOffer,
+          bidCount: Number(pp.bidCount || 0),
+          quantity: Number(pp.quantity || 1),
+          aspects,
+        };
+      })
+      .filter((s) => s && (s.price != null || s.soldDate))
+      .sort((a, b) => String(b.soldDate).localeCompare(String(a.soldDate)));
   }
 
   function parseMarketPayload(json) {
@@ -2049,34 +2178,21 @@
 
     const ownPg = tc && tc.priceGuidance;
     const ownGuidance = extractGuidance(ownPg);
-    const recentSales = ((ownPg && ownPg.listings) || [])
-      .map((row) => {
-        const pp = row.proofPoint || {};
-        const p = row.price && row.price.original;
-        const sh = row.shippingCost && row.shippingCost.original;
-        return {
-          listingId: pp.listingId || null,
-          title: pp.title || '',
-          soldDate: row.soldDate || '',
-          price: p ? Number(p.amount) : null,
-          currency: (p && p.currency) || 'USD',
-          shipping: sh ? Number(sh.amount) : 0,
-          format: pp.listingFormat || '',
-          bestOffer: !!pp.bestOffer,
-          bidCount: Number(pp.bidCount || 0),
-        };
-      })
-      .filter((s) => s.price != null || s.soldDate)
-      .sort((a, b) => String(b.soldDate).localeCompare(String(a.soldDate)));
+    const recentSales = parseSoldListings(ownPg && ownPg.listings);
 
     const raw = extractGuidance(tc && tc.priceGuidanceByUngradedCondition);
     const byGrader = ((tc && tc.priceGuidanceByGradingCompany) || []).map((g) => ({
       grader: shortGraderName(g.grader && g.grader.displayName, g.grader && g.grader.id),
+      graderId: (g.grader && g.grader.id) || null,
       grades: (g.grades || [])
         .map((gr) => {
           const stats = extractGuidance(gr.priceGuidance);
           if (!stats) return null;
-          return { grade: String((gr.grade && gr.grade.displayName) || '').trim(), ...stats };
+          return {
+            grade: String((gr.grade && gr.grade.displayName) || '').trim(),
+            gradeId: (gr.grade && gr.grade.id) || null,
+            ...stats,
+          };
         })
         .filter(Boolean),
     })).filter((g) => g.grades.length);
@@ -2099,8 +2215,12 @@
     return { specTitle, byGrade, total: typeof total === 'number' ? total : null, updatedAt: psa.lastUpdatedAt || null };
   }
 
-  async function fetchJsonSameOrigin(url) {
-    const res = await fetchWithTimeout(url, { credentials: 'include', headers: { accept: 'application/json' } }, ITEM_TIMEOUT_MS);
+  async function fetchJsonSameOrigin(url, extraHeaders = {}) {
+    const res = await fetchWithTimeout(
+      url,
+      { credentials: 'include', headers: { accept: 'application/json', ...extraHeaders } },
+      ITEM_TIMEOUT_MS,
+    );
     if (res.status === 401 || res.status === 403 || /signin\.ebay\./i.test(res.url || '')) {
       return { authRequired: true };
     }
@@ -2117,7 +2237,7 @@
   async function loadMarketData(itemId, knownEpid, onUpdate) {
     const cached = marketCache.get(itemId);
     if (cached && cached.done) return cached;
-    const state = { done: false, market: null, pop: null, authRequired: false, error: null };
+    const state = { done: false, market: null, pop: null, gradeSales: new Map(), authRequired: false, error: null };
     marketCache.set(itemId, state);
 
     const fetchPop = async (epid, catId = '183454', condId = '2750') => {
@@ -2142,6 +2262,16 @@
         state.authRequired = true;
       } else {
         state.market = parseMarketPayload(mktRes.json);
+        if (state.market && state.market.ownGrader && state.market.ownGrade) {
+          state.gradeSales.set(`${state.market.ownGrader}:${state.market.ownGrade}`, {
+            done: true,
+            loading: false,
+            sales: state.market.recentSales || [],
+            windowDays: (state.market.ownGuidance && state.market.ownGuidance.windowDays) || 90,
+            authRequired: false,
+            error: null,
+          });
+        }
       }
       if (onUpdate) onUpdate(state);
       const discoveredEpid = state.market && state.market.epid;
@@ -2161,6 +2291,243 @@
     return state;
   }
 
+  function extractApolloCsrfToken(html) {
+    if (!html) return null;
+    // 1. Direct JSON / escaped JSON
+    const direct = html.match(/\\?"apolloCsrfToken\\?"\s*:\s*\\?"([^"\\]{16,})\\?"/);
+    if (direct && direct[1]) return direct[1];
+
+    // 2. React Router v7 turbo-stream (streamController.enqueue("..."))
+    let stream = '';
+    const enqueueRe = /streamController\.enqueue\(\s*("(?:\\.|[^"\\])*")\s*\)/g;
+    let m;
+    while ((m = enqueueRe.exec(html)) !== null) {
+      try {
+        stream += JSON.parse(m[1]);
+      } catch {
+        // Handle non-JSON escapes such as \' if present in JS string literals
+        try { stream += JSON.parse(m[1].replace(/\\'/g, "'")); } catch {}
+      }
+    }
+    if (stream) {
+      const values = [];
+      for (const rawLine of stream.split('\n')) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const jsonPart = /^[PE]\d+:/.test(line) ? line.slice(line.indexOf(':') + 1) : line;
+        try {
+          const parsed = JSON.parse(jsonPart);
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) values.push(item);
+          }
+        } catch {}
+      }
+      const keyIdx = values.indexOf('apolloCsrfToken');
+      if (keyIdx >= 0) {
+        const prop = `_${keyIdx}`;
+        for (const item of values) {
+          if (item && typeof item === 'object' && !Array.isArray(item) && typeof item[prop] === 'number') {
+            const val = values[item[prop]];
+            if (typeof val === 'string' && val.length >= 16) return val;
+          }
+        }
+        const next = values[keyIdx + 1];
+        if (typeof next === 'string' && /^[0-9a-f]{32,}$/i.test(next)) return next;
+      }
+    }
+
+    // 3. Fallback: adjacent turbo-stream tuple ("apolloCsrfToken","<hex>") anywhere in SSR payload
+    const adj = html.match(/\\?"apolloCsrfToken\\?"\s*,\s*\\?"([0-9a-f]{40,})\\?"/i);
+    if (adj && adj[1]) return adj[1];
+    return null;
+  }
+
+  async function getWcsApolloSrt(itemId, forceRefresh = false) {
+    if (!forceRefresh && wcsApolloSrt) return { token: wcsApolloSrt };
+    if (!forceRefresh && window.__apolloCompatClient && window.__apolloCompatClient.headers && window.__apolloCompatClient.headers.srt) {
+      wcsApolloSrt = String(window.__apolloCompatClient.headers.srt);
+      return { token: wcsApolloSrt };
+    }
+    if (wcsApolloSrtPromise) return wcsApolloSrtPromise;
+    wcsApolloSrtPromise = (async () => {
+      const url = `https://www.ebay.com/wcs/unified-module/listing-id?reload=0&pageid=4429486&eventfamily=ITM&listingid=${encodeURIComponent(itemId)}`;
+      const res = await fetchWithTimeout(url, { credentials: 'include' }, ITEM_TIMEOUT_MS);
+      if (res.status === 401 || res.status === 403 || /signin\.ebay\./i.test(res.url || '')) {
+        return { authRequired: true };
+      }
+      if (!res.ok) throw httpError(res.status, url);
+      const html = await res.text();
+      if (/Sign in to your account/i.test(html) && !html.includes('apolloCsrfToken')) {
+        return { authRequired: true };
+      }
+      const token = extractApolloCsrfToken(html);
+      if (!token) {
+        warn('apolloCsrfToken not found in unified-module HTML', {
+          len: html.length,
+          hasKey: html.includes('apolloCsrfToken'),
+          hasStream: html.includes('streamController.enqueue'),
+        });
+        throw new Error('Missing eBay insights token');
+      }
+      wcsApolloSrt = token;
+      return { token: wcsApolloSrt };
+    })().finally(() => {
+      wcsApolloSrtPromise = null;
+    });
+    return wcsApolloSrtPromise;
+  }
+
+  async function postWcsApollo(itemId, query, variables) {
+    const hadCached = !!wcsApolloSrt;
+    const attempt = async (forceRefresh) => {
+      const tok = await getWcsApolloSrt(itemId, forceRefresh);
+      if (tok.authRequired) return { authRequired: true };
+      const url = 'https://www.ebay.com/wcs/apollo';
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { accept: 'application/json', 'content-type': 'application/json', srt: tok.token },
+          body: JSON.stringify({ query, variables }),
+        },
+        ITEM_TIMEOUT_MS,
+      );
+      if (res.status === 401 || res.status === 403 || /signin\.ebay\./i.test(res.url || '')) {
+        return { authRequired: true, status: res.status };
+      }
+      if (!res.ok) throw httpError(res.status, url);
+      const ct = (res.headers && res.headers.get('content-type')) || '';
+      if (!ct.includes('json')) {
+        const txt = await res.text();
+        if (/signin|Sign in to your account/i.test(txt)) return { authRequired: true };
+        try { return { json: JSON.parse(txt) }; } catch { throw new Error('Unexpected non-JSON response'); }
+      }
+      return { json: await res.json() };
+    };
+    let res = await attempt(false);
+    if (res.authRequired && hadCached) {
+      wcsApolloSrt = null;
+      res = await attempt(true);
+    }
+    return res;
+  }
+
+  async function loadGradeRecentSales(itemId, state, target, onUpdate) {
+    if (!state || !state.market || !target) return null;
+    const key = `${target.grader}:${target.grade}`;
+    if (!state.gradeSales) state.gradeSales = new Map();
+    const existing = state.gradeSales.get(key);
+    if (existing && ((existing.done && !existing.error) || existing.loading)) return existing;
+
+    const entry = {
+      done: false,
+      loading: true,
+      sales: [],
+      windowDays: target.windowDays || 90,
+      authRequired: false,
+      error: null,
+    };
+    state.gradeSales.set(key, entry);
+    if (onUpdate) onUpdate(state);
+
+    try {
+      const graderId = String(target.graderId || PSA_GRADER_ID);
+      const gradeId = String(target.gradeId || PSA_GRADE_IDS[target.grade] || '');
+      const variables = {
+        listingInput: { listingId: String(itemId) },
+        upgInput: {
+          timeWindow: { daysToLookBack: Number(target.windowDays || 90) },
+          timezone: 'America/Los_Angeles',
+          dynamicDateRangeLookupEnabled: true,
+          sources: ['EBAY'],
+        },
+        priceGuidanceListingsInput: {
+          pagination: { maxPageSize: 5, pageIndex: 0 },
+          sortBy: 'DATE_LAST_SOLD_DESC',
+        },
+        tradingCardPriceGuidanceGraderFilter: {
+          graderGradeFilters: [{ graderId, gradeIds: [gradeId] }],
+        },
+      };
+      const res = await postWcsApollo(itemId, OTHER_GRADE_SALES_QUERY, variables);
+      if (res.authRequired) {
+        entry.authRequired = true;
+      } else {
+        const json = res.json;
+        if (json && !json.data && Array.isArray(json.errors) && json.errors.length) {
+          throw new Error((json.errors[0] && json.errors[0].message) || 'eBay GraphQL error');
+        }
+        const item0 = json && json.data && json.data.listingV2ById && json.data.listingV2ById.listing
+          && Array.isArray(json.data.listingV2ById.listing.items)
+          && json.data.listingV2ById.listing.items[0];
+        const byCo = (item0 && item0.itemCollectiblePriceGuidance
+          && item0.itemCollectiblePriceGuidance.tradingCardsOnViewItem
+          && item0.itemCollectiblePriceGuidance.tradingCardsOnViewItem.priceGuidanceByGradingCompany) || [];
+        const co = byCo.find((g) => g && g.grader && String(g.grader.id) === graderId) || byCo[0];
+        const grades = (co && co.grades) || [];
+        const gr = grades.find((x) => x && x.grade && String(x.grade.id) === gradeId) || grades[0];
+        const pg = gr && gr.priceGuidance;
+        entry.sales = parseSoldListings(pg && pg.listings);
+        const appliedDays = pg && pg.meta && Number(pg.meta.dateWindowAppliedInDays);
+        if (appliedDays > 0) entry.windowDays = appliedDays;
+      }
+    } catch (e) {
+      warn('grade sales fetch failed', itemId, key, e);
+      entry.error = (e && e.message) || 'Failed to load sales';
+    } finally {
+      entry.loading = false;
+      entry.done = !entry.error;
+      if (onUpdate) onUpdate(state);
+    }
+    return entry;
+  }
+
+  function buildSaleDrawer(sale, fallbackGrader, fallbackGrade) {
+    const aspectMap = new Map((sale.aspects || []).map((a) => [a.name.toLowerCase(), a.value]));
+    const rawGrader = aspectMap.get('professional grader');
+    const rawGrade = aspectMap.get('grade');
+    const gradedVal = aspectMap.get('graded');
+    const graderShort = rawGrader ? shortGraderName(rawGrader, null) : (fallbackGrader || null);
+    const gradeVal = rawGrade || fallbackGrade || '';
+    const condLine = graderShort && gradeVal
+      ? `Graded - ${graderShort} ${gradeVal}`
+      : graderShort
+        ? `Graded - ${graderShort}`
+        : /^no$/i.test(gradedVal || '')
+          ? 'Ungraded'
+          : '';
+
+    const total = sale.price != null ? sale.price + (sale.shipping > 0 ? sale.shipping : 0) : null;
+    const dt = fmtSoldDate(sale.soldDate);
+    const fmtTxt = sale.format === 'AUCTION'
+      ? (sale.bidCount ? `Auction · ${sale.bidCount} ${sale.bidCount === 1 ? 'bid' : 'bids'}` : 'Auction')
+      : sale.bestOffer ? 'Best Offer' : 'Buy It Now';
+    const qtyDate = [`Qty ${sale.quantity || 1}`, dt].filter(Boolean).join(' · ');
+
+    const infoChildren = [
+      el('div', { className: 'psa-cf-sale-title' }, sale.title || 'Sold listing'),
+      condLine ? el('div', { className: 'psa-cf-sale-sub' }, condLine) : null,
+      total != null ? el('div', { className: 'psa-cf-sale-price' }, fmtMoney(total, sale.currency)) : null,
+      el('div', { className: 'psa-cf-sale-sub' }, fmtTxt),
+      el('div', { className: 'psa-cf-sale-sub' }, qtyDate),
+    ];
+    if (sale.listingId) {
+      infoChildren.push(el(
+        'div',
+        { className: 'psa-cf-sale-actions' },
+        el('a', { className: 'psa-cf-mkt-link', href: `https://www.ebay.com/itm/${sale.listingId}`, target: '_blank', rel: 'noopener noreferrer' }, 'View listing on eBay', makeExternalLinkIcon()),
+      ));
+    }
+
+    const heroChildren = [];
+    if (sale.imageUrl) {
+      heroChildren.push(el('img', { className: 'psa-cf-sale-img', src: sale.imageUrl, alt: sale.title || 'Sold card photo', loading: 'lazy' }));
+    }
+    heroChildren.push(el('div', null, ...infoChildren));
+    return el('div', { className: 'psa-cf-sale-drawer' }, el('div', { className: 'psa-cf-sale-hero' }, ...heroChildren));
+  }
+
   function ensureMarketPopover() {
     if (marketPop && marketPop.isConnected) return marketPop;
     marketPop = el('div', { id: 'psa-cf-mkt-pop', hidden: true, role: 'dialog', 'aria-label': 'Card market insights' });
@@ -2173,11 +2540,15 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && marketPop && !marketPop.hidden) closeMarketPopover();
     });
-    window.addEventListener('resize', () => { if (marketPop && !marketPop.hidden) positionMarketPopover(); }, { passive: true });
+    window.addEventListener('resize', () => {
+      if (marketPop && !marketPop.hidden) positionMarketPopover();
+    }, { passive: true });
     return marketPop;
   }
 
   function closeMarketPopover() {
+    expandedSaleKey = null;
+    selectedSalesGrade = null;
     if (marketAnchorBtn) marketAnchorBtn.setAttribute('aria-expanded', 'false');
     marketAnchorBtn = null;
     marketActiveId = null;
@@ -2229,7 +2600,8 @@
       const metaParts = [];
       if (graderLabel) metaParts.push(el('span', { className: 'psa-cf-mkt-chip' }, gradeLabel ? `${graderLabel} ${gradeLabel}` : graderLabel));
       if (popData && popData.total != null) metaParts.push(el('span', null, `Total PSA Pop: ${popData.total.toLocaleString('en-US')}`));
-      const windowDays = (mkt && mkt.ownGuidance && mkt.ownGuidance.windowDays) || 90;
+      const firstGraderWin = mkt && mkt.byGrader && mkt.byGrader[0] && mkt.byGrader[0].grades[0] && mkt.byGrader[0].grades[0].windowDays;
+      const windowDays = (mkt && mkt.ownGuidance && mkt.ownGuidance.windowDays) || firstGraderWin || 90;
       metaParts.push(el('span', null, `${windowDays}d eBay sales`));
       body.push(el('div', { className: 'psa-cf-mkt-meta' }, ...metaParts));
 
@@ -2237,28 +2609,88 @@
       if (!hasAnyPrices) {
         body.push(el('div', { className: 'psa-cf-mkt-msg' }, 'No eBay Price Guide sales data found for this listing in the last 90 days.'));
       } else {
-        // 1. PSA 10 / 9 / 8 grid
+        // 1. PSA 10 / 9 / 8 grid (click any populated grade to load its recent sales on demand)
         const psaGroup = (mkt.byGrader || []).find((g) => g.grader === 'PSA');
         const psaMap = new Map((psaGroup ? psaGroup.grades : []).map((g) => [g.grade, g]));
-        const gridCells = ['10', '9', '8'].map((gr) => {
+        const activeSalesGrader = selectedSalesGrade ? selectedSalesGrade.grader : graderLabel;
+        const activeSalesGrade = selectedSalesGrade ? selectedSalesGrade.grade : gradeLabel;
+        const psaSpecs = ['10', '9', '8'].map((gr) => {
           const d = psaMap.get(gr);
           const popCount = popData && popData.byGrade && typeof popData.byGrade[gr] === 'number' ? popData.byGrade[gr] : null;
-          const isCur = graderLabel === 'PSA' && gradeLabel === gr;
-          const subs = [];
-          if (d) {
-            if (d.min != null && d.max != null && d.min !== d.max) {
-              subs.push(`${fmtMoney(d.min, d.currency)}–${fmtMoney(d.max, d.currency)}`);
-            }
-            subs.push(`${d.count} sold`);
+          let rangeTxt = null;
+          if (d && d.min != null && d.max != null) {
+            const minTxt = fmtMoney(d.min, d.currency);
+            const maxTxt = fmtMoney(d.max, d.currency);
+            if (minTxt !== maxTxt) rangeTxt = `${minTxt}–${maxTxt}`;
           }
-          if (popCount != null) subs.push(`Pop ${popCount.toLocaleString('en-US')}`);
-          return el(
-            'div',
-            { className: `psa-cf-mkt-cell${isCur ? ' is-current' : ''}` },
+          return {
+            gr,
+            d,
+            rangeTxt,
+            soldTxt: d ? `${d.count} sold` : null,
+            popTxt: popCount != null ? `Pop ${popCount.toLocaleString('en-US')}` : null,
+          };
+        });
+        const hasAnyRange = psaSpecs.some((s) => s.rangeTxt);
+        const hasAnySold = psaSpecs.some((s) => s.soldTxt);
+        const hasAnyPop = psaSpecs.some((s) => s.popTxt);
+        const gridCells = psaSpecs.map(({ gr, d, rangeTxt, soldTxt, popTxt }) => {
+          const isCur = graderLabel === 'PSA' && gradeLabel === gr;
+          const isSelected = activeSalesGrader === 'PSA' && activeSalesGrade === gr;
+          const canClick = Boolean(d || isCur);
+          const subNodes = [];
+          const pushSub = (txt) => subNodes.push(
+            el('div', { className: 'psa-cf-mkt-sub-line', 'aria-hidden': txt ? undefined : 'true' }, txt || '\u00A0'),
+          );
+          if (hasAnyRange) pushSub(rangeTxt);
+          if (hasAnySold) pushSub(soldTxt);
+          if (hasAnyPop) pushSub(popTxt);
+          const cellChildren = [
             el('div', { className: 'psa-cf-mkt-grade' }, `PSA ${gr}`),
             el('div', { className: 'psa-cf-mkt-val' }, d ? fmtMoney(d.amount, d.currency) : '—'),
-            subs.length ? el('div', { className: 'psa-cf-mkt-sub' }, ...subs.map((line) => el('div', { className: 'psa-cf-mkt-sub-line' }, line))) : null,
+            subNodes.length ? el('div', { className: 'psa-cf-mkt-sub' }, ...subNodes) : null,
+          ];
+          if (!canClick) {
+            return el('div', { className: `psa-cf-mkt-cell${isSelected ? ' is-selected' : ''}` }, ...cellChildren);
+          }
+          const cellBtn = el(
+            'button',
+            {
+              type: 'button',
+              className: `psa-cf-mkt-cell${isSelected ? ' is-selected' : ''}`,
+              'aria-pressed': String(isSelected),
+              title: isSelected
+                ? (isCur ? `Showing PSA ${gr} recent sales` : `Showing PSA ${gr} recent sales (click to return to ${graderLabel && gradeLabel ? `${graderLabel} ${gradeLabel}` : 'listing'} sales)`)
+                : `Load PSA ${gr} recent sales`,
+            },
+            ...cellChildren,
           );
+          cellBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const curEntry = state.gradeSales && state.gradeSales.get(`PSA:${gr}`);
+            if (selectedSalesGrade && selectedSalesGrade.grader === 'PSA' && selectedSalesGrade.grade === gr && !isCur && !(curEntry && curEntry.error)) {
+              selectedSalesGrade = null;
+              expandedSaleKey = null;
+              renderMarketPopover(ctx, state);
+              return;
+            }
+            const target = {
+              grader: 'PSA',
+              grade: gr,
+              graderId: (psaGroup && psaGroup.graderId) || PSA_GRADER_ID,
+              gradeId: (d && d.gradeId) || PSA_GRADE_IDS[gr] || null,
+              windowDays: (d && d.windowDays) || windowDays,
+            };
+            selectedSalesGrade = target;
+            expandedSaleKey = null;
+            renderMarketPopover(ctx, state);
+            loadGradeRecentSales(ctx.itemId, state, target, (st) => {
+              if (marketActiveId === ctx.itemId && marketPop && !marketPop.hidden) {
+                renderMarketPopover(ctx, st);
+              }
+            });
+          });
+          return cellBtn;
         });
         body.push(el('div', { className: 'psa-cf-mkt-grid' }, ...gridCells));
 
@@ -2285,45 +2717,95 @@
         }
 
         // 3. Recent sales list (up to 5)
-        if (mkt.recentSales && mkt.recentSales.length) {
-          body.push(el('div', { className: 'psa-cf-mkt-sec' }, `Recent sales${graderLabel && gradeLabel ? ` · ${graderLabel} ${gradeLabel}` : ''}`));
-          const compRows = mkt.recentSales.slice(0, 5).map((s) => {
-            const dt = fmtSoldDate(s.soldDate);
-            const fmtTxt = s.format === 'AUCTION'
-              ? (s.bidCount ? `Auction (${s.bidCount}b)` : 'Auction')
-              : s.bestOffer ? 'Best Offer' : 'Buy It Now';
-            const total = s.price != null ? s.price + (s.shipping > 0 ? s.shipping : 0) : null;
-            const totalTxt = fmtMoney(total, s.currency);
-            const right = s.listingId
-              ? el('a', { href: `https://www.ebay.com/itm/${s.listingId}`, target: '_blank', rel: 'noopener noreferrer' }, totalTxt)
-              : el('strong', null, totalTxt);
-            return el(
-              'div',
-              { className: 'psa-cf-mkt-comp' },
-              el('span', { className: 'psa-cf-mkt-comp-meta' }, `${dt || 'Sold'} · ${fmtTxt}`),
-              right,
-            );
-          });
-          body.push(el('div', { className: 'psa-cf-mkt-comps' }, ...compRows));
-        } else if (graderLabel && gradeLabel) {
-          body.push(el('div', { className: 'psa-cf-mkt-msg' }, `No ${graderLabel} ${gradeLabel} sales in the last ${windowDays} days.`));
+        const renderSalesList = (sales, saleGrader, saleGrade, saleWinDays) => {
+          const suffix = saleGrader && saleGrade ? ` · ${saleGrader} ${saleGrade}` : '';
+          if (sales && sales.length) {
+            body.push(el('div', { className: 'psa-cf-mkt-sec' }, `Recent sales${suffix}`));
+            const compRows = sales.slice(0, 5).map((s, idx) => {
+              const dt = fmtSoldDate(s.soldDate);
+              const fmtTxt = s.format === 'AUCTION'
+                ? (s.bidCount ? `Auction (${s.bidCount} ${s.bidCount === 1 ? 'bid' : 'bids'})` : 'Auction')
+                : s.bestOffer ? 'Best Offer' : 'Buy It Now';
+              const total = s.price != null ? s.price + (s.shipping > 0 ? s.shipping : 0) : null;
+              const totalTxt = fmtMoney(total, s.currency);
+              const saleKey = `${ctx.itemId}:${saleGrader || ''}:${saleGrade || ''}:${s.listingId || idx}`;
+              const isOpen = expandedSaleKey === saleKey;
+              const priceBtn = el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'psa-cf-mkt-comp-btn',
+                  title: isOpen ? 'Hide sale details' : 'Show sale details',
+                  'aria-expanded': String(isOpen),
+                },
+                totalTxt,
+              );
+              priceBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                expandedSaleKey = expandedSaleKey === saleKey ? null : saleKey;
+                renderMarketPopover(ctx, state);
+              });
+              return el(
+                'div',
+                { className: 'psa-cf-mkt-comp', title: s.title || undefined },
+                el('div', { className: 'psa-cf-mkt-comp-row' }, el('span', { className: 'psa-cf-mkt-comp-meta' }, `${dt || 'Sold'} · ${fmtTxt}`), priceBtn),
+                isOpen ? buildSaleDrawer(s, saleGrader, saleGrade) : null,
+              );
+            });
+            body.push(el('div', { className: 'psa-cf-mkt-comps' }, ...compRows));
+          } else if (saleGrader && saleGrade) {
+            body.push(el('div', { className: 'psa-cf-mkt-msg' }, `No ${saleGrader} ${saleGrade} sales in the last ${saleWinDays} days.`));
+          }
+        };
+
+        if (selectedSalesGrade) {
+          const gradeKey = `${selectedSalesGrade.grader}:${selectedSalesGrade.grade}`;
+          const gradeEntry = state.gradeSales && state.gradeSales.get(gradeKey);
+          if (!gradeEntry || gradeEntry.loading || (!gradeEntry.done && !gradeEntry.error && !gradeEntry.authRequired)) {
+            body.push(el('div', { className: 'psa-cf-mkt-sec' }, `Recent sales · ${selectedSalesGrade.grader} ${selectedSalesGrade.grade}`));
+            body.push(el('div', { className: 'psa-cf-mkt-msg' }, `Loading ${selectedSalesGrade.grader} ${selectedSalesGrade.grade} sales…`));
+          } else if (gradeEntry.authRequired) {
+            body.push(el('div', { className: 'psa-cf-mkt-msg' }, `Sign in to eBay to view ${selectedSalesGrade.grader} ${selectedSalesGrade.grade} sales.`));
+          } else if (gradeEntry.error) {
+            body.push(el('div', { className: 'psa-cf-mkt-msg' }, `Couldn't load ${selectedSalesGrade.grader} ${selectedSalesGrade.grade} sales (${gradeEntry.error}). Tap the grade above to retry.`));
+          } else {
+            renderSalesList(gradeEntry.sales, selectedSalesGrade.grader, selectedSalesGrade.grade, gradeEntry.windowDays || windowDays);
+          }
+        } else {
+          renderSalesList(mkt.recentSales, graderLabel, gradeLabel, windowDays);
         }
       }
     }
 
-    // Footer action: Card Ladder (copies clean search query to clipboard)
-    const clQuery = cleanCardQuery((popData && popData.specTitle) || displayTitle, graderLabel, gradeLabel);
-    const clBtn = el('button', { type: 'button', className: 'psa-cf-mkt-link', title: `Opens Card Ladder and copies "${clQuery}"` }, 'Card Ladder ↗');
+    // Footer actions: Cert verification link(s) + Card Ladder (copies clean search query to clipboard)
+    const footItems = [];
+    const certGraderId = (ctx.grader && GRADER_MAP[ctx.grader]) ? ctx.grader : 'PSA';
+    const certGraderObj = GRADER_MAP[certGraderId] || GRADER_MAP.PSA;
+    for (const c of ctx.certs || []) {
+      const safeCert = String(c).replace(/[^A-Za-z0-9]/g, '');
+      if (!safeCert) continue;
+      footItems.push(el(
+        'a',
+        { className: 'psa-cf-mkt-link', href: certGraderObj.certUrl(safeCert), target: '_blank', rel: 'noopener noreferrer' },
+        `${certGraderId}: ${safeCert}`,
+        makeExternalLinkIcon(),
+      ));
+    }
+    const clGrader = selectedSalesGrade ? selectedSalesGrade.grader : graderLabel;
+    const clGrade = selectedSalesGrade ? selectedSalesGrade.grade : gradeLabel;
+    const clQuery = cleanCardQuery((popData && popData.specTitle) || displayTitle, clGrader, clGrade);
+    const clBtn = el('button', { type: 'button', className: 'psa-cf-mkt-link', title: `Opens Card Ladder and copies "${clQuery}"` }, 'Card Ladder', makeExternalLinkIcon());
     clBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(clQuery).catch(() => {});
         clBtn.textContent = 'Copied query · Opening…';
-        setTimeout(() => { clBtn.textContent = 'Card Ladder ↗'; }, 1800);
+        setTimeout(() => { clBtn.replaceChildren('Card Ladder', makeExternalLinkIcon()); }, 1800);
       }
       window.open('https://app.cardladder.com/sales-history', '_blank', 'noopener,noreferrer');
     });
-    body.push(el('div', { className: 'psa-cf-mkt-foot' }, clBtn));
+    footItems.push(clBtn);
+    body.push(el('div', { className: 'psa-cf-mkt-foot' }, ...footItems));
 
     pop.replaceChildren(...body);
     positionMarketPopover();
@@ -2352,6 +2834,8 @@
         closeMarketPopover();
         return;
       }
+      expandedSaleKey = null;
+      selectedSalesGrade = null;
       if (marketAnchorBtn && marketAnchorBtn !== btn) marketAnchorBtn.setAttribute('aria-expanded', 'false');
       marketAnchorBtn = btn;
       marketActiveId = ctx.itemId;
@@ -2472,6 +2956,7 @@
         epid: rec.epid || null,
         title: rec.title,
         grader: entry && entry.c.length ? entryGrader : null,
+        certs: entry && entry.c.length ? entry.c : [],
       }));
     }
     b.className = cls ? `psa-cf-badge ${cls}` : 'psa-cf-badge';
@@ -2915,6 +3400,7 @@
           epid: epidOfUrl(location.href),
           title: pageTitle,
           grader: entry && entry.c.length ? (entry.g || 'PSA') : (specGrader && specGrader.known) || hint || null,
+          certs: entry && entry.c.length ? entry.c : [],
         }));
       }
       const belowCls = isItemBelow() ? ' psa-cf-item-below' : '';
