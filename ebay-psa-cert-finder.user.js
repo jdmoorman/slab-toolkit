@@ -1985,61 +1985,252 @@
   let wcsApolloSrt = null;
   let wcsApolloSrtPromise = null;
 
-  const OTHER_GRADE_SALES_QUERY = `
-    query getItemDataWithListingId(
-      $listingInput: ListingV2ByIdInput!
-      $upgInput: TradingCardViewItemGuidanceInput!
-      $priceGuidanceListingsInput: PriceGuidanceListingsInput!
-      $tradingCardPriceGuidanceGraderFilter: TradingCardPriceGuidanceGraderFilter!
-    ) {
-      listingV2ById(listingInput: $listingInput) {
-        listing {
-          items {
-            itemCollectiblePriceGuidance {
-              tradingCardsOnViewItem(input: $upgInput) {
-                priceGuidanceByGradingCompany(input: $tradingCardPriceGuidanceGraderFilter) {
-                  grader { id displayName }
-                  grades {
-                    grade { id displayName }
-                    priceGuidance {
-                      listings(priceGuidanceListingsInput: $priceGuidanceListingsInput) {
-                        proofPoint {
-                          listingId
-                          title
-                          image { url }
-                          mskuDetails {
-                            recommendedTradingCardProduct { title imageUrls }
-                          }
-                          listingFormat
-                          aspects { displayName aspectValues }
-                          bestOffer
-                          bidCount
-                          quantity
-                        }
-                        price {
-                          original { amount currency }
-                          converted { amount currency }
-                        }
-                        shippingCost {
-                          original { amount currency }
-                          converted { amount currency }
-                        }
-                        soldDate
-                      }
-                      meta {
-                        totalTransactions
-                        dateWindowAppliedInDays
-                      }
-                    }
-                  }
-                }
-              }
+  const OTHER_GRADE_SALES_QUERY = `query getItemDataWithListingId($includeInfo: Boolean = false, $includeItemGradePriceGuidance: Boolean = false, $includeItemGradeRecommendations: Boolean = false, $includeItemGradeMetricsTrends: Boolean = false, $includeItemGradeListings: Boolean = false, $includeOtherGradePriceGuidance: Boolean = false, $includeOtherGradeRecommendations: Boolean = false, $includeOtherGradeMetricsTrends: Boolean = false, $includeOtherGradeListings: Boolean = false, $includeUngradedCondition: Boolean = false, $includeMarketplaceListings: Boolean = false, $listingInput: ListingV2ByIdInput!, $upgInput: TradingCardViewItemGuidanceInput!, $marketplaceListingInput: PriceGuidanceMarketplaceListingsInput!, $priceGuidanceListingsInput: PriceGuidanceListingsInput!, $suggestedPriceType: SuggestedPriceType = MEDIAN_PRICE, $tradingCardPriceGuidanceGraderFilter: TradingCardPriceGuidanceGraderFilter!) {
+  listingV2ById(listingInput: $listingInput) {
+    listing {
+      ...ListingInfoFragment @include(if: $includeInfo)
+      items {
+        autoTagProduct {
+          id
+        }
+        itemCollectiblePriceGuidance {
+          tradingCardsOnViewItem(input: $upgInput) {
+            priceGuidance @include(if: $includeItemGradePriceGuidance) {
+              ...UnifiedPriceGuidanceResultFragment
+            }
+            priceGuidanceByUngradedCondition @include(if: $includeUngradedCondition) {
+              ...UnifiedPriceGuidanceOtherGradeResultFragment
+            }
+            priceGuidanceByGradingCompany(input: $tradingCardPriceGuidanceGraderFilter) @include(if: $includeOtherGradePriceGuidance) {
+              ...GraderPriceGuidanceFragment
             }
           }
         }
       }
     }
-  `;
+  }
+}
+
+fragment ListingInfoFragment on ListingV2 {
+  listingId
+  category {
+    primaryCategory {
+      id
+    }
+  }
+  photos {
+    ebayPictureUrl
+  }
+  sellerProduct {
+    title
+    epid {
+      id
+    }
+  }
+  itemCondition {
+    id
+    displayName
+    itemConditionDescriptors {
+      conditionDescriptor {
+        id
+        displayName
+      }
+      conditionDescriptorValues {
+        id
+        displayName
+      }
+    }
+  }
+}
+
+fragment UnifiedPriceGuidanceResultFragment on PriceGuidanceResult {
+  recommendations @include(if: $includeItemGradeRecommendations) {
+    fixedPrice {
+      ...PriceGuidanceSuggestionFragment
+    }
+    auction(suggestedPriceType: $suggestedPriceType) {
+      ...PriceGuidanceSuggestionFragment
+    }
+    soldPriceRange {
+      minPrice {
+        ...ConvertedPriceFragment
+      }
+      maxPrice {
+        ...ConvertedPriceFragment
+      }
+    }
+  }
+  metricsTrends @include(if: $includeItemGradeMetricsTrends) {
+    medianPrice {
+      ...ConvertedPriceFragment
+    }
+    itemSoldCount
+    soldDate
+  }
+  ... @include(if: $includeItemGradeListings) {
+    listings(priceGuidanceListingsInput: $priceGuidanceListingsInput) @skip(if: $includeMarketplaceListings) {
+      ...PriceGuidanceItemMetricFragment
+    }
+    marketplaceListings(input: $marketplaceListingInput) @include(if: $includeMarketplaceListings) {
+      ...PriceGuidanceMarketplaceListingMetricFragment
+    }
+  }
+  meta {
+    totalTransactions
+    totalUnitSold
+    totalSellers
+    dateWindowAppliedInDays
+  }
+}
+
+fragment PriceGuidanceSuggestionFragment on PriceGuidanceSuggestion {
+  suggestedPrice {
+    ...ConvertedPriceFragment
+  }
+}
+
+fragment ConvertedPriceFragment on ConvertedPrice {
+  original {
+    ...PriceFragment
+  }
+  converted {
+    ...PriceFragment
+  }
+}
+
+fragment PriceFragment on Price {
+  amount
+  currency
+}
+
+fragment PriceGuidanceItemMetricFragment on PriceGuidanceItemMetric {
+  proofPoint {
+    ...PriceGuidanceProofPointFragment
+  }
+  price {
+    ...ConvertedPriceFragment
+  }
+  shippingCost {
+    ...ConvertedPriceFragment
+  }
+  soldDate
+}
+
+fragment PriceGuidanceProofPointFragment on PriceGuidanceProofPoint {
+  listingId
+  title
+  image {
+    url
+    height
+    width
+  }
+  mskuDetails {
+    recommendedTradingCardProduct {
+      id
+      title
+      imageUrls
+    }
+    variationId
+  }
+  listingFormat
+  condition {
+    id
+    categoryId
+  }
+  aspects {
+    displayName
+    aspectValues
+  }
+  status
+  bestOffer
+  bidCount
+  quantity
+  source
+}
+
+fragment PriceGuidanceMarketplaceListingMetricFragment on PriceGuidanceMarketplaceListingMetric {
+  proofPoint {
+    ...PriceGuidanceProofPointFragment
+  }
+  price {
+    original {
+      ...AmountFragment
+    }
+    converted {
+      ...AmountFragment
+    }
+  }
+  shippingCost {
+    original {
+      ...AmountFragment
+    }
+    converted {
+      ...AmountFragment
+    }
+  }
+  soldDate
+}
+
+fragment AmountFragment on Amount {
+  value
+  currency
+}
+
+fragment GraderPriceGuidanceFragment on TradingCardPriceGuidanceGraderStats {
+  grader {
+    id
+    displayName
+  }
+  grades {
+    grade {
+      id
+      displayName
+    }
+    priceGuidance {
+      ...UnifiedPriceGuidanceOtherGradeResultFragment
+    }
+  }
+}
+
+fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
+  recommendations @include(if: $includeOtherGradeRecommendations) {
+    fixedPrice {
+      ...PriceGuidanceSuggestionFragment
+    }
+    auction(suggestedPriceType: $suggestedPriceType) {
+      ...PriceGuidanceSuggestionFragment
+    }
+    soldPriceRange {
+      minPrice {
+        ...ConvertedPriceFragment
+      }
+      maxPrice {
+        ...ConvertedPriceFragment
+      }
+    }
+  }
+  metricsTrends @include(if: $includeOtherGradeMetricsTrends) {
+    medianPrice {
+      ...ConvertedPriceFragment
+    }
+    itemSoldCount
+    soldDate
+  }
+  ... @include(if: $includeOtherGradeListings) {
+    listings(priceGuidanceListingsInput: $priceGuidanceListingsInput) @skip(if: $includeMarketplaceListings) {
+      ...PriceGuidanceItemMetricFragment
+    }
+    marketplaceListings(input: $marketplaceListingInput) @include(if: $includeMarketplaceListings) {
+      ...PriceGuidanceMarketplaceListingMetricFragment
+    }
+  }
+  meta {
+    totalTransactions
+    totalUnitSold
+    totalSellers
+    dateWindowAppliedInDays
+  }
+}`;
 
   function shortGraderName(name, id) {
     if (id === '275010' || /\bPSA\b|Professional\s+Sports\s+Authenticator/i.test(name || '')) return 'PSA';
@@ -2351,7 +2542,7 @@
     if (wcsApolloSrtPromise) return wcsApolloSrtPromise;
     wcsApolloSrtPromise = (async () => {
       const url = `https://www.ebay.com/wcs/unified-module/listing-id?reload=0&pageid=4429486&eventfamily=ITM&listingid=${encodeURIComponent(itemId)}`;
-      const res = await fetchWithTimeout(url, { credentials: 'include' }, ITEM_TIMEOUT_MS);
+      const res = await fetchWithTimeout(url, { credentials: 'include', headers: { accept: 'text/html' } }, ITEM_TIMEOUT_MS);
       if (res.status === 401 || res.status === 403 || /signin\.ebay\./i.test(res.url || '')) {
         return { authRequired: true };
       }
@@ -2366,8 +2557,9 @@
           len: html.length,
           hasKey: html.includes('apolloCsrfToken'),
           hasStream: html.includes('streamController.enqueue'),
+          hasForbbiden: html.includes('Forbbiden'),
         });
-        throw new Error('Missing eBay insights token');
+        throw new Error(html.includes('Forbbiden') ? 'eBay rejected insights token request' : 'Missing eBay insights token');
       }
       wcsApolloSrt = token;
       return { token: wcsApolloSrt };
@@ -2434,18 +2626,33 @@
     try {
       const graderId = String(target.graderId || PSA_GRADER_ID);
       const gradeId = String(target.gradeId || PSA_GRADE_IDS[target.grade] || '');
+      const listInput = {
+        pagination: { maxPageSize: 5, pageIndex: 0 },
+        sortBy: 'DATE_LAST_SOLD_DESC',
+      };
       const variables = {
+        includeInfo: false,
+        includeItemGradePriceGuidance: false,
+        includeItemGradeRecommendations: false,
+        includeItemGradeMetricsTrends: false,
+        includeItemGradeListings: false,
+        includeOtherGradePriceGuidance: true,
+        includeOtherGradeRecommendations: true,
+        includeOtherGradeMetricsTrends: false,
+        includeOtherGradeListings: true,
+        includeUngradedCondition: false,
+        includeMarketplaceListings: false,
         listingInput: { listingId: String(itemId) },
         upgInput: {
           timeWindow: { daysToLookBack: Number(target.windowDays || 90) },
+          listingFormat: ['AUCTION', 'BIN'],
           timezone: 'America/Los_Angeles',
           dynamicDateRangeLookupEnabled: true,
           sources: ['EBAY'],
         },
-        priceGuidanceListingsInput: {
-          pagination: { maxPageSize: 5, pageIndex: 0 },
-          sortBy: 'DATE_LAST_SOLD_DESC',
-        },
+        marketplaceListingInput: listInput,
+        priceGuidanceListingsInput: listInput,
+        suggestedPriceType: 'MEDIAN_PRICE',
         tradingCardPriceGuidanceGraderFilter: {
           graderGradeFilters: [{ graderId, gradeIds: [gradeId] }],
         },
