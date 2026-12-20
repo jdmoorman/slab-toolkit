@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         eBay PSA Cert Finder
 // @namespace    https://github.com/jdmoorman/ebay-psa-cert-userscript
-// @version      0.9.2
-// @description  Reads PSA cert numbers from listing photos on eBay search results and flags listings whose cert falls in your range.
+// @version      0.10.0
+// @description  Reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.
 // @author       jdmoorman
 // @license      MIT
 // @match        https://www.ebay.com/sch/*
@@ -11,6 +11,8 @@
 // @match        https://www.ebay.com/mye/myebay/watchlist*
 // @match        https://www.ebay.com/mye/myebay/v2/watchlist*
 // @match        https://www.ebay.com/myb/WatchList*
+// @match        https://www.psacard.com/cert/*
+// @match        https://www.psacard.com/*/cert/*
 // @require      https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js
 // @grant        GM.xmlHttpRequest
 // @grant        GM_xmlhttpRequest
@@ -21,6 +23,7 @@
 // @connect      cdn.jsdelivr.net
 // @connect      i.ebayimg.com
 // @connect      www.ebay.com
+// @connect      d1htnxwo4o0jhw.cloudfront.net
 // @run-at       document-idle
 // @noframes
 // @downloadURL  https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
@@ -1830,6 +1833,71 @@
     color:inherit;cursor:pointer;line-height:1;flex-shrink:0;transition:background .12s ease,border-color .12s ease}
   .psa-cf-mkt-btn:hover,.psa-cf-mkt-btn[aria-expanded="true"]{background:rgba(255,255,255,.32);border-color:rgba(255,255,255,.85)}
   .psa-cf-mkt-btn svg{width:.85em;height:.85em;display:block}
+  .psa-cf-psa-svg{position:absolute;left:0;top:0;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;z-index:5;overflow:visible}
+  .psa-cf-psa-svg .psa-cf-ctr-line-grp{pointer-events:all;touch-action:none}
+  .psa-cf-psa-svg .psa-cf-ctr-hit,.psa-cf-psa-svg .psa-cf-ctr-vis,.psa-cf-psa-svg .psa-cf-ctr-handle{pointer-events:all}
+  .psa-cf-psa-svg .psa-cf-ctr-line-grp.is-lr{cursor:ew-resize}
+  .psa-cf-psa-svg .psa-cf-ctr-line-grp.is-tb{cursor:ns-resize}
+  .psa-cf-psa-svg.psa-cf-hover-lr .psa-cf-ctr-line-grp{cursor:ew-resize}
+  .psa-cf-psa-svg.psa-cf-hover-tb .psa-cf-ctr-line-grp{cursor:ns-resize}
+  .psa-cf-psa-svg .psa-cf-ctr-handle{opacity:.9;transition:r .1s ease,opacity .1s ease}
+  .psa-cf-psa-svg .psa-cf-ctr-line-grp.is-hovered .psa-cf-ctr-vis,.psa-cf-psa-svg .psa-cf-ctr-line-grp.is-dragging .psa-cf-ctr-vis{stroke-width:9}
+  .psa-cf-psa-svg .psa-cf-ctr-line-grp.is-hovered .psa-cf-ctr-handle,.psa-cf-psa-svg .psa-cf-ctr-line-grp.is-dragging .psa-cf-ctr-handle{opacity:1;r:19}
+  #psa-cf-psa-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;width:100%;margin:12px 0 18px;box-sizing:border-box;
+    font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color:#1f2328}
+  .psa-cf-psa-card{background:#fff;border:1px solid #d0d7de;border-radius:10px;padding:10px 12px;box-shadow:0 1px 3px rgba(0,0,0,.06);
+    display:flex;flex-direction:column;gap:6px;box-sizing:border-box}
+  .psa-cf-psa-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .psa-cf-psa-side{font-size:13px;font-weight:700;color:#1f2328}
+  .psa-cf-psa-grade{font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid #d8dee4;background:#f6f8fa;color:#1f2328}
+  .psa-cf-psa-grade.is-g10{background:#dafbe1;border-color:#4ac26b;color:#116329}
+  .psa-cf-psa-grade.is-g9{background:#ddf4ff;border-color:#54aeff;color:#0550ae}
+  .psa-cf-psa-grade.is-g8{background:#fff8c5;border-color:#d4a72c;color:#7d4e00}
+  .psa-cf-psa-grade.is-g7{background:#fff1e5;border-color:#fb8f44;color:#953800}
+  .psa-cf-psa-grade.is-poor{background:#ffebe9;border-color:#ff8182;color:#a40e26}
+  .psa-cf-psa-metrics{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;font-weight:600;
+    font-variant-numeric:tabular-nums;color:#24292f}
+  .psa-cf-psa-metric{white-space:nowrap}
+  .psa-cf-psa-note{font-size:11.5px;color:#9a6700;background:#fff8c5;border:1px solid #eed278;border-radius:6px;padding:3px 7px}
+  .psa-cf-psa-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
+  .psa-cf-psa-btn{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;padding:4px 9px;border-radius:6px;
+    border:1px solid #d0d7de;background:#f6f8fa;color:#1f2328;cursor:pointer;line-height:1.25}
+  .psa-cf-psa-btn:hover:not(:disabled){background:#eaeef2}
+  .psa-cf-psa-btn:disabled{opacity:.45;cursor:default}
+  .psa-cf-psa-btn svg{width:13px;height:13px;flex-shrink:0}
+  .psa-cf-psa-status{font-size:12.5px;color:#59636e;padding:6px 2px}
+  .psa-cf-lb-svg{position:fixed;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;z-index:2147483645;overflow:visible}
+  .psa-cf-lb-svg .psa-cf-ctr-line-grp{pointer-events:all;touch-action:none}
+  .psa-cf-lb-svg .psa-cf-ctr-hit,.psa-cf-lb-svg .psa-cf-ctr-vis,.psa-cf-lb-svg .psa-cf-ctr-handle{pointer-events:all}
+  .psa-cf-lb-svg .psa-cf-ctr-line-grp.is-lr{cursor:ew-resize}
+  .psa-cf-lb-svg .psa-cf-ctr-line-grp.is-tb{cursor:ns-resize}
+  .psa-cf-lb-svg.psa-cf-hover-lr .psa-cf-ctr-line-grp{cursor:ew-resize}
+  .psa-cf-lb-svg.psa-cf-hover-tb .psa-cf-ctr-line-grp{cursor:ns-resize}
+  .psa-cf-lb-svg .psa-cf-ctr-handle{opacity:.9;transition:r .1s ease,opacity .1s ease}
+  .psa-cf-lb-svg .psa-cf-ctr-line-grp.is-hovered .psa-cf-ctr-vis,.psa-cf-lb-svg .psa-cf-ctr-line-grp.is-dragging .psa-cf-ctr-vis{stroke-width:6}
+  .psa-cf-lb-svg .psa-cf-ctr-line-grp.is-hovered .psa-cf-ctr-handle,.psa-cf-lb-svg .psa-cf-ctr-line-grp.is-dragging .psa-cf-ctr-handle{opacity:1;r:14}
+  #psa-cf-lb-hud{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:2147483646;
+    display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;max-width:calc(100vw - 24px);box-sizing:border-box;
+    background:rgba(15,18,22,.92);color:#f0f6fc;border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:8px 12px;
+    box-shadow:0 8px 28px rgba(0,0,0,.45);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+    font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;pointer-events:auto}
+  #psa-cf-lb-hud .psa-cf-lb-side{font-weight:700;color:#fff;white-space:nowrap}
+  #psa-cf-lb-hud .psa-cf-lb-metric{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;color:#e6edf3}
+  #psa-cf-lb-hud .psa-cf-lb-sub{font-size:11.5px;color:#9da7b3;margin-left:4px;font-weight:500}
+  #psa-cf-lb-hud .psa-cf-lb-actions{display:flex;align-items:center;gap:6px}
+  #psa-cf-lb-hud .psa-cf-lb-btn{font-size:12px;font-weight:600;padding:4px 9px;border-radius:6px;
+    border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.1);color:#f0f6fc;cursor:pointer;line-height:1.2}
+  #psa-cf-lb-hud .psa-cf-lb-btn:hover:not(:disabled){background:rgba(255,255,255,.2)}
+  #psa-cf-lb-hud .psa-cf-lb-btn:disabled{opacity:.4;cursor:default}
+  #psa-cf-loupe{position:fixed;width:168px;height:168px;box-sizing:border-box;border-radius:12px;overflow:hidden;pointer-events:none!important;z-index:2147483647;
+    background:#141619;border:2px solid rgba(255,255,255,.92);box-shadow:0 0 0 1px rgba(0,0,0,.65),0 10px 28px rgba(0,0,0,.48)}
+  #psa-cf-loupe *{pointer-events:none!important}
+  .psa-cf-lb-active div[style*="background-image"][style*="cloudfront.net/cert/"]{display:none!important}
+  #psa-cf-loupe[hidden]{display:none}
+  #psa-cf-loupe .psa-cf-loupe-svg{display:block;width:100%;height:100%}
+  #psa-cf-loupe .psa-cf-loupe-badge{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);white-space:nowrap;
+    padding:2px 6px;border-radius:999px;background:rgba(15,18,22,.86);color:#fff;border:1px solid rgba(255,255,255,.2);
+    font:700 11px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-variant-numeric:tabular-nums}
   #psa-cf-mkt-pop{position:fixed;z-index:2147483647;width:min(368px,calc(100vw - 24px));max-height:min(80vh,540px);overflow-y:auto;box-sizing:border-box;
     background:#fff;color:#1f2328;border-radius:12px;border:1px solid #d0d7de;box-shadow:0 10px 30px rgba(0,0,0,.28);padding:12px 14px;
     font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
@@ -1937,7 +2005,7 @@
     badge.className = 'psa-cf-badge';
     badge.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (e.target.closest('a, .psa-cf-mkt-btn')) return; // cert link or market-insights button handles its own click
+      if (e.target.closest('a, .psa-cf-mkt-btn')) return; // cert link or action button handles its own click
       e.preventDefault();
       const entry = cache[rec.itemId];
       if (rec.view === 'result' && entry && !entry.c.length && !entry.d && !inflight.has(rec.itemId)) {
@@ -1967,7 +2035,7 @@
         href: grader.certUrl(safeCert),
         target: '_blank',
         rel: 'noopener noreferrer',
-      }, safeCert, makeExternalLinkIcon()));
+      }, safeCert));
     });
   }
 
@@ -3061,6 +3129,3241 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     return btn;
   }
 
+  // ---------------------------------------------------------------------------
+  // Pure-JS Front + Back Centering Analyzer (v12_clean / v11_final — zero deps)
+  // ---------------------------------------------------------------------------
+  const CenteringEngine = (() => {
+    function clamp(v, lo, hi) {
+      return v < lo ? lo : v > hi ? hi : v;
+    }
+    
+    function median(arr) {
+      if (!arr.length) return 0;
+      const s = Float64Array.from(arr).sort();
+      const mid = s.length >> 1;
+      return s.length & 1 ? s[mid] : 0.5 * (s[mid - 1] + s[mid]);
+    }
+    
+    function quantile(arr, q) {
+      if (!arr.length) return 0;
+      const s = Float64Array.from(arr).sort();
+      const pos = clamp(q, 0, 1) * (s.length - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.ceil(pos);
+      return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (pos - lo);
+    }
+    
+    // Perceptual weighted RGB distance (fast, zero-alloc)
+    function rgbDist(r1, g1, b1, r2, g2, b2) {
+      const dr = r1 - r2;
+      const dg = g1 - g2;
+      const db = b1 - b2;
+      return Math.sqrt(0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db) * 1.732;
+    }
+    
+    function luma(r, g, b) {
+      return 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+    
+    // Sample averaged RGB over a small perpendicular strip (reduces JPEG/holo noise)
+    function sampleStripRGB(data, W, H, x, y, alongX, halfSpan = 2) {
+      let r = 0, g = 0, b = 0, n = 0;
+      if (alongX) {
+        const xi = clamp(Math.round(x), 0, W - 1);
+        const y0 = clamp(Math.round(y) - halfSpan, 0, H - 1);
+        const y1 = clamp(Math.round(y) + halfSpan, 0, H - 1);
+        for (let yy = y0; yy <= y1; yy++) {
+          const i = (yy * W + xi) * 4;
+          r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+        }
+      } else {
+        const yi = clamp(Math.round(y), 0, H - 1);
+        const x0 = clamp(Math.round(x) - halfSpan, 0, W - 1);
+        const x1 = clamp(Math.round(x) + halfSpan, 0, W - 1);
+        for (let xx = x0; xx <= x1; xx++) {
+          const i = (yi * W + xx) * 4;
+          r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+        }
+      }
+      return n ? [r / n, g / n, b / n] : [0, 0, 0];
+    }
+    
+    // Robust line fit pos = a + b * t (Theil-Sen slope + trimmed OLS refit)
+    function robustLineFit(pts, inlierTol = 2.5) {
+      if (!pts.length) return null;
+      if (pts.length < 3) {
+        const a = median(pts.map((p) => p.pos));
+        return { a, b: 0, inlierFrac: 1, mad: 0, count: pts.length, inliers: pts };
+      }
+      const slopes = [];
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dt = pts[j].t - pts[i].t;
+          if (Math.abs(dt) < 1e-6) continue;
+          slopes.push((pts[j].pos - pts[i].pos) / dt);
+        }
+      }
+      let b = slopes.length ? median(slopes) : 0;
+      // Clamp extreme physically impossible card tilt (> 6 degrees -> |b| > 0.105)
+      b = clamp(b, -0.105, 0.105);
+      let a = median(pts.map((p) => p.pos - b * p.t));
+      const res0 = pts.map((p) => Math.abs(p.pos - (a + b * p.t)));
+      const mad0 = median(res0);
+      const tol = Math.min(4.0, Math.max(inlierTol, mad0 * 2.0));
+      const inliers = pts.filter((p) => Math.abs(p.pos - (a + b * p.t)) <= tol);
+      if (inliers.length >= 3) {
+        let mt = 0, mp = 0;
+        for (const p of inliers) { mt += p.t; mp += p.pos; }
+        mt /= inliers.length; mp /= inliers.length;
+        let num = 0, den = 0;
+        for (const p of inliers) {
+          const dt = p.t - mt;
+          num += dt * (p.pos - mp);
+          den += dt * dt;
+        }
+        if (den > 1e-6) {
+          b = clamp(num / den, -0.105, 0.105);
+          a = mp - b * mt;
+        }
+      }
+      const res = inliers.map((p) => Math.abs(p.pos - (a + b * p.t)));
+      return {
+        a,
+        b,
+        inlierFrac: inliers.length / pts.length,
+        mad: median(res),
+        count: inliers.length,
+        total: pts.length,
+        pts,
+        at(t) { return this.a + this.b * t; },
+      };
+    }
+    
+    // Fit intercept `a` for a line `pos = a + b * t` with a fixed rigid slope `b`
+    function fitLineWithFixedSlope(pts, b, inlierTol = 2.0) {
+      if (!pts || !pts.length) return null;
+      const rawA = pts.map((p) => p.pos - b * p.t);
+      let a = median(rawA);
+      const res0 = rawA.map((v) => Math.abs(v - a));
+      const mad0 = median(res0);
+      const tol = Math.min(4.0, Math.max(inlierTol, mad0 * 2.0));
+      const inliers = pts.filter((p) => Math.abs((p.pos - b * p.t) - a) <= tol);
+      if (inliers.length >= 3) {
+        let sum = 0;
+        for (const p of inliers) sum += p.pos - b * p.t;
+        a = sum / inliers.length;
+      }
+      const res = inliers.map((p) => Math.abs((p.pos - b * p.t) - a));
+      return {
+        a,
+        b,
+        inlierFrac: inliers.length / pts.length,
+        mad: median(res),
+        count: inliers.length,
+        total: pts.length,
+        pts,
+        at(t) { return this.a + this.b * t; },
+      };
+    }
+    
+    // Estimate a single shared rigid-rectangle clockwise rotation angle theta (rad ≈ tan(theta))
+    // from L/R/T/B line fits: L/R have slope -theta, T/B have slope +theta.
+    function solveRigidCardAngle(fitsMap) {
+      const samples = [];
+      for (const side of ["L", "R", "T", "B"]) {
+        const f = fitsMap[side];
+        if (!f || f.count < 6) continue;
+        const isLR = side === "L" || side === "R";
+        const theta = isLR ? -f.b : f.b;
+        const w = (isLR ? 1.35 : 1.0) * f.inlierFrac * (f.count / Math.max(f.total || 25, 1)) / (f.mad + 0.35);
+        samples.push({ theta, w });
+      }
+      if (!samples.length) return 0;
+      samples.sort((a, b) => a.theta - b.theta);
+      const totalW = samples.reduce((s, x) => s + x.w, 0);
+      let acc = 0;
+      let med = samples[0].theta;
+      for (const s of samples) {
+        acc += s.w;
+        if (acc >= totalW * 0.5) { med = s.theta; break; }
+      }
+      // Weighted average of sides agreeing within 0.006 rad (~0.35 deg) of weighted median
+      let num = 0, den = 0;
+      for (const s of samples) {
+        if (Math.abs(s.theta - med) <= 0.006) {
+          num += s.theta * s.w;
+          den += s.w;
+        }
+      }
+      return clamp(den > 0 ? num / den : med, -0.085, 0.085);
+    }
+    
+    // Runaway-free initial skew estimator for one side:
+    // Computes the median RGB profile of the first third and last third of slices along the side,
+    // finds the outer edge peak near kCenter (+-22px) in each third, and returns the exact linear slope dk/dt.
+    // Works cleanly up to +-3.5 deg tilt with ZERO feedback runaway!
+    function estimateSideInitialSlope(profs, fracs, slab, isLR, kCenter, findMedEdgeFn) {
+      const n = profs.length;
+      const third = Math.max(4, Math.floor(n / 3));
+      const subMed = (sliceProfs) => {
+        const steps = sliceProfs[0].steps;
+        const R = new Float64Array(steps), G = new Float64Array(steps), B = new Float64Array(steps);
+        for (let k = 0; k < steps; k++) {
+          R[k] = median(sliceProfs.map((p) => p.R[k]));
+          G[k] = median(sliceProfs.map((p) => p.G[k]));
+          B[k] = median(sliceProfs.map((p) => p.B[k]));
+        }
+        return { coords: sliceProfs[0].coords, R, G, B, dir: sliceProfs[0].dir, steps };
+      };
+      const pStart = subMed(profs.slice(0, third));
+      const pEnd = subMed(profs.slice(n - third));
+      const kStart = findMedEdgeFn(pStart, kCenter);
+      const kEnd = findMedEdgeFn(pEnd, kCenter);
+      if (kStart < 0 || kEnd < 0) return null;
+      const getT = (i) => (isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i]);
+      const tStart = 0.5 * (getT(0) + getT(third - 1));
+      const tEnd = 0.5 * (getT(n - third) + getT(n - 1));
+      const dt = tEnd - tStart;
+      if (Math.abs(dt) < 40) return null;
+      const posStart = pStart.coords[0] + pStart.dir * kStart;
+      const posEnd = pEnd.coords[0] + pEnd.dir * kEnd;
+      return { b: clamp((posEnd - posStart) / dt, -0.085, 0.085), count: 10, total: 10, inlierFrac: 1, mad: 0.8 };
+    }
+    
+    // Center a front inner-border marker on the true 50% color transition between border (pre) and artwork (post),
+    // falling back to refinePeak(grad, pk) for hairline borders or noisy/non-monotonic transitions.
+    function refineHalfStep(sR, sG, sB, grad, pk) {
+      const n = sR.length;
+      if (pk < 5 || pk >= n - 5) return refinePeak(grad, pk);
+      let preR = 0, preG = 0, preB = 0, postR = 0, postG = 0, postB = 0;
+      for (let j = 3; j <= 5; j++) {
+        preR += sR[pk - j]; preG += sG[pk - j]; preB += sB[pk - j];
+        postR += sR[pk + j]; postG += sG[pk + j]; postB += sB[pk + j];
+      }
+      preR /= 3; preG /= 3; preB /= 3;
+      postR /= 3; postG /= 3; postB /= 3;
+      const dr = postR - preR, dg = postG - preG, db = postB - preB;
+      const d2 = dr * dr + dg * dg + db * db;
+      if (d2 < 625) return refinePeak(grad, pk); // dist < 25 -> weak step, keep gradient peak
+    
+      const lo = Math.max(1, pk - 4), hi = Math.min(n - 2, pk + 4);
+      let minT = 1e9, maxT = -1e9;
+      const ts = new Float64Array(hi - lo + 1);
+      for (let i = lo; i <= hi; i++) {
+        const t = ((sR[i] - preR) * dr + (sG[i] - preG) * dg + (sB[i] - preB) * db) / d2;
+        ts[i - lo] = t;
+        if (t < minT) minT = t;
+        if (t > maxT) maxT = t;
+      }
+      // Reject non-monotonic hairline dips (e.g. bright border -> black pinstripe -> bright art)
+      if (minT < -0.28 || maxT > 1.28) return refinePeak(grad, pk);
+    
+      let bestCross = -1, bestDist = 1e9;
+      for (let i = lo; i < hi; i++) {
+        const t0 = ts[i - lo], t1 = ts[i + 1 - lo];
+        if (t0 <= 0.5 && t1 > 0.5) {
+          const c = i + (0.5 - t0) / (t1 - t0);
+          const dist = Math.abs(c - pk);
+          if (dist < bestDist) { bestDist = dist; bestCross = c; }
+        }
+      }
+      return bestCross >= 0 && bestDist <= 2.2 ? bestCross : refinePeak(grad, pk);
+    }
+    
+    // Find the outer bounding box of the PSA slab inside the image (handles tight/loose/white-bg scans)
+    function detectSlabBox(img) {
+      const { width: W, height: H, data } = img;
+      // Estimate background RGB from image corners
+      const bgR = [], bgG = [], bgB = [];
+      const cw = Math.max(4, Math.round(W * 0.015));
+      const ch = Math.max(4, Math.round(H * 0.01));
+      for (const [x0, y0] of [[0, 0], [W - cw, 0], [0, H - ch], [W - cw, H - ch]]) {
+        for (let y = y0; y < y0 + ch; y += 2) {
+          for (let x = x0; x < x0 + cw; x += 2) {
+            const i = (y * W + x) * 4;
+            bgR.push(data[i]); bgG.push(data[i + 1]); bgB.push(data[i + 2]);
+          }
+        }
+      }
+      const br = median(bgR), bg = median(bgG), bb = median(bgB);
+      const bgLuma = luma(br, bg, bb);
+    
+      // Walk inward from each edge along 9 rays across the middle 50% of the slab
+      const findEdge = (side) => {
+        const hits = [];
+        for (let k = 0; k < 9; k++) {
+          const frac = 0.28 + (0.44 * k) / 8;
+          if (side === "L" || side === "R") {
+            const y = Math.round(H * frac);
+            const start = side === "L" ? 0 : W - 1;
+            const step = side === "L" ? 1 : -1;
+            const limit = Math.round(W * 0.15);
+            for (let d = 0; d < limit; d++) {
+              const x = start + step * d;
+              const i = (y * W + x) * 4;
+              if (rgbDist(data[i], data[i + 1], data[i + 2], br, bg, bb) > 22) {
+                hits.push(x);
+                break;
+              }
+            }
+          } else {
+            const x = Math.round(W * frac);
+            const start = side === "T" ? 0 : H - 1;
+            const step = side === "T" ? 1 : -1;
+            const limit = Math.round(H * 0.12);
+            for (let d = 0; d < limit; d++) {
+              const y = start + step * d;
+              const i = (y * W + x) * 4;
+              if (rgbDist(data[i], data[i + 1], data[i + 2], br, bg, bb) > 22) {
+                hits.push(y);
+                break;
+              }
+            }
+          }
+        }
+        if (hits.length < 4) {
+          return side === "L" ? 0 : side === "R" ? W - 1 : side === "T" ? 0 : H - 1;
+        }
+        return median(hits);
+      };
+    
+      const x0 = findEdge("L");
+      const x1 = findEdge("R");
+      const y0 = findEdge("T");
+      const y1 = findEdge("B");
+      const sw = x1 - x0;
+      const sh = y1 - y0;
+      // Sanity check: slab should span at least 75% of the hi-res PSA-aspect frame
+      if (sw < W * 0.72 || sh < H * 0.75) {
+        return { x0: 0, x1: W - 1, y0: 0, y1: H - 1, w: W, h: H, bgLuma };
+      }
+      return { x0, x1, y0, y1, w: sw, h: sh, bgLuma };
+    }
+    
+    // Smooth a 1D Float64Array with a small [1,2,1]/4 kernel
+    function smooth1D(arr, passes = 1) {
+      let cur = Float64Array.from(arr);
+      const n = cur.length;
+      for (let p = 0; p < passes; p++) {
+        const next = new Float64Array(n);
+        next[0] = cur[0];
+        next[n - 1] = cur[n - 1];
+        for (let i = 1; i < n - 1; i++) {
+          next[i] = 0.25 * cur[i - 1] + 0.5 * cur[i] + 0.25 * cur[i + 1];
+        }
+        cur = next;
+      }
+      return cur;
+    }
+    
+    // Sub-pixel peak refinement around index idx of a 1D signal (parabolic fit)
+    function refinePeak(sig, idx) {
+      if (idx <= 0 || idx >= sig.length - 1) return idx;
+      const y0 = sig[idx - 1], y1 = sig[idx], y2 = sig[idx + 1];
+      const denom = 2 * (y0 - 2 * y1 + y2);
+      if (Math.abs(denom) < 1e-9) return idx;
+      const delta = clamp((y0 - y2) / denom, -0.5, 0.5);
+      return idx + delta;
+    }
+    
+    // Extract a 1D RGB profile along a slice normal to one of the 4 card sides
+    // Returns arrays { coords, R, G, B } indexed 0..len-1 moving INWARD from outside the slab rail toward card interior.
+    function extractInwardProfile(data, W, H, slab, side, fracAlong) {
+      // Normalized search intervals relative to slab box:
+      // Outer card edge sits around ~0.09..0.14 from L/R, ~0.25..0.30 from T, ~0.05..0.11 from B
+      // Inner border edge sits ~25..55px inward from outer card edge (~0.03..0.07 of slab W/H)
+      let xStart, yStart, dx, dy, steps, alongX;
+      if (side === "L") {
+        xStart = Math.round(slab.x0 + slab.w * 0.06);
+        yStart = Math.round(slab.y0 + slab.h * fracAlong);
+        dx = 1; dy = 0;
+        steps = Math.round(slab.w * 0.19); // 0.06 .. 0.25
+        alongX = true;
+      } else if (side === "R") {
+        xStart = Math.round(slab.x1 - slab.w * 0.06);
+        yStart = Math.round(slab.y0 + slab.h * fracAlong);
+        dx = -1; dy = 0;
+        steps = Math.round(slab.w * 0.19);
+        alongX = true;
+      } else if (side === "T") {
+        xStart = Math.round(slab.x0 + slab.w * fracAlong);
+        yStart = Math.round(slab.y0 + slab.h * 0.22);
+        dx = 0; dy = 1;
+        steps = Math.round(slab.h * 0.14); // 0.22 .. 0.36
+        alongX = false;
+      } else {
+        xStart = Math.round(slab.x0 + slab.w * fracAlong);
+        yStart = Math.round(slab.y1 - slab.h * 0.03);
+        dx = 0; dy = -1;
+        steps = Math.round(slab.h * 0.14); // 0.97 .. 0.83
+        alongX = false;
+      }
+    
+      const R = new Float64Array(steps);
+      const G = new Float64Array(steps);
+      const B = new Float64Array(steps);
+      const coords = new Float64Array(steps);
+      for (let k = 0; k < steps; k++) {
+        const x = xStart + dx * k;
+        const y = yStart + dy * k;
+        const [r, g, b] = sampleStripRGB(data, W, H, x, y, alongX, 2);
+        R[k] = r; G[k] = g; B[k] = b;
+        coords[k] = alongX ? x : y;
+      }
+      return { coords, R, G, B, dir: alongX ? dx : dy, steps };
+    }
+    
+    // Compute the median RGB profile across the MIDDLE ~55% of slices (minimizes skew blur when tilted up to +-3 deg!)
+    // while retaining all full-span slices in `profs` for outward diagonal skew tracking.
+    function medianSideProfile(data, W, H, slab, side, fracs) {
+      const profs = fracs.map((f) => extractInwardProfile(data, W, H, slab, side, f));
+      const steps = profs[0].steps;
+      const i0 = Math.floor(profs.length * 0.22);
+      const i1 = Math.ceil(profs.length * 0.78);
+      const midProfs = profs.slice(i0, i1);
+      const R = new Float64Array(steps);
+      const G = new Float64Array(steps);
+      const B = new Float64Array(steps);
+      for (let k = 0; k < steps; k++) {
+        R[k] = median(midProfs.map((p) => p.R[k]));
+        G[k] = median(midProfs.map((p) => p.G[k]));
+        B[k] = median(midProfs.map((p) => p.B[k]));
+      }
+      return { coords: profs[0].coords, R, G, B, dir: profs[0].dir, steps, profs };
+    }
+    
+    function blueSat(r, g, b) {
+      return (b - r) / Math.max(b, 25);
+    }
+    
+    function goldSat(r, g, b) {
+      return (r - b) / Math.max(r, 25);
+    }
+    
+    // Estimate the solid border color on a Pokémon card back across all 4 sides
+    function classifyBackAndBorderColor(sideMedians, slab) {
+      // Scan inward from the slab rail on each median profile to find sustained chromatic pixels
+      const bluePixels = [];
+      const goldPixels = [];
+      const allMid = [];
+      for (const side of ["L", "R", "T", "B"]) {
+        const m = sideMedians[side];
+        const span = side === "L" || side === "R" ? slab.w : slab.h;
+        const k0 = clamp(Math.round(span * 0.035), 2, m.steps - 10);
+        const k1 = clamp(Math.round(span * 0.095), k0 + 4, m.steps - 4);
+        for (let k = k0; k <= k1; k++) {
+          const r = m.R[k], g = m.G[k], b = m.B[k];
+          allMid.push([r, g, b]);
+          if (blueSat(r, g, b) > 0.28 && b > 30 && luma(r, g, b) < 150) bluePixels.push([r, g, b]);
+          if (goldSat(r, g, b) > 0.16 && r > 85) goldPixels.push([r, g, b]);
+        }
+      }
+    
+      let backType = "other_back";
+      let borderRGB;
+      if (bluePixels.length >= 20 && bluePixels.length >= goldPixels.length) {
+        backType = "english_blue";
+        bluePixels.sort((a, b) => luma(a[0], a[1], a[2]) - luma(b[0], b[1], b[2]));
+        const darkHalf = bluePixels.slice(0, Math.max(10, Math.floor(bluePixels.length * 0.65)));
+        borderRGB = [
+          median(darkHalf.map((p) => p[0])),
+          median(darkHalf.map((p) => p[1])),
+          median(darkHalf.map((p) => p[2])),
+        ];
+      } else if (goldPixels.length >= 16) {
+        backType = "japanese_modern";
+        borderRGB = [
+          median(goldPixels.map((p) => p[0])),
+          median(goldPixels.map((p) => p[1])),
+          median(goldPixels.map((p) => p[2])),
+        ];
+      } else {
+        borderRGB = [
+          median(allMid.map((p) => p[0])),
+          median(allMid.map((p) => p[1])),
+          median(allMid.map((p) => p[2])),
+        ];
+        if (luma(borderRGB[0], borderRGB[1], borderRGB[2]) < 75) backType = "japanese_vintage";
+      }
+      return { backType, borderRGB };
+    }
+    
+    // Compute 1D directional color gradient along an inward profile
+    function profileGrad(sR, sG, sB) {
+      const n = sR.length;
+      const g = new Float64Array(n);
+      for (let k = 2; k < n - 2; k++) {
+        const dr = sR[k + 1] - sR[k - 1];
+        const dg = sG[k + 1] - sG[k - 1];
+        const db = sB[k + 1] - sB[k - 1];
+        g[k] = Math.sqrt(dr * dr + dg * dg + db * db) * 0.5;
+      }
+      return g;
+    }
+    
+    // Stage 1: Locate approximate outer card edge kOutMed on the side's MEDIAN profile by walking INWARD
+    // from the slab rail until hitting the FIRST sustained border band (cannot jump into interior artwork!).
+    // Constrained to the physical PSA slab-well window so outer rim reflections never fool the detector.
+    function findMedianBackOuterEdge(medProf, backType, spanPx, side, borderRGB) {
+      const { R, G, B, steps } = medProf;
+      const sR = smooth1D(R, 1), sG = smooth1D(G, 1), sB = smooth1D(B, 1);
+      const grad = profileGrad(sR, sG, sB);
+    
+      // Physical PSA slab-well bounds (profiles start at L/R=0.06, T=0.22, B=0.03)
+      // Keep L/R kMin tight (0.006*spanPx) so tightly-cropped slabs (e.g. W=909 where edge sits at 0.068*slabW) aren't clipped!
+      const kMin = clamp(Math.round(spanPx * (side === "B" ? 0.036 : side === "T" ? 0.022 : 0.006)), 3, steps - 25);
+      const kMax = clamp(Math.round(spanPx * (side === "B" ? 0.112 : 0.105)), kMin + 8, steps - 15);
+      const runLen = 10; // must stay in border color for at least 10 consecutive pixels
+    
+      if (backType === "english_blue") {
+        // Pass 1: Collect all distinct sustained dark-blue runs inside [kMin..kMax]
+        // Reject any early translucent blue plastic reflection followed by a slab gap before the real card border!
+        const runs = [];
+        for (let k = kMin; k <= kMax; k++) {
+          let ok = true;
+          let satSum = 0, rSum = 0, gSum = 0, bSum = 0;
+          for (let j = 0; j < runLen && k + j < steps; j++) {
+            const r = sR[k + j], g = sG[k + j], b = sB[k + j];
+            const bs = blueSat(r, g, b);
+            const lm = luma(r, g, b);
+            // Allow up to lm=172 when clearly blue (bs>=0.28) so bright backlit retaining-bar stripes don't split the border!
+            if (bs < 0.28 || b < 30 || lm > 172) { ok = false; break; }
+            satSum += bs; rSum += r; gSum += g; bSum += b;
+          }
+          if (ok) {
+            // On bottom (B), if a mildly glare-washed blue strip (bs>=0.14, lm<=168) extends 3..14px immediately outside k
+            // right up to a blinding-white retaining bar (lm>=225, bs<0.06, e.g. Venusaur/Crawdaunt), walk back to its true entry!
+            let kStart = k;
+            let walked = 0;
+            if (side === "B") {
+              while (kStart > kMin && walked < 14) {
+                const prev = kStart - 1;
+                const pr = sR[prev], pg = sG[prev], pb = sB[prev];
+                const pbs = blueSat(pr, pg, pb), plm = luma(pr, pg, pb);
+                if (pbs >= 0.14 && pb >= 60 && plm <= 168) { kStart = prev; walked++; }
+                else break;
+              }
+              if (walked >= 3) {
+                let hasWhiteBar = false;
+                for (let b = 1; b <= 5; b++) {
+                  const bi = Math.max(1, kStart - b);
+                  if (luma(sR[bi], sG[bi], sB[bi]) >= 225 && blueSat(sR[bi], sG[bi], sB[bi]) < 0.08) {
+                    hasWhiteBar = true;
+                    break;
+                  }
+                }
+                if (!hasWhiteBar) kStart = k;
+              } else {
+                kStart = k;
+              }
+            }
+            let pk = kStart, bestG = -1;
+            for (let j = Math.max(kMin - 2, kStart - 4); j <= Math.min(steps - 3, kStart + 2); j++) {
+              if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+            }
+            const kRef = refinePeak(grad, pk);
+            const avgR = rSum / runLen, avgG = gSum / runLen, avgB = bSum / runLen;
+            const distBorder = borderRGB ? rgbDist(avgR, avgG, avgB, borderRGB[0], borderRGB[1], borderRGB[2]) : 0;
+            if (!runs.length || kRef - runs[runs.length - 1].k >= 8) {
+              runs.push({ k: kRef, avgSat: satSum / runLen, distBorder, glareEntry: kStart < k });
+            }
+            // Advance past this continuous run; break on dark slab gaps (b<34), bright plastic highlights,
+            // OR bright slab retaining-lip spikes (>runMinLum + 38 with reduced blueSat, e.g. 117565585885 bottom lip!)
+            let runMinLum = 255;
+            while (k <= kMax) {
+              const r = sR[k], g = sG[k], b = sB[k];
+              const lm = luma(r, g, b), bs = blueSat(r, g, b);
+              if (lm < runMinLum) runMinLum = lm;
+              if (bs < 0.24 || b < 34 || lm > 172 || (lm > 135 && bs < 0.30) || (lm > Math.max(runMinLum + 38, 76) && bs < 0.58)) break;
+              k++;
+            }
+          }
+        }
+        const tryGlarePass = (searchMax) => {
+          // Pass 2: Glare-tolerant fallback (washed-out or bright-glare blue border, e.g. Medicham/Zekrom/Growlithe)
+          // Require a clear jump in blueSat (or drop in luma) vs preceding slab pixels so neutral white/gray plastic never matches!
+          for (let k = kMin; k <= searchMax; k++) {
+            let ok = true;
+            let satSum = 0;
+            for (let j = 0; j < runLen && k + j < steps; j++) {
+              const r = sR[k + j], g = sG[k + j], b = sB[k + j];
+              const bs = blueSat(r, g, b);
+              if (bs < 0.14 || b < 45 || luma(r, g, b) > 225) { ok = false; break; }
+              satSum += bs;
+            }
+            if (!ok) continue;
+            // Verify preceding slab pixels were noticeably less blue OR noticeably brighter
+            const preIdx = Math.max(1, k - 6);
+            const preBs = blueSat(sR[preIdx], sG[preIdx], sB[preIdx]);
+            const preLum = luma(sR[preIdx], sG[preIdx], sB[preIdx]);
+            const curLum = luma(sR[k + 4], sG[k + 4], sB[k + 4]);
+            if (satSum / runLen - preBs < 0.08 && preLum - curLum < 25) continue;
+            let pk = k, bestG = -1;
+            for (let j = Math.max(kMin - 2, k - 4); j <= Math.min(steps - 3, k + 2); j++) {
+              if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+            }
+            return { k: refinePeak(grad, pk), glare: true };
+          }
+          return null;
+        };
+    
+        if (runs.length) {
+          // Pick the first run that is NOT a plastic reflection before a slab gap/lip + deeper card-colored run
+          let chosen = runs[0];
+          for (let i = 0; i < runs.length - 1; i++) {
+            const rA = runs[i], rB = runs[i + 1];
+            let hasSlabGap = false;
+            for (let k = Math.round(rA.k) + 3; k < Math.round(rB.k); k++) {
+              const lm = luma(sR[k], sG[k], sB[k]);
+              const bs = blueSat(sR[k], sG[k], sB[k]);
+              if (
+                (lm < 24 && sB[k] < 42) ||
+                bs < 0.18 ||
+                (lm > 120 && bs < 0.32) ||
+                (lm > 72 && bs < 0.55 && rB.avgSat >= rA.avgSat + 0.08)
+              ) {
+                hasSlabGap = true;
+                break;
+              }
+            }
+            const muchBetterBorder = rA.distBorder > 45 && rB.distBorder < rA.distBorder - 20;
+            if ((hasSlabGap && rB.avgSat >= rA.avgSat - 0.05) || muchBetterBorder) {
+              chosen = rB;
+            } else {
+              break;
+            }
+          }
+          // If Pass 1 only found a deep interior blue past the physical slab-well edge (e.g. glare-washed border
+          // with bSat ~0.22 on Growlithe/Surfing Pikachu/Celebrations Pikachu, where Pass 1 jumps to k > 0.09*spanPx),
+          // check Pass 2 in the outer well first!
+          const deepThresh = spanPx * 0.085;
+          if (chosen.k > deepThresh) {
+            const glareHit = tryGlarePass(Math.min(Math.round(chosen.k) - 15, Math.round(spanPx * 0.070)));
+            if (glareHit) return glareHit;
+          }
+          return { k: chosen.k, glare: Boolean(chosen.glareEntry) };
+        }
+        return tryGlarePass(kMax);
+      }
+    
+      if (backType === "japanese_modern") {
+        // Pass 1: First sustained run of warm gold (supports darker/olive holo gold like Ancient Mew bottom border)
+        for (let k = kMin; k <= kMax; k++) {
+          let hits = 0;
+          for (let j = 0; j < 9 && k + j < steps; j++) {
+            const r = sR[k + j], g = sG[k + j], b = sB[k + j];
+            if (goldSat(r, g, b) >= 0.14 && r >= 55) hits++;
+          }
+          if (hits >= 7 && goldSat(sR[k], sG[k], sB[k]) >= 0.12 && sR[k] >= 55) {
+            let pk = k, bestG = -1;
+            for (let j = Math.max(kMin - 2, k - 4); j <= Math.min(steps - 3, k + 2); j++) {
+              if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+            }
+            return { k: refinePeak(grad, pk), glare: false };
+          }
+        }
+        // Pass 2: Bright scanner-sheen champagne gold fallback (e.g. Terastal Fest Leafeon L/R where overexposure
+        // drops goldSat to ~0.05..0.11 while remaining visibly warmer & brighter than the cool dark slab gap)
+        for (let k = kMin; k <= kMax; k++) {
+          let hits = 0;
+          for (let j = 0; j < 9 && k + j < steps; j++) {
+            const r = sR[k + j], g = sG[k + j], b = sB[k + j];
+            if (goldSat(r, g, b) >= 0.04 && r >= 175 && r - b >= 8) hits++;
+          }
+          if (hits >= 7 && goldSat(sR[k], sG[k], sB[k]) >= 0.03 && sR[k] >= 170) {
+            const preIdx = Math.max(1, k - 5);
+            const preGs = goldSat(sR[preIdx], sG[preIdx], sB[preIdx]);
+            const preLum = luma(sR[preIdx], sG[preIdx], sB[preIdx]);
+            const curLum = luma(sR[k + 4], sG[k + 4], sB[k + 4]);
+            if (preGs > 0.02 && curLum - preLum < 35) continue;
+            let pk = k, bestG = -1;
+            for (let j = Math.max(kMin - 2, k - 4); j <= Math.min(steps - 3, k + 2); j++) {
+              if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+            }
+            return { k: refinePeak(grad, pk), glare: true };
+          }
+        }
+        return null;
+      }
+    
+      // Fallback (vintage dark navy): darkest sustained plateau after slab bright lip
+      for (let k = kMin; k <= kMax; k++) {
+        let ok = true;
+        for (let j = 0; j < runLen && k + j < steps; j++) {
+          if (luma(sR[k + j], sG[k + j], sB[k + j]) > 65) { ok = false; break; }
+        }
+        if (ok) {
+          let pk = k, bestG = -1;
+          for (let j = Math.max(kMin - 2, k - 4); j <= Math.min(steps - 3, k + 2); j++) {
+            if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+          }
+          return { k: refinePeak(grad, pk), glare: false };
+        }
+      }
+      return null;
+    }
+    
+    // Stage 1b: Locate approximate inner border edge kInMed on the side's MEDIAN profile starting from kOutMed
+    function findMedianBackInnerEdge(medProf, backType, kOutMed, spanPx) {
+      const { R, G, B, steps } = medProf;
+      const sR = smooth1D(R, 1), sG = smooth1D(G, 1), sB = smooth1D(B, 1);
+      const grad = profileGrad(sR, sG, sB);
+    
+      const k0 = Math.round(kOutMed);
+      if (backType === "japanese_modern") {
+        // Symmetric R - B == 0 crossover inside [k0 + 12 .. k0 + 0.11*spanPx]
+        const hi = Math.min(steps - 3, Math.round(k0 + spanPx * 0.11));
+        for (let k = Math.max(3, k0 + 8); k <= hi; k++) {
+          const prev = sR[k - 1] - sB[k - 1];
+          const cur = sR[k] - sB[k];
+          if (prev >= 0 && cur < 0) return (k - 1) + prev / (prev - cur);
+        }
+        return -1;
+      }
+    
+      // Measure the flat border plateau color over [k0 + 6 .. k0 + 18] (guaranteed inside the outer border!)
+      const p0 = clamp(k0 + 6, 2, steps - 5);
+      const p1 = clamp(k0 + 18, p0 + 3, steps - 4);
+      const locR = median(Array.from(sR.slice(p0, p1 + 1)));
+      const locG = median(Array.from(sG.slice(p0, p1 + 1)));
+      const locB = median(Array.from(sB.slice(p0, p1 + 1)));
+      const locLum = luma(locR, locG, locB);
+    
+      // Inner light-blue frame always creates a positive luminance step (dark blue -> lighter blue frame)
+      // Keep sMax at 0.075*spanPx (~71px on L/R) and cap stepThresh at 14 so the bright white Pokeball swirl deeper inside
+      // never drowns out a thinner vintage pinstripe inner border (e.g. 2000 Gym Challenge)!
+      const sMin = clamp(k0 + 15, p0 + 4, steps - 5);
+      const sMax = clamp(Math.round(k0 + spanPx * 0.078), sMin + 4, steps - 4);
+    
+      // Positive inward luma derivative (lightening edge)
+      const posDLum = new Float64Array(steps);
+      for (let k = 2; k < steps - 2; k++) {
+        const lPrev = luma(sR[k - 2], sG[k - 2], sB[k - 2]);
+        const lNext = luma(sR[k + 2], sG[k + 2], sB[k + 2]);
+        posDLum[k] = Math.max(0, lNext - lPrev);
+      }
+    
+      // Find the FIRST strong positive luma/color step leaving the dark border plateau
+      let maxStep = 0;
+      for (let k = sMin; k <= sMax; k++) {
+        if (posDLum[k] > maxStep) maxStep = posDLum[k];
+      }
+      const glareBorder = locLum > 90;
+      const stepThresh = Math.min(14, Math.max(glareBorder ? 3.5 : 5.5, maxStep * 0.30));
+    
+      for (let k = sMin; k <= sMax; k++) {
+        const k4 = Math.min(steps - 2, k + 4);
+        const dRgb = rgbDist(sR[k + 2], sG[k + 2], sB[k + 2], locR, locG, locB);
+        const dL2 = luma(sR[k + 2], sG[k + 2], sB[k + 2]) - locLum;
+        // Handle thin dark pinstripe immediately before the inner frame (e.g. Seedot R): luma dips < locLum-4 at k-2 then rises > locLum+3 at k+4
+        const pinstripeDip = !glareBorder && luma(sR[k - 2], sG[k - 2], sB[k - 2]) < locLum - 4 && luma(sR[k4], sG[k4], sB[k4]) > locLum + 3;
+        if ((posDLum[k] >= stepThresh && (dL2 > (glareBorder ? 3.0 : 5) || pinstripeDip)) || (dRgb > (glareBorder ? 14 : 22) && dL2 > 3.5)) {
+          let pk = k, bestG = -1;
+          for (let j = Math.max(sMin, k - 2); j <= Math.min(sMax, k + 4); j++) {
+            const sc = posDLum[j] + 0.5 * grad[j];
+            if (sc > bestG) { bestG = sc; pk = j; }
+          }
+          return refinePeak(grad, pk);
+        }
+      }
+    
+      // Fallback for partial-glare sides (e.g. phone glare covering half the slices):
+      // Vote across individual slices for the sharpest lightening step d in [15 .. 0.095*spanPx]
+      if (medProf.profs) {
+        const dMin = 15;
+        const dMax = Math.min(steps - k0 - 4, Math.round(spanPx * 0.095));
+        if (dMax > dMin + 4) {
+          const votes = new Float64Array(dMax - dMin + 1);
+          for (const p of medProf.profs) {
+            const pr = smooth1D(p.R, 1), pg = smooth1D(p.G, 1), pb = smooth1D(p.B, 1);
+            const pgr = profileGrad(pr, pg, pb);
+            for (let d = dMin; d <= dMax; d++) {
+              const k = k0 + d;
+              const dL = luma(pr[k + 2], pg[k + 2], pb[k + 2]) - luma(pr[k - 2], pg[k - 2], pb[k - 2]);
+              if (dL > 4 && pgr[k] > 3) {
+                votes[d - dMin] += Math.min(25, dL + 0.4 * pgr[k]);
+              }
+            }
+          }
+          const sv = smooth1D(votes, 1);
+          let bestDi = -1, bestV = 0;
+          for (let i = 0; i < sv.length; i++) {
+            if (sv[i] > bestV) { bestV = sv[i]; bestDi = i; }
+          }
+          if (bestDi >= 0 && bestV >= medProf.profs.length * 2.5) {
+            return k0 + dMin + refinePeak(sv, bestDi);
+          }
+        }
+      }
+      return -1;
+    }
+    
+    // Stage 2: Tight-window per-slice refinement locked around (kOutMed, kInMed)
+    function findBackEdgesOnProfile(prof, backType, kOutMed, kInMed, spanPx, glare = false, win = 5, borderRGB = null) {
+      const { coords, R, G, B, dir, steps } = prof;
+      const sR = smooth1D(R, 1), sG = smooth1D(G, 1), sB = smooth1D(B, 1);
+      const grad = profileGrad(sR, sG, sB);
+    
+      // 1. Refine kOut asymmetrically: tight backward bound (-min(win,4)) on english_blue prevents jumping back onto plastic rim (Squirtle),
+      // while japanese_modern (Ancient Mew gold) keeps full win so darker gold rims aren't clipped inward.
+      const backWin = backType === "english_blue" ? Math.min(win, 4) : Math.max(win, 8);
+      const inWin = Math.max(win, 8);
+      const oMin = clamp(Math.round(kOutMed) - backWin, 2, steps - 12);
+      const oMax = clamp(Math.round(kOutMed) + inWin, oMin + 2, steps - 8);
+      let kOut = -1;
+    
+      if (backType === "english_blue") {
+        // Scale first-pass minSat & maxLum with the card's actual dark-blue border so deep royal-blue backs (e.g. Squirtle)
+        // don't stop 2px early on bright cool-gray plastic rim glow (lum ~125, bSat ~0.40), while falling back cleanly on washed-out sides!
+        const borderSat = borderRGB ? blueSat(borderRGB[0], borderRGB[1], borderRGB[2]) : 0.6;
+        const passes = glare
+          ? [[0.14, 228]]
+          : [[clamp(borderSat * 0.52, 0.26, 0.46), 174], [0.24, 174]];
+        const minB = 26;
+        for (const [minSat, maxLum] of passes) {
+          for (let k = oMin; k <= oMax; k++) {
+            let ok = true;
+            for (let j = 0; j < 6 && k + j < steps; j++) {
+              const r = sR[k + j], g = sG[k + j], b = sB[k + j];
+              if (blueSat(r, g, b) < minSat || b < minB || luma(r, g, b) > maxLum) { ok = false; break; }
+            }
+            if (ok) {
+              // Center on the edge right at card entry [k-2..k+1] (avoid reaching -3px out onto bright white plastic rail!)
+              let pk = k, bestG = -1;
+              for (let j = Math.max(2, k - 2); j <= Math.min(steps - 3, k + 1); j++) {
+                if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+              }
+              kOut = refinePeak(grad, pk);
+              break;
+            }
+          }
+          if (kOut >= 0) break;
+        }
+      } else if (backType === "japanese_modern") {
+        const gMin = glare ? 0.035 : 0.12;
+        const gEntry = glare ? 0.025 : 0.10;
+        const rMin = glare ? 160 : 52;
+        for (let k = oMin; k <= oMax; k++) {
+          let hits = 0;
+          for (let j = 0; j < 6 && k + j < steps; j++) {
+            const r = sR[k + j], g = sG[k + j], b = sB[k + j];
+            if (goldSat(r, g, b) >= gMin && r >= rMin) hits++;
+          }
+          if (hits >= 5 && goldSat(sR[k], sG[k], sB[k]) >= gEntry && sR[k] >= rMin) {
+            let pk = k, bestG = -1;
+            for (let j = Math.max(2, k - 3); j <= Math.min(steps - 3, k + 2); j++) {
+              if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+            }
+            kOut = refinePeak(grad, pk);
+            break;
+          }
+        }
+      } else {
+        let pk = oMin, bestG = -1;
+        for (let k = oMin; k <= oMax; k++) {
+          if (grad[k] > bestG) { bestG = grad[k]; pk = k; }
+        }
+        kOut = bestG > 3 ? refinePeak(grad, pk) : -1;
+      }
+      if (kOut < 0) return null;
+    
+      // 2. Refine kIn within [kInMed - 10 .. kInMed + 10] (if kInMed >= 0; caller may pass -1 for outer-only pass!)
+      if (kInMed < 0) {
+        return { kOut, kIn: -1, outPos: coords[0] + dir * kOut, inPos: NaN, margin: -1 };
+      }
+      const iMin = clamp(Math.round(kInMed) - 10, Math.round(kOut) + 10, steps - 4);
+      const iMax = clamp(Math.round(kInMed) + 10, iMin + 2, steps - 3);
+      let kIn = -1;
+    
+      if (backType === "japanese_modern") {
+        for (let k = Math.max(3, iMin); k <= iMax; k++) {
+          const prev = sR[k - 1] - sB[k - 1];
+          const cur = sR[k] - sB[k];
+          if (prev >= 0 && cur < 0) {
+            kIn = (k - 1) + prev / (prev - cur);
+            break;
+          }
+        }
+      } else {
+        // Strongest positive luma jump (dark border -> light inner frame) in tight window around kInMed
+        let pk = -1, bestSc = 0;
+        for (let k = iMin; k <= iMax; k++) {
+          const lPrev = luma(sR[k - 2], sG[k - 2], sB[k - 2]);
+          const lNext = luma(sR[k + 2], sG[k + 2], sB[k + 2]);
+          const dL = lNext - lPrev;
+          if (dL <= 1.5) continue;
+          const sc = dL + 0.4 * grad[k];
+          if (sc > bestSc) { bestSc = sc; pk = k; }
+        }
+        if (pk >= 0 && bestSc >= 4) {
+          kIn = refinePeak(grad, pk);
+        }
+      }
+      if (kIn < 0) return null;
+    
+      const margin = kIn - kOut;
+      if (margin < 10 || margin > spanPx * 0.11) return null;
+      return {
+        kOut,
+        kIn,
+        outPos: coords[0] + dir * kOut,
+        inPos: coords[0] + dir * kIn,
+        margin,
+      };
+    }
+    
+    // White-swirl-landmark inner-border detector for standard English Pokemon card backs (`english_blue`).
+    // Every English back has high-contrast bright white swirl clouds touching the dark-blue margin at:
+    //   - Top-right (R: y ~ 0.31..0.44, T: x ~ 0.56..0.82)
+    //   - Bottom-left (L: y ~ 0.74..0.88, B: x ~ 0.18..0.44)
+    // Aligning all full-span slices by the already-fitted outer edge `outFit` cancels tilt and lets these
+    // +100..+180 luma white-swirl walls dominate over dark-blue-on-dark-blue middle regions (fixing Dark Alakazam,
+    // Corphish, Seedot, etc.) while requiring sustained post-edge brightness (blocking thin slab-lip spikes!).
+    function findEnglishBackInnerSwirl(profs, outFit, fracs, slab, isLR, spanPx, glare) {
+      const dMin = 18;
+      const dMax = Math.round(spanPx * (isLR ? 0.068 : 0.048)); // <=64px L/R, <=76px T/B
+      const dLen = dMax - dMin + 1;
+      if (dLen < 8) return null;
+    
+      const sliceData = [];
+      for (let i = 0; i < profs.length; i++) {
+        const prof = profs[i];
+        const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+        const outPos = outFit.at(t);
+        const kOut = (outPos - prof.coords[0]) * prof.dir;
+        const k0 = Math.round(kOut);
+        if (k0 < 2 || k0 + dMax + 11 >= prof.steps) continue;
+        const sR = smooth1D(prof.R, 1), sG = smooth1D(prof.G, 1), sB = smooth1D(prof.B, 1);
+        const grad = profileGrad(sR, sG, sB);
+        const lum = new Float64Array(prof.steps);
+        for (let k = 0; k < prof.steps; k++) lum[k] = luma(sR[k], sG[k], sB[k]);
+    
+        const b0 = k0 + 6, b1 = Math.min(prof.steps - 6, k0 + 15);
+        const borderLum = median(Array.from(lum.slice(b0, b1 + 1)));
+        sliceData.push({ t, outPos, kOut, sR, sG, sB, grad, lum, borderLum, dir: prof.dir, coord0: prof.coords[0] });
+      }
+      if (sliceData.length < 8) return null;
+    
+      const scores = new Float64Array(dLen);
+      const preMaxDiff = glare ? 32 : 34;
+      const dLMin = glare ? 7 : 11;
+      const farMin = glare ? 6 : 9;
+    
+      for (let di = 0; di < dLen; di++) {
+        const d = dMin + di;
+        let sum = 0;
+        for (const sd of sliceData) {
+          const k = Math.round(sd.kOut + d);
+          const preLum = 0.25 * (sd.lum[k - 5] + sd.lum[k - 4] + sd.lum[k - 3] + sd.lum[k - 2]);
+          // Border continuity gate: must still be in the dark-blue border immediately before k (blocks jumping
+          // deeper into the Pokeball swirl after already crossing the white-swirl inner margin!)
+          if (preLum > sd.borderLum + preMaxDiff || sd.lum[k - 3] > sd.borderLum + preMaxDiff + 8) continue;
+    
+          const postLum = 0.2 * (sd.lum[k + 2] + sd.lum[k + 3] + sd.lum[k + 4] + sd.lum[k + 5] + sd.lum[k + 6]);
+          const postFar = 0.2 * (sd.lum[k + 5] + sd.lum[k + 6] + sd.lum[k + 7] + sd.lum[k + 8] + sd.lum[k + 9]);
+          const dL = postLum - preLum;
+          if (dL < dLMin || postFar - sd.borderLum < farMin || sd.grad[k] < 3.5) continue;
+    
+          // Strongly weight bright white-swirl cliffs (dL >= 40) over faint dark-blue texture
+          const w = Math.min(130, dL) * (dL >= 40 ? 1.8 : 0.65);
+          sum += w;
+        }
+        scores[di] = sum;
+      }
+    
+      const sScores = smooth1D(scores, 1);
+      let bestDi = -1, bestSc = 0;
+      for (let di = 0; di < dLen; di++) {
+        if (sScores[di] > bestSc) { bestSc = sScores[di]; bestDi = di; }
+      }
+      if (bestDi < 0 || bestSc < sliceData.length * 14) return null;
+    
+      const dMed = dMin + refinePeak(sScores, bestDi);
+    
+      // Refine per-slice inner edge tightly around dMed (+-6px), only keeping slices with a clear positive step
+      const inPts = [];
+      const sliceDLMin = glare ? 3.0 : 5.5;
+      for (const sd of sliceData) {
+        const kLo = Math.max(Math.round(sd.kOut) + 12, Math.round(sd.kOut + dMed) - 6);
+        const kHi = Math.min(sd.lum.length - 6, Math.round(sd.kOut + dMed) + 6);
+        let pk = -1, bestG = 0;
+        for (let k = kLo; k <= kHi; k++) {
+          const preL = (sd.lum[k - 4] + sd.lum[k - 3] + sd.lum[k - 2]) / 3;
+          const postL = (sd.lum[k + 2] + sd.lum[k + 3] + sd.lum[k + 4]) / 3;
+          const dL = postL - preL;
+          if (dL < sliceDLMin || sd.grad[k] < 3.5) continue;
+          const sc = dL + 0.5 * sd.grad[k];
+          if (sc > bestG) { bestG = sc; pk = k; }
+        }
+        if (pk >= 0) {
+          const kIn = refinePeak(sd.grad, pk);
+          inPts.push({ t: sd.t, pos: sd.coord0 + sd.dir * kIn });
+        }
+      }
+      if (inPts.length < 6) return null;
+      const inFit = robustLineFit(inPts, 2.0);
+      if (!inFit || inFit.count < 6) return null;
+      return { inFit, inPts, dMed };
+    }
+    
+    function analyzeBack(img) {
+      const { width: W, height: H, data } = img;
+      const slab = detectSlabBox(img);
+    
+      // Sample 31 LR slices across [0.31..0.88] and 29 TB slices across [0.18..0.82] so we directly capture
+      // BOTH bright white-swirl margin walls (top-right on R/T and bottom-left on L/B) while staying inside rounded corners!
+      const nLR = 31, nTB = 29;
+      const fracsLR = Array.from({ length: nLR }, (_, i) => 0.31 + (0.57 * i) / (nLR - 1));
+      const fracsTB = Array.from({ length: nTB }, (_, i) => 0.18 + (0.64 * i) / (nTB - 1));
+    
+      const sideMedians = {
+        L: medianSideProfile(data, W, H, slab, "L", fracsLR),
+        R: medianSideProfile(data, W, H, slab, "R", fracsLR),
+        T: medianSideProfile(data, W, H, slab, "T", fracsTB),
+        B: medianSideProfile(data, W, H, slab, "B", fracsTB),
+      };
+    
+      const { backType, borderRGB } = classifyBackAndBorderColor(sideMedians, slab);
+    
+      // Stage 1: Locate median outer edge on each side + runaway-free 3-band coarse skew estimate
+      const medInfo = {};
+      const initSlopes = {};
+      for (const side of ["L", "R", "T", "B"]) {
+        const isLR = side === "L" || side === "R";
+        const spanPx = isLR ? slab.w : slab.h;
+        const fracs = isLR ? fracsLR : fracsTB;
+        const med = sideMedians[side];
+        const outRes = findMedianBackOuterEdge(med, backType, spanPx, side, borderRGB);
+        if (!outRes) { medInfo[side] = null; continue; }
+        const kOutMed = outRes.k;
+        const kInMed = backType === "english_blue" ? -1 : findMedianBackInnerEdge(med, backType, kOutMed, spanPx);
+        if (backType !== "english_blue" && kInMed < 0) { medInfo[side] = null; continue; }
+        medInfo[side] = { kOutMed, kInMed, marginMed: kInMed >= 0 ? kInMed - kOutMed : -1, glare: outRes.glare, spanPx, fracs, isLR };
+    
+        // Estimate coarse slope across first-third vs last-third sub-medians (within +-18px of kOutMed)
+        initSlopes[side] = estimateSideInitialSlope(med.profs, fracs, slab, isLR, kOutMed, (subProf, kC) => {
+          const r = findBackEdgesOnProfile(subProf, backType, kC, -1, spanPx, outRes.glare, 18, borderRGB);
+          return r ? r.kOut : -1;
+        });
+      }
+    
+      const theta0 = solveRigidCardAngle(initSlopes);
+    
+      // Stage 2: Per-slice refinement — fit outer edges across all slices first, then use white-swirl-aligned
+      // inner-border detection on english_blue (with fallback to median inner edge on extreme-glare sides)!
+      const rawSides = {};
+      for (const side of ["L", "R", "T", "B"]) {
+        const info = medInfo[side];
+        if (!info) { rawSides[side] = null; continue; }
+        const { kOutMed, marginMed, glare, spanPx, fracs, isLR } = info;
+        const med = sideMedians[side];
+        const b0 = initSlopes[side] ? initSlopes[side].b : (isLR ? -theta0 : theta0);
+        const midT = isLR ? slab.y0 + slab.h * 0.595 : slab.x0 + slab.w * 0.5;
+    
+        if (backType === "english_blue") {
+          const outPts = [];
+          for (let i = 0; i < med.profs.length; i++) {
+            const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+            const kPred = kOutMed + med.dir * b0 * (t - midT);
+            const hit = findBackEdgesOnProfile(med.profs[i], backType, kPred, -1, spanPx, glare, 5, borderRGB);
+            if (hit) outPts.push({ t, pos: hit.outPos });
+          }
+          const outFit = robustLineFit(outPts, 2.0);
+          if (!outFit || outFit.count < 8) { rawSides[side] = null; continue; }
+    
+          const swirl = findEnglishBackInnerSwirl(med.profs, outFit, fracs, slab, isLR, spanPx, glare);
+          if (swirl) {
+            rawSides[side] = { outFit, inFit: swirl.inFit, outPts, inPts: swirl.inPts };
+            continue;
+          }
+          // Fallback to median inner-edge finder if white-swirl signal was washed out by heavy glare
+          const kInFallback = findMedianBackInnerEdge(med, backType, kOutMed, spanPx);
+          if (kInFallback < 0) { rawSides[side] = null; continue; }
+          const fbMargin = kInFallback - kOutMed;
+          const inPts = [];
+          for (let i = 0; i < med.profs.length; i++) {
+            const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+            const kPred = (outFit.at(t) - med.profs[i].coords[0]) * med.profs[i].dir;
+            const hit = findBackEdgesOnProfile(med.profs[i], backType, kPred, kPred + fbMargin, spanPx, glare, 5, borderRGB);
+            if (hit) inPts.push({ t, pos: hit.inPos });
+          }
+          const inFit = robustLineFit(inPts, 2.0);
+          if (!inFit || inFit.count < 6) { rawSides[side] = null; continue; }
+          rawSides[side] = { outFit, inFit, outPts, inPts };
+          continue;
+        }
+    
+        const outPts = [];
+        const inPts = [];
+        for (let i = 0; i < med.profs.length; i++) {
+          const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+          const kPred = kOutMed + med.dir * b0 * (t - midT);
+          const hit = findBackEdgesOnProfile(med.profs[i], backType, kPred, kPred + marginMed, spanPx, glare, 5, borderRGB);
+          if (!hit) continue;
+          outPts.push({ t, pos: hit.outPos });
+          inPts.push({ t, pos: hit.inPos });
+        }
+        const outFit = robustLineFit(outPts, 2.0);
+        const inFit = robustLineFit(inPts, 2.0);
+        if (!outFit || !inFit || outFit.count < 7 || inFit.count < 7) {
+          rawSides[side] = null;
+          continue;
+        }
+        rawSides[side] = { outFit, inFit, outPts, inPts };
+      }
+    
+      // Stage 3: Compute clean midpoint positions with internal tilt alignment, then emit axis-aligned (0° skew) lines
+      const outFitMap = Object.fromEntries(["L", "R", "T", "B"].map((s) => [s, rawSides[s]?.outFit || null]));
+      const thetaOut = solveRigidCardAngle(outFitMap);
+    
+      const sides = {};
+      for (const side of ["L", "R", "T", "B"]) {
+        const raw = rawSides[side];
+        if (!raw) { sides[side] = null; continue; }
+        const isLR = side === "L" || side === "R";
+        const bRef = isLR ? -thetaOut : thetaOut;
+        const outRef = fitLineWithFixedSlope(raw.outPts, bRef, 2.0);
+        const inRef = fitLineWithFixedSlope(raw.inPts, bRef, 2.0);
+        if (!outRef || !inRef || outRef.count < 7 || inRef.count < 6) {
+          sides[side] = null;
+          continue;
+        }
+        const midT = isLR ? slab.y0 + slab.h * 0.595 : slab.x0 + slab.w * 0.5;
+        const outMid = outRef.at(midT);
+        const inMid = inRef.at(midT);
+        const outFit = { ...outRef, a: outMid, b: 0, at() { return this.a; } };
+        const inFit = { ...inRef, a: inMid, b: 0, at() { return this.a; } };
+        const rawMargin = Math.abs(inMid - outMid);
+        sides[side] = {
+          outFit,
+          inFit,
+          outMid,
+          inMid,
+          margin: rawMargin,
+          slope: 0,
+          inlierFrac: Math.min(outFit.inlierFrac, inFit.inlierFrac),
+          mad: Math.max(outFit.mad, inFit.mad),
+          hits: Math.min(outFit.count, inFit.count),
+        };
+      }
+    
+      if (!sides.L || !sides.R || !sides.T || !sides.B) {
+        return { ok: false, reason: "missing_side", backType, borderRGB, slab, sides };
+      }
+    
+      const cardW = sides.R.outMid - sides.L.outMid;
+      const cardH = sides.B.outMid - sides.T.outMid;
+      const aspect = cardW / cardH; // true Pokemon card = 63/88 = 0.7159
+      const aspectErr = Math.abs(aspect - 63 / 88);
+    
+      const lrSum = sides.L.margin + sides.R.margin;
+      const tbSum = sides.T.margin + sides.B.margin;
+      const lrLeft = sides.L.margin / lrSum;
+      const lrRight = sides.R.margin / lrSum;
+      const tbTop = sides.T.margin / tbSum;
+      const tbBottom = sides.B.margin / tbSum;
+    
+      const lrBorderFrac = lrSum / cardW; // ~0.095..0.115 on English backs
+      const tbBorderFrac = tbSum / cardH;
+    
+      // Compute overall confidence (0..1)
+      const minInlier = Math.min(sides.L.inlierFrac, sides.R.inlierFrac, sides.T.inlierFrac, sides.B.inlierFrac);
+      const maxMad = Math.max(sides.L.mad, sides.R.mad, sides.T.mad, sides.B.mad);
+      const ok = aspectErr < 0.04 && minInlier >= 0.32 && maxMad < 3.5;
+    
+      return {
+        ok,
+        reason: ok ? null : aspectErr >= 0.04 ? `bad_aspect(${aspect.toFixed(3)})` : `noisy(inlier=${minInlier.toFixed(2)},mad=${maxMad.toFixed(2)})`,
+        backType,
+        borderRGB: borderRGB.map((v) => Math.round(v)),
+        slab,
+        cardW: +cardW.toFixed(1),
+        cardH: +cardH.toFixed(1),
+        aspect: +aspect.toFixed(4),
+        rotationDeg: 0,
+        printTwistDeg: 0,
+        lrBorderFrac: +lrBorderFrac.toFixed(4),
+        tbBorderFrac: +tbBorderFrac.toFixed(4),
+        margins: {
+          L: +sides.L.margin.toFixed(2),
+          R: +sides.R.margin.toFixed(2),
+          T: +sides.T.margin.toFixed(2),
+          B: +sides.B.margin.toFixed(2),
+        },
+        lr: [+(lrLeft * 100).toFixed(1), +(lrRight * 100).toFixed(1)],
+        tb: [+(tbTop * 100).toFixed(1), +(tbBottom * 100).toFixed(1)],
+        worst: +Math.max(lrLeft * 100, lrRight * 100, tbTop * 100, tbBottom * 100).toFixed(1),
+        confidence: +clamp(minInlier * (1 - maxMad / 8) * (1 - aspectErr * 10), 0, 1).toFixed(3),
+        sides,
+      };
+    }
+    
+    // =============================================================================
+    // FRONT CENTERING ANALYZER
+    // Handles yellow borders (vintage/XY/SM/SWSH), silver/gray borders (SV/Mega/JP/EX/V/IR/SIR),
+    // holo/textured borders, and white-bg or dark-bg PSA scans.
+    // =============================================================================
+    
+    function yellowSat(r, g, b) {
+      const rg = 0.5 * (r + g);
+      return (rg - b) / Math.max(rg, 30);
+    }
+    
+    // Physical PSA slab well outer-edge priors (measured across 198 verified PSA slabs):
+    // L: 0.1073*slabW, R: 0.1079*slabW, T: 0.2687*slabH, B: 0.0807*slabH
+    // Profile starts at: L/R=0.06*slabW, T=0.22*slabH, B=0.03*slabH
+    function frontWellPrior(side, spanPx) {
+      if (side === "L" || side === "R") {
+        return { kExp: spanPx * 0.048, kMin: Math.round(spanPx * 0.022), kMax: Math.round(spanPx * 0.088), sigma: spanPx * 0.022 };
+      }
+      if (side === "T") {
+        // Keep kMax at 0.074*slabH (~117px) so interior title bars (~130px) never steal the outer top edge!
+        return { kExp: spanPx * 0.049, kMin: Math.round(spanPx * 0.024), kMax: Math.round(spanPx * 0.074), sigma: spanPx * 0.020 };
+      }
+      // Keep kMax at 0.076*slabH (~121px) so open-bottom banners (e.g. Carddass at ~144px) never steal outer B!
+      return { kExp: spanPx * 0.051, kMin: Math.round(spanPx * 0.026), kMax: Math.round(spanPx * 0.076), sigma: spanPx * 0.020 };
+    }
+    
+    // Classify front border color & style (yellow vs silver/dark_metallic):
+    // Primary path samples the standard PSA slab-well border band [kExp+6..kExp+20] (proven zero-regression on modern slabs).
+    // Only when that band looks like dark neutral slab plastic (e.g. older 26M-cert deeper PSA slabs like Poliwrath #3)
+    // does it scan inward past the deeper outer edge peak to inspect the true card border!
+    function classifyFrontBorder(sideMedians, slab) {
+      const cand = [];
+      for (const side of ["L", "R", "T", "B"]) {
+        const m = sideMedians[side];
+        const span = side === "L" || side === "R" ? slab.w : slab.h;
+        const pr = frontWellPrior(side, span);
+        const k0 = clamp(Math.round(pr.kExp) + 6, 4, m.steps - 14);
+        const k1 = clamp(Math.round(pr.kExp) + 20, k0 + 4, m.steps - 6);
+        for (let k = k0; k <= k1; k++) {
+          cand.push([m.R[k], m.G[k], m.B[k]]);
+        }
+      }
+      let cR = median(cand.map((p) => p[0]));
+      let cG = median(cand.map((p) => p[1]));
+      let cB = median(cand.map((p) => p[2]));
+      let ySat = yellowSat(cR, cG, cB);
+      let cLum = luma(cR, cG, cB);
+    
+      // Surgical deeper-slab fallback: ONLY triggers when [kExp+6..kExp+20] sampled mid-gray neutral slab plastic (cLum 55..95)
+      // AND all 4 sides have a flat, solid bright yellow border right inside a deeper outer edge (e.g. older 26M-cert Poliwrath #3).
+      // Never triggers on genuine dark_silver / black-border cards!
+      if (cLum >= 50 && cLum < 95 && Math.abs(cR - cB) < 14) {
+        const deepCand = [];
+        const deepPk = {};
+        let deepYellowSides = 0;
+        for (const side of ["L", "R", "T", "B"]) {
+          const m = sideMedians[side];
+          const span = side === "L" || side === "R" ? slab.w : slab.h;
+          const pr = frontWellPrior(side, span);
+          const sR = smooth1D(m.R, 1), sG = smooth1D(m.G, 1), sB = smooth1D(m.B, 1);
+          const grad = profileGrad(sR, sG, sB);
+          const kLo = clamp(Math.round(pr.kExp) + 6, 4, m.steps - 20);
+          const kHi = clamp(pr.kMax + 10, kLo + 6, m.steps - 14);
+          let pk = -1, bestSc = 0;
+          for (let k = kLo; k <= kHi; k++) {
+            const preL = luma(sR[Math.max(0, k - 2)], sG[Math.max(0, k - 2)], sB[Math.max(0, k - 2)]);
+            const postL = luma(sR[Math.min(m.steps - 1, k + 6)], sG[Math.min(m.steps - 1, k + 6)], sB[Math.min(m.steps - 1, k + 6)]);
+            if (postL - preL < 35) continue;
+            let platG = 0;
+            for (let j = 4; j <= 11; j++) platG += grad[Math.min(m.steps - 2, k + j)];
+            platG /= 8;
+            if (platG > 6) continue;
+            const sc = Math.min(32, grad[k]) + (postL - preL) * 0.3 - 1.2 * platG;
+            if (sc > bestSc) { bestSc = sc; pk = k; }
+          }
+          if (pk >= 0) {
+            const k0 = clamp(pk + 5, 4, m.steps - 14);
+            const k1 = clamp(pk + 16, k0 + 4, m.steps - 5);
+            const rM = median(Array.from(m.R.slice(k0, k1 + 1)));
+            const gM = median(Array.from(m.G.slice(k0, k1 + 1)));
+            const bM = median(Array.from(m.B.slice(k0, k1 + 1)));
+            if (yellowSat(rM, gM, bM) > 0.30 && rM > 125 && gM > 105) {
+              deepYellowSides++;
+              deepPk[side] = m.coords[0] + m.dir * pk;
+              for (let k = k0; k <= k1; k++) deepCand.push([m.R[k], m.G[k], m.B[k]]);
+            }
+          }
+        }
+        // Pure geometry check: a real outer card has aspect 63/88 ≈ 0.716, whereas an interior card body
+        // inside a black-bordered card has aspect (63-5.2)/(88-5.2) ≈ 0.698! Requiring aspect >= 0.707 blocks interior bodies.
+        const deepAsp = deepYellowSides === 4 ? (deepPk.R - deepPk.L) / Math.max(1, deepPk.B - deepPk.T) : 0;
+        if (deepYellowSides === 4 && deepCand.length >= 24 && deepAsp >= 0.707 && deepAsp <= 0.730) {
+          cR = median(deepCand.map((p) => p[0]));
+          cG = median(deepCand.map((p) => p[1]));
+          cB = median(deepCand.map((p) => p[2]));
+          ySat = yellowSat(cR, cG, cB);
+          cLum = luma(cR, cG, cB);
+        }
+      }
+    
+      const borderType = ySat > 0.20 && cR > 105 && cG > 85 ? "yellow" : (cLum < 105 ? "dark_silver" : "silver");
+      return { borderType, borderRGB: [cR, cG, cB] };
+    }
+    
+    // Stage 1a (Front): Collect candidate outer card edge positions inside the tight PSA slab-well window.
+    // Handles the PSA slab's 3-layer molding signature (outer dark groove -> bright plastic lip -> inner dark seam -> card border)
+    // so we never get trapped on the outer slab groove or jump onto the inner border!
+    function findFrontOuterCandidates(medProf, side, borderRGB, borderType, spanPx) {
+      const { R, G, B, steps } = medProf;
+      const [cR, cG, cB] = borderRGB;
+      const sR = smooth1D(R, 1), sG = smooth1D(G, 1), sB = smooth1D(B, 1);
+      const grad = profileGrad(sR, sG, sB);
+      const lum = new Float64Array(steps);
+      for (let k = 0; k < steps; k++) lum[k] = luma(sR[k], sG[k], sB[k]);
+    
+      const pr = frontWellPrior(side, spanPx);
+      const kMin = clamp(pr.kMin, 3, steps - 24);
+      const kMax = clamp(pr.kMax, kMin + 6, steps - 16);
+    
+      const cands = [];
+    
+      // Helper: localize yellow-border outer edge without jumping onto a transparent PSA acrylic bumper
+      // (either bright neutral bumper glare outside `k`, or a warm-tinted bumper highlight separated from the card by a dark seam valley!)
+      const refineYellowOuter = (k, minK) => {
+        for (let v = k; v <= Math.min(steps - 4, k + 3); v++) {
+          const vLum = luma(R[v], G[v], B[v]);
+          const prePeak = Math.max(v >= 1 ? luma(R[v - 1], G[v - 1], B[v - 1]) : 0, v >= 2 ? luma(R[v - 2], G[v - 2], B[v - 2]) : 0);
+          const postPeak = Math.max(luma(R[v + 1], G[v + 1], B[v + 1]), luma(R[v + 2], G[v + 2], B[v + 2]));
+          const postYSat = Math.max(yellowSat(R[v + 1], G[v + 1], B[v + 1]), yellowSat(R[v + 2], G[v + 2], B[v + 2]));
+          if (prePeak - vLum >= 28 && postPeak - vLum >= 28 && postYSat >= 0.22) return v;
+        }
+        let brightNeutral = 0;
+        for (let j = Math.max(0, k - 3); j <= k - 1; j++) {
+          if (luma(sR[j], sG[j], sB[j]) > 140 && yellowSat(sR[j], sG[j], sB[j]) < 0.13) brightNeutral++;
+        }
+        if (brightNeutral >= 2) {
+          const yC = new Float64Array(steps);
+          const dyC = new Float64Array(steps);
+          for (let i = 0; i < steps; i++) yC[i] = Math.max(0, 0.5 * (sR[i] + sG[i]) - sB[i]);
+          for (let i = 2; i < steps - 2; i++) dyC[i] = Math.max(0, 0.5 * (yC[i + 1] - yC[i - 1]));
+          let pk = k, bestC = -1;
+          for (let j = Math.max(minK, k - 1); j <= Math.min(steps - 3, k + 2); j++) {
+            if (dyC[j] > bestC) { bestC = dyC[j]; pk = j; }
+          }
+          return bestC > 2 ? (refinePeak(dyC, pk) - 0.5) : k;
+        }
+        let pk = k, bestG = -1;
+        for (let j = Math.max(minK, k - 3); j <= Math.min(steps - 3, k + 2); j++) {
+          if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+        }
+        return refinePeak(grad, pk);
+      };
+    
+      // Candidate A (Yellow borders): first sustained yellow entry inside [kMin .. kMax]
+      if (borderType === "yellow") {
+        for (let k = kMin; k <= kMax; k++) {
+          let ok = true;
+          for (let j = 0; j < 7 && k + j < steps; j++) {
+            if (yellowSat(sR[k + j], sG[k + j], sB[k + j]) < 0.15 || sR[k + j] < 90) { ok = false; break; }
+          }
+          if (ok) {
+            cands.push({ k: refineYellowOuter(k, Math.max(2, kMin - 2)), score: 45 });
+            break;
+          }
+        }
+      }
+    
+      // Candidate B (Universal): Find local peaks of edge+seam score inside [kMin .. kMax]
+      // Note: cap grad contribution so the huge outer black slab groove (grad=70) cannot drown out the true card seam (grad=18)!
+      const rawSc = new Float64Array(steps);
+      for (let k = kMin; k <= kMax; k++) {
+        // 10px flat border check immediately inside k ([k+3..k+12])
+        let platGrad = 0, platDist = 0, platLum = 0;
+        for (let j = 3; j <= 12; j++) {
+          const idx = Math.min(steps - 2, k + j);
+          platGrad += grad[idx];
+          platDist += rgbDist(sR[idx], sG[idx], sB[idx], cR, cG, cB);
+          platLum += lum[idx];
+        }
+        platGrad /= 10; platDist /= 10; platLum /= 10;
+    
+        // Penalize ONLY if there is STILL a genuinely dark slab groove INSIDE [k+2..k+10] (lum < 95 AND >45 darker than plateau)
+        // Avoids falsely penalizing bright holo/specular retaining-bar ripples (lum ~150..180) on bright silver borders!
+        let innerMinLum = 255;
+        for (let j = 2; j <= 10; j++) {
+          const idx = Math.min(steps - 2, k + j);
+          if (lum[idx] < innerMinLum) innerMinLum = lum[idx];
+        }
+        const stillOnSlabPenalty = (borderType !== "dark_silver" && innerMinLum < 95 && innerMinLum < platLum - 45) ? 18 : 0;
+    
+        // Local seam valley immediately outside k ([k-3..k])
+        let preMinLum = 255, preMaxLum = 0;
+        for (let j = -3; j <= 0; j++) {
+          const l = lum[Math.max(0, k + j)];
+          if (l < preMinLum) preMinLum = l;
+          if (l > preMaxLum) preMaxLum = l;
+        }
+        const seamDip = borderType === "dark_silver"
+          ? Math.min(28, Math.max(0, preMaxLum - platLum) * 0.5)
+          : Math.min(28, Math.max(0, platLum - preMinLum) * 0.6);
+    
+        const cappedGrad = Math.min(24, grad[k]);
+        if (cappedGrad + seamDip < 4) continue;
+    
+        // Gentle additive position penalty instead of harsh multiplicative Gaussian (so shifted scans like Noctowl survive!)
+        const dz = (k - pr.kExp) / pr.sigma;
+        const priorPen = Math.min(18, 4.0 * dz * dz);
+        rawSc[k] = (cappedGrad + seamDip) - priorPen - 1.4 * platGrad - 0.10 * platDist - stillOnSlabPenalty;
+      }
+    
+      // Extract up to 5 well-separated local maxima (min 4px apart)
+      const peaks = [];
+      for (let k = kMin + 1; k < kMax; k++) {
+        if (rawSc[k] > 0 && rawSc[k] >= rawSc[k - 1] && rawSc[k] >= rawSc[k + 1]) {
+          peaks.push({ k: refinePeak(grad, k), score: rawSc[k] });
+        }
+      }
+      peaks.sort((a, b) => b.score - a.score);
+      for (const p of peaks) {
+        if (cands.every((c) => Math.abs(c.k - p.k) >= 4)) {
+          cands.push(p);
+          if (cands.length >= 5) break;
+        }
+      }
+      return cands;
+    }
+    
+    // Jointly pick the best (kL, kR, kT, kB) outer rectangle using PSA slab physical dimensions:
+    // cardW/slabW ≈ 0.7851, cardH/slabH ≈ 0.6505, cardW/cardH ≈ 63/88 = 0.7159
+    function selectJointOuterRect(candMap, sideMedians, slab) {
+      const { L, R, T, B } = candMap;
+      if (!L.length || !R.length || !T.length || !B.length) return null;
+      let best = null;
+      let bestScore = -1e9;
+      for (const cL of L) {
+        const xL = sideMedians.L.coords[0] + sideMedians.L.dir * cL.k;
+        for (const cR of R) {
+          const xR = sideMedians.R.coords[0] + sideMedians.R.dir * cR.k;
+          const wFrac = (xR - xL) / slab.w;
+          if (wFrac < 0.71 || wFrac > 0.83) continue;
+          for (const cT of T) {
+            const yT = sideMedians.T.coords[0] + sideMedians.T.dir * cT.k;
+            for (const cB of B) {
+              const yB = sideMedians.B.coords[0] + sideMedians.B.dir * cB.k;
+              const hFrac = (yB - yT) / slab.h;
+              if (hFrac < 0.58 || hFrac > 0.70) continue;
+              const aspect = (xR - xL) / (yB - yT);
+              const aspErrStd = Math.abs(aspect - 63 / 88);
+              // Only allow vintage Topsun/Carddass 59/86 (0.686) aspect when card is genuinely narrower (wFrac < 0.755)
+              const isNarrowVintage = wFrac < 0.755 && hFrac >= 0.620 && hFrac <= 0.660;
+              const aspErr = isNarrowVintage ? Math.min(aspErrStd, Math.abs(aspect - 59 / 86) + 0.006) : aspErrStd;
+              if (aspErr > 0.045) continue;
+              const wPen = Math.abs(wFrac - 0.785) * (isNarrowVintage ? 180 : 320);
+              const hPen = Math.abs(hFrac - 0.6505) * 550;
+              const aPen = aspErr * 1400;
+              const total = cL.score + cR.score + cT.score + cB.score - wPen - hPen - aPen;
+              if (total > bestScore) {
+                bestScore = total;
+                best = { L: cL.k, R: cR.k, T: cT.k, B: cB.k };
+              }
+            }
+          }
+        }
+      }
+      return best;
+    }
+    
+    // Stage 1b (Front): Per-slice tight refinement of outer card edge locked within [kOutMed - win .. kOutMed + win]
+    function findFrontOuterEdgeOnProfile(prof, borderType, kOutMed, win = 6) {
+      const { coords, R, G, B, dir, steps } = prof;
+      const sR = smooth1D(R, 1), sG = smooth1D(G, 1), sB = smooth1D(B, 1);
+      const grad = profileGrad(sR, sG, sB);
+      const k0 = Math.round(kOutMed);
+      const oMin = clamp(k0 - win, 2, steps - 14);
+      const oMax = clamp(k0 + win, oMin + 2, steps - 10);
+    
+      if (borderType === "yellow") {
+        for (let k = oMin; k <= oMax; k++) {
+          let ok = true;
+          for (let j = 0; j < 6 && k + j < steps; j++) {
+            if (yellowSat(sR[k + j], sG[k + j], sB[k + j]) < 0.14 || sR[k + j] < 85) { ok = false; break; }
+          }
+          if (ok) {
+            let seamV = -1;
+            for (let v = k; v <= Math.min(steps - 4, k + 3); v++) {
+              const vLum = luma(R[v], G[v], B[v]);
+              const prePeak = Math.max(v >= 1 ? luma(R[v - 1], G[v - 1], B[v - 1]) : 0, v >= 2 ? luma(R[v - 2], G[v - 2], B[v - 2]) : 0);
+              const postPeak = Math.max(luma(R[v + 1], G[v + 1], B[v + 1]), luma(R[v + 2], G[v + 2], B[v + 2]));
+              const postYSat = Math.max(yellowSat(R[v + 1], G[v + 1], B[v + 1]), yellowSat(R[v + 2], G[v + 2], B[v + 2]));
+              if (prePeak - vLum >= 28 && postPeak - vLum >= 28 && postYSat >= 0.22) {
+                seamV = v;
+                break;
+              }
+            }
+            let kOut;
+            let bumperHit = false;
+            if (seamV >= 0) {
+              kOut = seamV;
+              bumperHit = true;
+            } else {
+              let brightNeutral = 0;
+              for (let j = Math.max(0, k - 3); j <= k - 1; j++) {
+                if (luma(sR[j], sG[j], sB[j]) > 140 && yellowSat(sR[j], sG[j], sB[j]) < 0.13) brightNeutral++;
+              }
+              if (brightNeutral >= 2) {
+                bumperHit = true;
+                const yC = new Float64Array(steps);
+                const dyC = new Float64Array(steps);
+                for (let i = 0; i < steps; i++) yC[i] = Math.max(0, 0.5 * (sR[i] + sG[i]) - sB[i]);
+                for (let i = 2; i < steps - 2; i++) dyC[i] = Math.max(0, 0.5 * (yC[i + 1] - yC[i - 1]));
+                let pk = k, bestC = -1;
+                for (let j = Math.max(2, k - 1); j <= Math.min(steps - 3, k + 2); j++) {
+                  if (dyC[j] > bestC) { bestC = dyC[j]; pk = j; }
+                }
+                kOut = bestC > 2 ? (refinePeak(dyC, pk) - 0.5) : k;
+              } else {
+                let pk = k, bestG = -1;
+                for (let j = Math.max(2, k - 3); j <= Math.min(steps - 3, k + 2); j++) {
+                  if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+                }
+                kOut = refinePeak(grad, pk);
+              }
+            }
+            return { kOut, outPos: coords[0] + dir * kOut, bumperHit };
+          }
+        }
+        // Fall through to generic gradient-based outer edge finder when one side of a reverse-foil yellow card
+        // is holo-shifted greenish/silver (e.g. Corphish B)!
+      }
+    
+      let pk = -1, bestSc = 0;
+      for (let k = oMin; k <= oMax; k++) {
+        let postGrad = 0;
+        for (let j = 3; j <= 10; j++) postGrad += grad[Math.min(steps - 2, k + j)];
+        postGrad /= 8;
+        const prox = 1 - (0.30 / Math.max(win, 5)) * Math.abs(k - kOutMed);
+        // Cap postGrad penalty so speckled holo borders (e.g. Call of Legends SL10) don't zero out a crisp outer edge!
+        const sc = Math.max(0.5, Math.min(30, grad[k]) - 0.45 * Math.min(postGrad, 35)) * prox;
+        if (sc > bestSc) { bestSc = sc; pk = k; }
+      }
+      if (pk < 0 || grad[pk] < 3.0) return null;
+      const kOut = refinePeak(grad, pk);
+      const bumperHit = pk >= 2 && luma(sR[pk - 1], sG[pk - 1], sB[pk - 1]) > 140 && luma(sR[pk - 2], sG[pk - 2], sB[pk - 2]) > 140;
+      return { kOut, outPos: coords[0] + dir * kOut, bumperHit };
+    }
+    
+    // Stage 2 (Front): Outer-edge-aligned coherent inner-border detector.
+    // Aligns all slices by their fitted outer edge (automatically canceling card tilt!),
+    // then aggregates BOTH anchor-based departure AND local pre-vs-post step transitions as a function of distance d.
+    // Local pre-vs-post step handles slab bevel shadows (e.g. Swampert XY) AND rainbow holo color gradients (e.g. JP 151)!
+    function findFrontInnerMarginCoherent(profs, outFit, fracs, slab, isLR, borderType, spanPx) {
+      const dMin = Math.max(12, Math.round(spanPx * (isLR ? 0.015 : 0.011)));
+      // Cap dMax tightly enough (<=64px L/R, <=70px T/B) to cover even 75/25 miscuts while blocking deep interior art-box lines!
+      const dMax = Math.round(spanPx * (isLR ? 0.068 : 0.044));
+      const dLen = dMax - dMin + 1;
+    
+      const sliceData = [];
+      for (let i = 0; i < profs.length; i++) {
+        const prof = profs[i];
+        const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+        const outPos = outFit.at(t);
+        const kOut = (outPos - prof.coords[0]) * prof.dir;
+        const k0 = Math.round(kOut);
+        if (k0 < 2 || k0 + dMax + 6 >= prof.steps) continue;
+    
+        const sR = smooth1D(prof.R, 1), sG = smooth1D(prof.G, 1), sB = smooth1D(prof.B, 1);
+        const grad = profileGrad(sR, sG, sB);
+    
+        // Local border reference RGB right inside the outer edge (d = 6..14)
+        const b0 = k0 + 6, b1 = Math.min(prof.steps - 4, k0 + 14);
+        const bR = median(Array.from(sR.slice(b0, b1 + 1)));
+        const bG = median(Array.from(sG.slice(b0, b1 + 1)));
+        const bB = median(Array.from(sB.slice(b0, b1 + 1)));
+        const bNoise = median(Array.from({ length: b1 - b0 + 1 }, (_, j) => rgbDist(sR[b0 + j], sG[b0 + j], sB[b0 + j], bR, bG, bB)));
+    
+        sliceData.push({ t, outPos, kOut, sR, sG, sB, grad, bR, bG, bB, bNoise, dir: prof.dir, coord0: prof.coords[0] });
+      }
+      if (sliceData.length < 8) return null;
+    
+      // Score each candidate margin d in [dMin..dMax] by counting coherent transitions across all slices:
+      // Supports solid flat borders, bevel-shaded borders (Swampert L), holo rainbow gradients (Gengar B), and hairline borders.
+      const cohScore = new Float64Array(dLen);
+      for (let di = 0; di < dLen; di++) {
+        const d = dMin + di;
+        let votes = 0;
+        let gradSum = 0;
+        for (const sd of sliceData) {
+          const k = Math.round(sd.kOut + d);
+          const thresh = clamp(sd.bNoise * 2.2 + 10, 14, 34);
+    
+          let preR = 0, preG = 0, preB = 0, postR = 0, postG = 0, postB = 0;
+          let preAnchor = 0, postAnchor = 0;
+          for (let j = 2; j <= 5; j++) {
+            const r1 = sd.sR[k - j], g1 = sd.sG[k - j], b1 = sd.sB[k - j];
+            const r2 = sd.sR[k + j], g2 = sd.sG[k + j], b2 = sd.sB[k + j];
+            preR += r1; preG += g1; preB += b1;
+            postR += r2; postG += g2; postB += b2;
+            preAnchor += rgbDist(r1, g1, b1, sd.bR, sd.bG, sd.bB);
+            postAnchor += rgbDist(r2, g2, b2, sd.bR, sd.bG, sd.bB);
+          }
+          preR *= 0.25; preG *= 0.25; preB *= 0.25;
+          postR *= 0.25; postG *= 0.25; postB *= 0.25;
+          preAnchor *= 0.25; postAnchor *= 0.25;
+    
+          let preSpread = 0;
+          for (let j = 2; j <= 5; j++) {
+            preSpread += rgbDist(sd.sR[k - j], sd.sG[k - j], sd.sB[k - j], preR, preG, preB);
+          }
+          preSpread *= 0.25;
+    
+          const anchorStep = postAnchor - preAnchor;
+          const localStep = rgbDist(preR, preG, preB, postR, postG, postB);
+    
+          const isAnchorStep = preAnchor < thresh * 1.25 && postAnchor > thresh && anchorStep > 7;
+          const isLocalStep = preSpread < clamp(sd.bNoise * 2.2 + 14, 16, 32) && localStep > Math.max(thresh * 1.15, 22) && sd.grad[k] >= 6;
+          const isHairline = preAnchor < thresh * 1.1 && sd.grad[k] >= 12;
+    
+          if (isAnchorStep || isLocalStep || isHairline) {
+            votes += (isAnchorStep || isLocalStep) ? 1 : 0.65;
+            gradSum += Math.min(sd.grad[k], 45);
+          }
+        }
+        const voteFrac = votes / sliceData.length;
+        cohScore[di] = voteFrac * (gradSum / sliceData.length + 10 * voteFrac);
+      }
+    
+      const sCoh = smooth1D(cohScore, 1);
+      let maxCoh = 0;
+      for (let di = 0; di < dLen; di++) if (sCoh[di] > maxCoh) maxCoh = sCoh[di];
+      if (maxCoh < 1.2) return null;
+    
+      // Return top 3 well-separated coherent margin candidates (strict 0.42 cutoff prevents weak interior art lines from competing!)
+      const candidates = [];
+      for (let di = 1; di < dLen - 1; di++) {
+        if (sCoh[di] >= maxCoh * 0.42 && sCoh[di] >= sCoh[di - 1] && sCoh[di] >= sCoh[di + 1]) {
+          candidates.push({ dMed: dMin + refinePeak(sCoh, di), score: sCoh[di] });
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score);
+      const topCands = [];
+      for (const c of candidates) {
+        if (topCands.every((x) => Math.abs(x.dMed - c.dMed) >= 5)) {
+          topCands.push(c);
+          if (topCands.length >= 3) break;
+        }
+      }
+      if (!topCands.length) return null;
+    
+      const refineCandidate = (cand) => {
+        const dMed = cand.dMed;
+        const inPts = [];
+        for (const sd of sliceData) {
+          const kLo = Math.max(Math.round(sd.kOut) + 10, Math.round(sd.kOut + dMed) - 5);
+          const kHi = Math.min(sd.sR.length - 5, Math.round(sd.kOut + dMed) + 5);
+          let pk = -1, bestG = 0;
+          const thresh = clamp(sd.bNoise * 2.0 + 9, 14, 32);
+          for (let k = kLo; k <= kHi; k++) {
+            const postAnchor = rgbDist(sd.sR[k + 2], sd.sG[k + 2], sd.sB[k + 2], sd.bR, sd.bG, sd.bB);
+            const localJump = rgbDist(sd.sR[k - 3], sd.sG[k - 3], sd.sB[k - 3], sd.sR[k + 3], sd.sG[k + 3], sd.sB[k + 3]);
+            if (postAnchor < thresh * 0.7 && localJump < thresh && sd.grad[k] < 12) continue;
+            if (sd.grad[k] > bestG) { bestG = sd.grad[k]; pk = k; }
+          }
+          if (pk >= 0 && bestG >= 4) {
+            // Center marker on the 50% color transition between border and interior artwork
+            const kIn = refineHalfStep(sd.sR, sd.sG, sd.sB, sd.grad, pk);
+            inPts.push({ t: sd.t, pos: sd.coord0 + sd.dir * kIn });
+          }
+        }
+        const inFit = inPts.length >= 6 ? robustLineFit(inPts, 2.0) : null;
+        if (!inFit || inFit.count < 6) {
+          const dir = sliceData[0].dir;
+          return {
+            inFit: {
+              a: outFit.a + dir * dMed,
+              b: outFit.b,
+              inlierFrac: 0.5,
+              mad: 1.5,
+              count: sliceData.length,
+              total: sliceData.length,
+              at(t) { return this.a + this.b * t; },
+            },
+            dMed,
+            peakScore: cand.score,
+          };
+        }
+        return { inFit, dMed, peakScore: cand.score };
+      };
+    
+      return { topCands, refineCandidate };
+    }
+    
+    function analyzeFront(img) {
+      const { width: W, height: H, data } = img;
+      const slab = detectSlabBox(img);
+    
+      const N = 29;
+      const fracsLR = Array.from({ length: N }, (_, i) => 0.36 + (0.47 * i) / (N - 1));
+      const fracsTB = Array.from({ length: N }, (_, i) => 0.21 + (0.58 * i) / (N - 1));
+    
+      const sideMedians = {
+        L: medianSideProfile(data, W, H, slab, "L", fracsLR),
+        R: medianSideProfile(data, W, H, slab, "R", fracsLR),
+        T: medianSideProfile(data, W, H, slab, "T", fracsTB),
+        B: medianSideProfile(data, W, H, slab, "B", fracsTB),
+      };
+    
+      const { borderType, borderRGB } = classifyFrontBorder(sideMedians, slab);
+    
+      // Stage 1: Multi-candidate outer edges + joint physical PSA slab rectangle selection!
+      const candMap = {};
+      for (const side of ["L", "R", "T", "B"]) {
+        const spanPx = side === "L" || side === "R" ? slab.w : slab.h;
+        candMap[side] = findFrontOuterCandidates(sideMedians[side], side, borderRGB, borderType, spanPx);
+      }
+      let jointOuter = selectJointOuterRect(candMap, sideMedians, slab);
+    
+      // 3-of-4-side aspect-ratio recovery: if exactly 1 outer side had no candidates,
+      // predict its exact position via cardW/cardH = 63/88 and locate the strongest local edge within +-12px!
+      if (!jointOuter) {
+        const missing = ["L", "R", "T", "B"].filter((s) => !candMap[s].length);
+        if (missing.length === 1) {
+          const m = missing[0];
+          const topOf = (s) => sideMedians[s].coords[0] + sideMedians[s].dir * candMap[s][0].k;
+          let estPos = null;
+          if (m === "L") estPos = topOf("R") - (topOf("B") - topOf("T")) * (63 / 88);
+          else if (m === "R") estPos = topOf("L") + (topOf("B") - topOf("T")) * (63 / 88);
+          else if (m === "T") estPos = topOf("B") - (topOf("R") - topOf("L")) * (88 / 63);
+          else estPos = topOf("T") + (topOf("R") - topOf("L")) * (88 / 63);
+    
+          const med = sideMedians[m];
+          const kEst = (estPos - med.coords[0]) * med.dir;
+          if (kEst >= 4 && kEst < med.steps - 16) {
+            const sR = smooth1D(med.R, 1), sG = smooth1D(med.G, 1), sB = smooth1D(med.B, 1);
+            const grad = profileGrad(sR, sG, sB);
+            const lo = clamp(Math.round(kEst) - 12, 3, med.steps - 16);
+            const hi = clamp(Math.round(kEst) + 12, lo + 2, med.steps - 12);
+            let pk = -1, bestG = 0;
+            for (let k = lo; k <= hi; k++) {
+              if (grad[k] > bestG) { bestG = grad[k]; pk = k; }
+            }
+            if (pk >= 0 && bestG >= 6) {
+              candMap[m] = [{ k: refinePeak(grad, pk), score: Math.min(25, bestG) }];
+              jointOuter = selectJointOuterRect(candMap, sideMedians, slab);
+            }
+          }
+        }
+      }
+    
+      const outFits = {};
+      const outPtsMap = {};
+      const innerBags = {};
+    
+      // Pass 0: Runaway-free 3-band coarse skew estimate across all 4 sides (handles up to +-3.5 deg card tilt!)
+      const kOutMedMap = {};
+      const initSlopes = {};
+      for (const side of ["L", "R", "T", "B"]) {
+        const isLR = side === "L" || side === "R";
+        const fracs = isLR ? fracsLR : fracsTB;
+        const med = sideMedians[side];
+        const kOutMed = jointOuter ? jointOuter[side] : (candMap[side][0] ? candMap[side][0].k : -1);
+        kOutMedMap[side] = kOutMed;
+        if (kOutMed < 0) continue;
+        initSlopes[side] = estimateSideInitialSlope(med.profs, fracs, slab, isLR, kOutMed, (subProf, kC) => {
+          const h = findFrontOuterEdgeOnProfile(subProf, borderType, kC, 16);
+          return h ? h.kOut : -1;
+        });
+      }
+      const theta0 = solveRigidCardAngle(initSlopes);
+    
+      // Pass 1: Per-slice outer edge fit centered tightly (+-6px) along the tilted edge predicted by theta0!
+      for (const side of ["L", "R", "T", "B"]) {
+        const isLR = side === "L" || side === "R";
+        const fracs = isLR ? fracsLR : fracsTB;
+        const med = sideMedians[side];
+        const kOutMed = kOutMedMap[side];
+        if (kOutMed < 0) { outFits[side] = null; continue; }
+        const b0 = isLR ? -theta0 : theta0;
+        const midT = isLR ? slab.y0 + slab.h * 0.595 : slab.x0 + slab.w * 0.5;
+        const outPts = [];
+        for (let i = 0; i < med.profs.length; i++) {
+          const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+          const kPred = kOutMed + med.dir * b0 * (t - midT);
+          const h = findFrontOuterEdgeOnProfile(med.profs[i], borderType, kPred, 6);
+          if (h) outPts.push({ t, pos: h.outPos });
+        }
+        const outFit = robustLineFit(outPts, 2.0);
+        if (!outFit || outFit.count < 8) { outFits[side] = null; continue; }
+        outFits[side] = outFit;
+        outPtsMap[side] = outPts;
+      }
+    
+      // Pass 2: Solve global rigid rotation angle thetaOut, keeping raw per-side fits & bumper-contact flags for keystone-aware pairing
+      const thetaOut = solveRigidCardAngle(outFits);
+      const rawOutFits = { ...outFits };
+      const bumperFracMap = {};
+      for (const side of ["L", "R", "T", "B"]) {
+        if (!outFits[side]) continue;
+        const isLR = side === "L" || side === "R";
+        const fracs = isLR ? fracsLR : fracsTB;
+        const med = sideMedians[side];
+        const b = isLR ? -thetaOut : thetaOut;
+        const locked0 = fitLineWithFixedSlope(outPtsMap[side], b, 2.0);
+        if (!locked0) continue;
+        const refPts = [];
+        let bumperHits = 0;
+        for (let i = 0; i < med.profs.length; i++) {
+          const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
+          const kPred = (locked0.at(t) - med.profs[i].coords[0]) * med.profs[i].dir;
+          const h = findFrontOuterEdgeOnProfile(med.profs[i], borderType, kPred, 5);
+          if (h) {
+            refPts.push({ t, pos: h.outPos });
+            if (h.bumperHit) bumperHits++;
+          }
+        }
+        bumperFracMap[side] = refPts.length ? bumperHits / refPts.length : 0;
+        const locked = refPts.length >= 8 ? fitLineWithFixedSlope(refPts, b, 2.0) : locked0;
+        if (locked && locked.count >= 8) {
+          outFits[side] = locked;
+          outPtsMap[side] = refPts;
+        }
+      }
+    
+      // PSA corner-notch physical calibration for Top & Bottom outer edges:
+      // Along the center of T/B, PSA's clear plastic retaining rail sits right on the card edge and can
+      // shift detection by +-3..6px on bright/holo borders. Right beside the rounded corners
+      // (x in [4.8%..5.5%] and [94.5%..95.2%] of cardW), the slab has open notches showing the
+      // unobstructed physical card edge against the dark well gap!
+      if (outFits.L && outFits.R && outFits.T && outFits.B) {
+        const midY0 = slab.y0 + slab.h * 0.595;
+        const midX0 = slab.x0 + slab.w * 0.5;
+        const xL = outFits.L.at(midY0);
+        const xR = outFits.R.at(midY0);
+        const cardW0 = xR - xL;
+        const calibrateNotchTB = (side, dir) => {
+          const fit = outFits[side];
+          const leftFracs = [0.048, 0.051, 0.054];
+          const rightFracs = [0.946, 0.949, 0.952];
+          const sampleSide = (fracs) => {
+            const shifts = [];
+            for (const f of fracs) {
+              const x = clamp(Math.round(xL + cardW0 * f), 2, W - 3);
+              const yPred = fit.at(x);
+              let bestY = null, bestSc = -1e9;
+              for (let dy = -12; dy <= 12; dy++) {
+                const y = Math.round(yPred) + dir * dy;
+                if (y < 4 || y >= H - 4) continue;
+                let oR = 0, oG = 0, oB = 0, iR = 0, iG = 0, iB = 0;
+                for (let k = 1; k <= 3; k++) {
+                  const io = ((y - dir * k) * W + x) * 4;
+                  const ii = ((y + dir * k) * W + x) * 4;
+                  oR += data[io]; oG += data[io + 1]; oB += data[io + 2];
+                  iR += data[ii]; iG += data[ii + 1]; iB += data[ii + 2];
+                }
+                oR /= 3; oG /= 3; oB /= 3; iR /= 3; iG /= 3; iB /= 3;
+                const oL = luma(oR, oG, oB), iL = luma(iR, iG, iB);
+                const diff = Math.hypot(iR - oR, iG - oG, iB - oB);
+                const sc = diff + (borderType !== "dark_silver" ? Math.max(0, iL - oL) * 0.5 : 0);
+                if (sc > bestSc) { bestSc = sc; bestY = y; }
+              }
+              if (bestY !== null && bestSc > 45) shifts.push(bestY - yPred);
+            }
+            return shifts;
+          };
+          const lShifts = sampleSide(leftFracs);
+          const rShifts = sampleSide(rightFracs);
+          if (lShifts.length < 2 || rShifts.length < 2) return null;
+          const lMed = median(lShifts), rMed = median(rShifts);
+          if (Math.abs(lMed - rMed) > 3.0) return null;
+          const all = [...lShifts, ...rShifts];
+          const sh = median(all);
+          const mad = median(all.map((v) => Math.abs(v - sh)));
+          if (mad > 1.5 || Math.abs(sh) > 12) return null;
+          return sh;
+        };
+    
+        const shT = calibrateNotchTB("T", 1);
+        const shB = calibrateNotchTB("B", -1);
+        const curT = outFits.T.at(midX0), curB = outFits.B.at(midX0);
+        const newT = curT + (shT ?? 0);
+        const newB = curB + (shB ?? 0);
+        const oldErr = Math.abs(cardW0 / (curB - curT) - 63 / 88);
+        const newErr = Math.abs(cardW0 / (newB - newT) - 63 / 88);
+        if ((shT !== null || shB !== null) && (newErr <= 0.018 || newErr <= oldErr + 0.005)) {
+          if (shT !== null) outFits.T.a += shT;
+          if (shB !== null) outFits.B.a += shB;
+        }
+      }
+    
+      for (const side of ["L", "R", "T", "B"]) {
+        if (!outFits[side]) continue;
+        const isLR = side === "L" || side === "R";
+        const spanPx = isLR ? slab.w : slab.h;
+        const fracs = isLR ? fracsLR : fracsTB;
+        innerBags[side] = findFrontInnerMarginCoherent(sideMedians[side].profs, outFits[side], fracs, slab, isLR, borderType, spanPx);
+      }
+    
+      // Pairwise inner-border selection for (L, R) and (T, B) using physical Pokemon front border-sum prior:
+      // L+R total front border is ~7.5% of cardW (range 5.5%..10.5%); T+B is ~6.4% of cardH (range 4.8%..9.5%)
+      const sides = {};
+      const midY = slab.y0 + slab.h * 0.595;
+      const midX = slab.x0 + slab.w * 0.5;
+      const estCardW = outFits.L && outFits.R ? outFits.R.at(midY) - outFits.L.at(midY) : slab.w * 0.785;
+      const estCardH = outFits.T && outFits.B ? outFits.B.at(midX) - outFits.T.at(midX) : slab.h * 0.651;
+    
+      const pickPair = (sA, sB, cardDim, expSumFrac, minSumFrac, maxSumFrac) => {
+        const bagA = innerBags[sA], bagB = innerBags[sB];
+        if (!bagA || !bagB) {
+          if (bagA) innerBags[sA].chosen = bagA.refineCandidate(bagA.topCands[0]);
+          if (bagB) innerBags[sB].chosen = bagB.refineCandidate(bagB.topCands[0]);
+          return;
+        }
+        const maxA = bagA.topCands[0].score;
+        const maxB = bagB.topCands[0].score;
+        let bestPair = [bagA.topCands[0], bagB.topCands[0]];
+        let bestSc = -1e9;
+        for (const cA of bagA.topCands) {
+          for (const cB of bagB.topCands) {
+            const sumD = cA.dMed + cB.dMed;
+            const sumFrac = sumD / cardDim;
+            const normSc = cA.score / maxA + cB.score / maxB;
+            let sumBonus = 0;
+            if (sumFrac >= minSumFrac && sumFrac <= maxSumFrac) {
+              sumBonus = 0.7 - Math.abs(sumFrac - expSumFrac) * 8;
+            } else {
+              sumBonus = -1.2 - Math.abs(sumFrac - expSumFrac) * 12;
+            }
+            // Penalize extreme >70/30 asymmetry (kills 12-15px holo sparkles paired with a 40px border like Pikachu Classic / Machoke LC)
+            const worstRatio = Math.max(cA.dMed, cB.dMed) / Math.max(1, sumD);
+            const asymPen = worstRatio > 0.70 ? (worstRatio - 0.70) * 8.0 : 0;
+            // Keep strong preference for first/outermost border edge over deeper interior card boxes (e.g. Poliwrath B.in)
+            const outerPref = -0.008 * sumD;
+            const total = normSc + sumBonus + outerPref - asymPen;
+            if (total > bestSc) { bestSc = total; bestPair = [cA, cB]; }
+          }
+        }
+        bagA.chosen = bagA.refineCandidate(bestPair[0]);
+        bagB.chosen = bagB.refineCandidate(bestPair[1]);
+      };
+    
+      pickPair("L", "R", estCardW, borderType === "yellow" ? 0.082 : 0.072, 0.052, 0.120);
+    
+      // If T exists and B has no inner border (open-bottom cards like 1997 Carddass where bottom is a banner),
+      // pick the T inner-border candidate that best matches the L/R border width instead of grabbing an upper logo!
+      if (innerBags.T && !innerBags.B && innerBags.L?.chosen && innerBags.R?.chosen) {
+        const refLR = 0.5 * (innerBags.L.chosen.dMed + innerBags.R.chosen.dMed);
+        const maxT = innerBags.T.topCands[0].score;
+        let bestC = innerBags.T.topCands[0], bestSc = -1e9;
+        for (const c of innerBags.T.topCands) {
+          const sc = c.score / maxT - Math.abs(c.dMed - refLR) * 0.045;
+          if (sc > bestSc) { bestSc = sc; bestC = c; }
+        }
+        innerBags.T.chosen = innerBags.T.refineCandidate(bestC);
+      } else {
+        pickPair("T", "B", estCardH, borderType === "yellow" ? 0.070 : 0.062, 0.044, 0.105);
+      }
+    
+      // PSA open-notch outward bound for Left & Right outer edges (applied after inner-border pairing so
+      // subpixel outer refinements never perturb inner-border candidate selection):
+      // Clear vertical bumpers cover the middle of L/R and can push detection inward by 1..5px,
+      // while right past each end of the bumper (between the rounded corner end ~3.5% and bumper tip ~8.5%)
+      // the straight card edge stands out cleanly against the pitch-black corner well.
+      // Because rounded corners only curve inward (never outward), an unobstructed open-notch edge
+      // further outward than outFits[side] is a strict outward bound correcting inward bumper deformation.
+      if (borderType !== "dark_silver" && outFits.L && outFits.R && outFits.T && outFits.B) {
+        const yT0 = outFits.T.at(midX);
+        const yB0 = outFits.B.at(midX);
+        const cardH0 = yB0 - yT0;
+        const calibrateNotchLR = (side, dir) => {
+          const fit = outFits[side];
+          const r = 14;
+          const scanEnd = (fromTop) => {
+            const y0 = Math.round(yT0 + cardH0 * (fromTop ? 0.035 : 0.965));
+            const y1 = Math.round(yT0 + cardH0 * (fromTop ? 0.085 : 0.915));
+            const step = fromTop ? 1 : -1;
+            const rows = [];
+            let hitBumper = false;
+            for (let y = y0; fromTop ? y <= y1 : y >= y1; y += step) {
+              if (y < 2 || y >= H - 2) continue;
+              const xPred = fit.at(y);
+              const base = Math.round(xPred);
+              const lum = new Float64Array(2 * r + 1);
+              for (let d = -r; d <= r; d++) {
+                const x = base + dir * d;
+                if (x < 0 || x >= W) { lum[d + r] = 128; continue; }
+                const ii = (y * W + x) * 4;
+                lum[d + r] = luma(data[ii], data[ii + 1], data[ii + 2]);
+              }
+              let bestD = null, bestG = 0;
+              for (let d = -9; d <= 9; d++) {
+                const idx = d + r;
+                const preL = 0.5 * (lum[idx - 2] + lum[idx - 3]);
+                const postL = 0.5 * (lum[idx + 2] + lum[idx + 3]);
+                const g = postL - preL;
+                if (preL < 45 && postL > 85 && g > bestG) { bestG = g; bestD = d; }
+              }
+              let maxOutNear = 0;
+              if (bestD !== null) {
+                for (let k = 2; k <= 6; k++) {
+                  const p = base + dir * (bestD - k);
+                  if (p < 0 || p >= W) continue;
+                  const ii = (y * W + p) * 4;
+                  const l = luma(data[ii], data[ii + 1], data[ii + 2]);
+                  if (l > maxOutNear) maxOutNear = l;
+                }
+              }
+              if (bestD === null || maxOutNear >= 50) {
+                if (rows.length >= 3) { hitBumper = true; break; }
+                continue;
+              }
+              const idx = bestD + r;
+              const preL = 0.5 * (lum[idx - 2] + lum[idx - 3]);
+              const postL = 0.5 * (lum[idx + 2] + lum[idx + 3]);
+              const midL = 0.5 * (preL + postL);
+              let sub = bestD;
+              for (let d = bestD - 2; d <= bestD + 1; d++) {
+                const a = lum[d + r], b = lum[d + 1 + r];
+                if (a <= midL && b >= midL && b > a) { sub = d + (midL - a) / (b - a); break; }
+              }
+              const shRow = (base + dir * sub) - xPred;
+              rows.push({ sh: shRow, inward: dir * shRow });
+            }
+            const clean = hitBumper && rows.length >= 5 ? rows.slice(0, rows.length - 2) : rows;
+            if (clean.length < 3) return null;
+            const tail = clean.slice(Math.max(0, clean.length - 5));
+            const medIn = median(tail.map((x) => x.inward));
+            const flat = tail.filter((x) => Math.abs(x.inward - medIn) <= 0.75);
+            if (flat.length < 3) return null;
+            const last3 = tail.slice(-3);
+            if (Math.abs(last3[2].inward - last3[0].inward) > 0.85) return null;
+            return median(flat.map((x) => x.sh));
+          };
+          const shTop = scanEnd(true);
+          const shBot = scanEnd(false);
+          if (shTop === null || shBot === null || Math.abs(shTop - shBot) > 3.5) return null;
+          const sh = 0.5 * (shTop + shBot);
+          return dir * sh < 0 && Math.abs(sh) <= 6.0 ? sh : null;
+        };
+    
+        const shL = calibrateNotchLR("L", 1);
+        const shR = calibrateNotchLR("R", -1);
+        if (shL !== null || shR !== null) {
+          const curL = outFits.L.at(midY), curR = outFits.R.at(midY);
+          const newL = curL + (shL ?? 0), newR = curR + (shR ?? 0);
+          const oldLR = Math.abs((curR - curL) / cardH0 - 63 / 88);
+          const newLR = Math.abs((newR - newL) / cardH0 - 63 / 88);
+          if (newLR <= 0.018 || newLR <= oldLR + 0.005) {
+            if (shL !== null) outFits.L.a += shL;
+            if (shR !== null) outFits.R.a += shR;
+          }
+        }
+      }
+    
+      // Emit axis-aligned (0° skew) outer & inner indicator lines centered on each side's exact midpoint
+      for (const side of ["L", "R", "T", "B"]) {
+        const calOut = outFits[side];
+        const chosen = innerBags[side]?.chosen;
+        if (!calOut || !chosen) { sides[side] = null; continue; }
+        const isLR = side === "L" || side === "R";
+        const midT = isLR ? midY : midX;
+        const bRef = isLR ? -thetaOut : thetaOut;
+        const outMid = calOut.at(midT);
+        const inRef = chosen.inFit.pts && chosen.inFit.pts.length >= 6
+          ? (fitLineWithFixedSlope(chosen.inFit.pts, bRef, 2.0) || chosen.inFit)
+          : chosen.inFit;
+        const inMid = inRef.at(midT);
+        const outFit = { ...calOut, a: outMid, b: 0, at() { return this.a; } };
+        const inFit = { ...inRef, a: inMid, b: 0, at() { return this.a; } };
+        const rawMargin = Math.abs(inMid - outMid);
+    
+        sides[side] = {
+          outFit,
+          inFit,
+          outMid,
+          inMid,
+          margin: rawMargin,
+          slope: 0,
+          inlierFrac: Math.min(outFit.inlierFrac, inFit.inlierFrac),
+          mad: Math.max(outFit.mad, inFit.mad),
+          peakScore: +chosen.peakScore.toFixed(2),
+          hits: Math.min(outFit.count, inFit.count),
+        };
+      }
+    
+      // Open-bottom 3-border card support (e.g. 1997 Carddass): L, R, T all have clean borders AND outer B edge exists,
+      // but bottom has no inner frame border (banner/artwork extends to bottom edge). Compare T margin against avg(L, R)!
+      const openBottom = Boolean(sides.L && sides.R && sides.T && !sides.B && outFits.B);
+      if (!openBottom && (!sides.L || !sides.R || !sides.T || !sides.B)) {
+        return { ok: false, reason: "missing_side", borderType, borderRGB: borderRGB.map((v) => Math.round(v)), slab, sides };
+      }
+    
+      const cardW = sides.R.outMid - sides.L.outMid;
+      const cardH = (openBottom ? outFits.B.at(midX) : sides.B.outMid) - sides.T.outMid;
+      const aspect = cardW / cardH;
+      const aspectErr = Math.min(Math.abs(aspect - 63 / 88), Math.abs(aspect - 59 / 86));
+    
+      const lrSum = sides.L.margin + sides.R.margin;
+      const refLR = 0.5 * lrSum;
+      const effBotMargin = openBottom ? refLR : sides.B.margin;
+      const tbSum = sides.T.margin + effBotMargin;
+      const lrLeft = sides.L.margin / lrSum;
+      const lrRight = sides.R.margin / lrSum;
+      const tbTop = sides.T.margin / tbSum;
+      const tbBottom = effBotMargin / tbSum;
+    
+      const lrBorderFrac = lrSum / cardW;
+      const tbBorderFrac = tbSum / cardH;
+    
+      const activeSides = openBottom ? [sides.L, sides.R, sides.T] : [sides.L, sides.R, sides.T, sides.B];
+      const minInlier = Math.min(...activeSides.map((s) => s.inlierFrac));
+      const maxMad = Math.max(...activeSides.map((s) => s.mad));
+      const ok = aspectErr < 0.045 && minInlier >= 0.32 && maxMad < 3.5;
+    
+      return {
+        ok,
+        reason: ok ? null : aspectErr >= 0.045 ? `bad_aspect(${aspect.toFixed(3)})` : `noisy(inlier=${minInlier.toFixed(2)},mad=${maxMad.toFixed(2)})`,
+        mode: openBottom ? "open_bottom_3side" : "standard_4side",
+        borderType,
+        borderRGB: borderRGB.map((v) => Math.round(v)),
+        slab,
+        cardW: +cardW.toFixed(1),
+        cardH: +cardH.toFixed(1),
+        aspect: +aspect.toFixed(4),
+        rotationDeg: 0,
+        printTwistDeg: 0,
+        lrBorderFrac: +lrBorderFrac.toFixed(4),
+        tbBorderFrac: +tbBorderFrac.toFixed(4),
+        margins: {
+          L: +sides.L.margin.toFixed(2),
+          R: +sides.R.margin.toFixed(2),
+          T: +sides.T.margin.toFixed(2),
+          B: openBottom ? null : +sides.B.margin.toFixed(2),
+        },
+        lr: [+(lrLeft * 100).toFixed(1), +(lrRight * 100).toFixed(1)],
+        tb: [+(tbTop * 100).toFixed(1), +(tbBottom * 100).toFixed(1)],
+        worst: +Math.max(lrLeft * 100, lrRight * 100, tbTop * 100, tbBottom * 100).toFixed(1),
+        confidence: +clamp(minInlier * (1 - maxMad / 8) * (1 - aspectErr * 10), 0, 1).toFixed(3),
+        sides: openBottom ? { ...sides, B: { outFit: { ...outFits.B, a: outFits.B.at(midX), b: 0, at() { return this.a; } }, inFit: null, outMid: outFits.B.at(midX), inMid: null, margin: null, slope: 0, inlierFrac: outFits.B.inlierFrac, mad: outFits.B.mad, hits: outFits.B.count } } : sides,
+      };
+    }
+    
+    // Auto-detect whether a PSA slab scan is the front (red PSA header) or back (blue/black header + QR)
+    function detectSlabSide(img) {
+      const { width: W, height: H, data } = img;
+      const y0 = Math.round(H * 0.04), y1 = Math.round(H * 0.18);
+      const x0 = Math.round(W * 0.08), x1 = Math.round(W * 0.92);
+      let red = 0, total = 0;
+      for (let y = y0; y < y1; y += 2) {
+        for (let x = x0; x < x1; x += 2) {
+          const i = (y * W + x) * 4;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          if (r > 140 && r - g > 55 && r - b > 55) red++;
+          total++;
+        }
+      }
+      return total && red / total > 0.015 ? "front" : "back";
+    }
+    
+    // Convenience entry point for browser / CLI: auto-detects front vs back or uses explicit side
+    function analyzeCentering(img, side = "auto") {
+      const resolved = side === "auto" ? detectSlabSide(img) : side;
+      const res = resolved === "front" ? analyzeFront(img) : analyzeBack(img);
+      return { side: resolved, ...res };
+    }
+    
+    return { detectSlabBox, analyzeFront, analyzeBack, detectSlabSide, analyzeCentering };
+  })();
+
+  // ---------------------------------------------------------------------------
+  // PSA Cert Page Front + Back Centering Overlays (inline + native lightbox)
+  // ---------------------------------------------------------------------------
+  function decodeBlobToCanvas(buf, targetH = 1600) {
+    return new Promise((resolve, reject) => {
+      const blob = new Blob([buf]);
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth || img.width;
+          const nh = img.naturalHeight || img.height;
+          if (!nw || !nh) throw new Error('empty image dimensions');
+          const scale = targetH / nh;
+          const W = Math.max(1, Math.round(nw * scale));
+          const H = targetH;
+          const canvas = document.createElement('canvas');
+          canvas.width = W;
+          canvas.height = H;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, W, H);
+          const imageData = ctx.getImageData(0, 0, W, H);
+          resolve({ width: W, height: H, data: imageData.data, natW: nw, natH: nh });
+        } catch (e) {
+          reject(e);
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('image decode failed'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  async function fetchImageBufferTryLarge(url) {
+    const candidates = [];
+    const origUrl = url.replace(/\/(?:small|medium|large)\//i, '/');
+    if (origUrl !== url) candidates.push(origUrl);
+    const largeUrl = url.replace(/\/small\//i, '/large/');
+    if (largeUrl !== url && !candidates.includes(largeUrl)) candidates.push(largeUrl);
+    for (const cand of candidates) {
+      try {
+        const buf = toArrayBuffer(await gmRequest(cand, 'arraybuffer', IMG_TIMEOUT_MS));
+        if (buf.byteLength > 4000) return { buf, url: cand, hiRes: true };
+      } catch (e) {
+        log('PSA hi-res variant unavailable, trying next', cand, e);
+      }
+    }
+    const buf = toArrayBuffer(await gmRequest(url, 'arraybuffer', IMG_TIMEOUT_MS));
+    return { buf, url, hiRes: !/\/small\//i.test(url) };
+  }
+
+  function buildInitialLines(res, W, H, sideKey) {
+    const slab = (res && res.slab) || { x0: 0, x1: W - 1, y0: 0, y1: H - 1, w: W, h: H };
+    const midY = slab.y0 + slab.h * 0.595;
+    const midX = slab.x0 + slab.w * 0.5;
+    const defOut = {
+      L: slab.x0 + slab.w * 0.11,
+      R: slab.x1 - slab.w * 0.11,
+      T: slab.y0 + slab.h * 0.27,
+      B: slab.y0 + slab.h * 0.92,
+    };
+    const defMarginLR = slab.w * (sideKey === 'back' ? 0.042 : 0.036);
+    const defMarginTB = slab.h * (sideKey === 'back' ? 0.028 : 0.022);
+    const lines = {};
+    for (const s of ['L', 'R', 'T', 'B']) {
+      const sd = res && res.sides && res.sides[s];
+      const isLR = s === 'L' || s === 'R';
+      const sign = (s === 'L' || s === 'T') ? 1 : -1;
+      const defM = isLR ? defMarginLR : defMarginTB;
+      const outB = sd && sd.outFit && Number.isFinite(sd.outFit.b) ? sd.outFit.b : 0;
+      const outA = sd && sd.outFit && Number.isFinite(sd.outFit.a) ? (sd.outFit.a + 0.5) : defOut[s];
+      const inB = sd && sd.inFit && Number.isFinite(sd.inFit.b) ? sd.inFit.b : outB;
+      const inA = sd && sd.inFit && Number.isFinite(sd.inFit.a) ? (sd.inFit.a + 0.5) : (outA + sign * defM);
+      lines[s] = { out: { a: outA, b: outB }, in: { a: inA, b: inB } };
+    }
+    const at = (ln, t) => ln.a + ln.b * t;
+    if (at(lines.L.in, midY) <= at(lines.L.out, midY) + 4) lines.L.in.a = lines.L.out.a + defMarginLR;
+    if (at(lines.R.in, midY) >= at(lines.R.out, midY) - 4) lines.R.in.a = lines.R.out.a - defMarginLR;
+    if (at(lines.T.in, midX) <= at(lines.T.out, midX) + 4) lines.T.in.a = lines.T.out.a + defMarginTB;
+    if (at(lines.B.in, midX) >= at(lines.B.out, midX) - 4) lines.B.in.a = lines.B.out.a - defMarginTB;
+    return lines;
+  }
+
+  function cloneCenteringLines(lines) {
+    const out = {};
+    for (const s of ['L', 'R', 'T', 'B']) {
+      out[s] = { out: { ...lines[s].out }, in: { ...lines[s].in } };
+    }
+    return out;
+  }
+
+  function computeCenteringMetrics(lines, slab, sideKey = 'front') {
+    const midY = slab.y0 + slab.h * 0.595;
+    const midX = slab.x0 + slab.w * 0.5;
+    const at = (ln, t) => ln.a + ln.b * t;
+    const cosL = 1 / Math.sqrt(1 + lines.L.out.b * lines.L.out.b);
+    const cosR = 1 / Math.sqrt(1 + lines.R.out.b * lines.R.out.b);
+    const cosT = 1 / Math.sqrt(1 + lines.T.out.b * lines.T.out.b);
+    const cosB = 1 / Math.sqrt(1 + lines.B.out.b * lines.B.out.b);
+    const mL = Math.max(0.5, (at(lines.L.in, midY) - at(lines.L.out, midY)) * cosL);
+    const mR = Math.max(0.5, (at(lines.R.out, midY) - at(lines.R.in, midY)) * cosR);
+    const mT = Math.max(0.5, (at(lines.T.in, midX) - at(lines.T.out, midX)) * cosT);
+    const mB = Math.max(0.5, (at(lines.B.out, midX) - at(lines.B.in, midX)) * cosB);
+    const lrL = (mL / (mL + mR)) * 100;
+    const lrR = 100 - lrL;
+    const tbT = (mT / (mT + mB)) * 100;
+    const tbB = 100 - tbT;
+    const worst = Math.max(lrL, lrR, tbT, tbB);
+    let gradeLabel = '< PSA 7';
+    let gradeCls = 'is-poor';
+    if (sideKey === 'back') {
+      if (worst <= 75.05) { gradeLabel = 'PSA 10'; gradeCls = 'is-g10'; }
+      else if (worst <= 90.05) { gradeLabel = 'PSA 9/8/7'; gradeCls = 'is-g9'; }
+    } else {
+      if (worst <= 55.05) { gradeLabel = 'PSA 10'; gradeCls = 'is-g10'; }
+      else if (worst <= 60.05) { gradeLabel = 'PSA 9'; gradeCls = 'is-g9'; }
+      else if (worst <= 65.05) { gradeLabel = 'PSA 8'; gradeCls = 'is-g8'; }
+      else if (worst <= 70.05) { gradeLabel = 'PSA 7'; gradeCls = 'is-g7'; }
+    }
+    return {
+      mL, mR, mT, mB,
+      lr: [+lrL.toFixed(1), +lrR.toFixed(1)],
+      tb: [+tbT.toFixed(1), +tbB.toFixed(1)],
+      worst: +worst.toFixed(1),
+      gradeLabel,
+      gradeCls,
+    };
+  }
+
+  function resetCenteringLines(state) {
+    if (!state || !state.autoLines) return;
+    if (!state.curLines) {
+      state.curLines = cloneCenteringLines(state.autoLines);
+    } else {
+      for (const s of ['L', 'R', 'T', 'B']) {
+        state.curLines[s].out.a = state.autoLines[s].out.a;
+        state.curLines[s].out.b = state.autoLines[s].out.b;
+        state.curLines[s].in.a = state.autoLines[s].in.a;
+        state.curLines[s].in.b = state.autoLines[s].in.b;
+      }
+    }
+    state.adjusted = false;
+  }
+
+  let loupeBox = null;
+  let loupeSvg = null;
+  let loupeImg = null;
+  let loupeReticle = null;
+  let loupeBadge = null;
+  let loupeLines = null;
+  let loupeOwner = null;
+  let loupeDragging = false;
+  const loupeTargets = new Set(); // { svg, state, clientToSvg, isLightbox }
+  let loupeHoverBound = false;
+
+  function hideCenteringLoupe(owner) {
+    if (owner && loupeOwner && loupeOwner !== owner) return;
+    if (owner === 'hover' && loupeDragging) return;
+    loupeOwner = null;
+    if (loupeBox) loupeBox.hidden = true;
+  }
+
+  function findClosestCenteringLine(state, p, maxDist) {
+    if (!state || !state.curLines || !state.slab) return null;
+    const { slab, curLines } = state;
+    const ySpan1 = slab.y0 + slab.h * 0.24;
+    const ySpan2 = slab.y0 + slab.h * 0.95;
+    const xSpan1 = slab.x0 + slab.w * 0.08;
+    const xSpan2 = slab.x0 + slab.w * 0.92;
+    let best = null;
+    for (const side of ['L', 'R', 'T', 'B']) {
+      const isLR = side === 'L' || side === 'R';
+      if (isLR && (p.y < ySpan1 - 12 || p.y > ySpan2 + 12)) continue;
+      if (!isLR && (p.x < xSpan1 - 12 || p.x > xSpan2 + 12)) continue;
+      for (const kind of ['out', 'in']) {
+        const ln = curLines[side][kind];
+        const raw = isLR ? Math.abs(p.x - (ln.a + ln.b * p.y)) : Math.abs(p.y - (ln.a + ln.b * p.x));
+        const dist = raw / Math.sqrt(1 + ln.b * ln.b);
+        if (dist <= maxDist && (!best || dist < best.dist)) {
+          best = { side, kind, dist };
+        }
+      }
+    }
+    return best;
+  }
+
+  function ensureLoupeHoverTracker() {
+    if (loupeHoverBound) return;
+    loupeHoverBound = true;
+    const clearAllHovers = () => {
+      for (const t of loupeTargets) {
+        if (t.setHover) t.setHover(null, null);
+      }
+    };
+    window.addEventListener('pointermove', (e) => {
+      if (loupeDragging || e.pointerType === 'touch') return;
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('#psa-cf-lb-hud, #psa-cf-psa-bar')) {
+        clearAllHovers();
+        hideCenteringLoupe('hover');
+        return;
+      }
+      let hasLightbox = false;
+      for (const t of loupeTargets) {
+        if (t.isLightbox && t.svg.isConnected) { hasLightbox = true; break; }
+      }
+      let matched = null;
+      for (const t of [...loupeTargets]) {
+        if (!t.svg.isConnected) { loupeTargets.delete(t); continue; }
+        if (hasLightbox && !t.isLightbox) continue;
+        if (!t.state.width || !t.state.height) continue;
+        const r = t.getRect ? t.getRect() : t.svg.getBoundingClientRect();
+        if (!r || !r.width || !r.height) continue;
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue;
+        const p = {
+          x: ((e.clientX - r.left) / r.width) * t.state.width,
+          y: ((e.clientY - r.top) / r.height) * t.state.height,
+        };
+        const hitThresh = t.isLightbox ? 22 : 28;
+        const near = t.state.showOverlay ? findClosestCenteringLine(t.state, p, hitThresh) : null;
+        matched = { t, side: near ? near.side : null, kind: near ? near.kind : null, p };
+        break;
+      }
+      for (const t of loupeTargets) {
+        if (!t.setHover) continue;
+        if (matched && t === matched.t) t.setHover(matched.side, matched.kind);
+        else t.setHover(null, null);
+      }
+      if (matched) {
+        const mountRoot = (typeof matched.t.svg.closest === 'function' && matched.t.svg.closest('dialog')) || document.body;
+        showCenteringLoupe(matched.t.state, matched.side, matched.kind, matched.p, e.clientX, e.clientY, false, mountRoot, 'hover');
+      } else {
+        hideCenteringLoupe('hover');
+      }
+    }, { passive: true });
+    if (document && typeof document.addEventListener === 'function') {
+      document.addEventListener('mouseleave', () => { clearAllHovers(); hideCenteringLoupe('hover'); });
+    }
+  }
+
+  function ensureCenteringLoupe(mountRoot) {
+    const parent = mountRoot || document.body;
+    if (!loupeBox) {
+      loupeSvg = svgEl('svg', {
+        class: 'psa-cf-loupe-svg',
+        preserveAspectRatio: 'xMidYMid slice',
+      });
+      loupeImg = svgEl('image', { x: '0', y: '0', preserveAspectRatio: 'none' });
+      loupeSvg.appendChild(loupeImg);
+      loupeLines = {};
+      for (const s of ['L', 'R', 'T', 'B']) {
+        for (const k of ['out', 'in']) {
+          const ln = svgEl('line', {
+            stroke: k === 'out' ? '#00ff00' : '#ff00ff',
+            'stroke-width': '1.05',
+            'stroke-dasharray': '4 4',
+            'stroke-linecap': 'butt',
+          });
+          loupeSvg.appendChild(ln);
+          loupeLines[`${s}.${k}`] = ln;
+        }
+      }
+      loupeReticle = svgEl('circle', {
+        r: '3.6',
+        fill: 'none',
+        stroke: 'rgba(255,255,255,0.45)',
+        'stroke-width': '0.85',
+      });
+      loupeSvg.appendChild(loupeReticle);
+      loupeBadge = el('div', { className: 'psa-cf-loupe-badge' });
+      loupeBox = el('div', { id: 'psa-cf-loupe', hidden: true }, loupeSvg, loupeBadge);
+      window.addEventListener('blur', () => { loupeDragging = false; hideCenteringLoupe(); });
+    }
+    if (loupeBox.parentNode !== parent && parent && typeof parent.appendChild === 'function') {
+      parent.appendChild(loupeBox);
+    }
+    return loupeBox;
+  }
+
+  function showCenteringLoupe(state, side, kind, svgPt, clientX, clientY, isDragging, mountRoot, owner) {
+    if (!state || !state.curLines || !state.slab || !state.width || !state.height) return;
+    const href = state.src || (state.imgEl && (state.imgEl.currentSrc || state.imgEl.src)) || '';
+    if (!href) return;
+    const box = ensureCenteringLoupe(mountRoot);
+    loupeOwner = owner || null;
+    const { width: W, height: H, slab } = state;
+    if (loupeImg.getAttribute('href') !== href) loupeImg.setAttribute('href', href);
+    if (loupeImg.getAttribute('width') !== String(W)) loupeImg.setAttribute('width', String(W));
+    if (loupeImg.getAttribute('height') !== String(H)) loupeImg.setAttribute('height', String(H));
+
+    const at = (ln, t) => ln.a + ln.b * t;
+    const hasSide = !!(side && kind && state.curLines[side] && state.curLines[side][kind]);
+    const isLR = side === 'L' || side === 'R';
+    const cx = Math.min(W, Math.max(0, svgPt.x));
+    const cy = Math.min(H, Math.max(0, svgPt.y));
+
+    const win = 96;
+    const half = win / 2;
+    loupeSvg.setAttribute('viewBox', `${(cx - half).toFixed(2)} ${(cy - half).toFixed(2)} ${win} ${win}`);
+
+    const showLines = !!state.showOverlay;
+    const ySpan1 = slab.y0 + slab.h * 0.24;
+    const ySpan2 = slab.y0 + slab.h * 0.95;
+    const xSpan1 = slab.x0 + slab.w * 0.08;
+    const xSpan2 = slab.x0 + slab.w * 0.92;
+    for (const s of ['L', 'R', 'T', 'B']) {
+      const sLR = s === 'L' || s === 'R';
+      for (const k of ['out', 'in']) {
+        const ln = state.curLines[s][k];
+        const elLn = loupeLines[`${s}.${k}`];
+        if (!elLn) continue;
+        elLn.style.display = showLines ? '' : 'none';
+        if (!showLines) continue;
+        if (sLR) {
+          elLn.setAttribute('x1', at(ln, ySpan1).toFixed(2));
+          elLn.setAttribute('y1', ySpan1.toFixed(2));
+          elLn.setAttribute('x2', at(ln, ySpan2).toFixed(2));
+          elLn.setAttribute('y2', ySpan2.toFixed(2));
+        } else {
+          elLn.setAttribute('x1', xSpan1.toFixed(2));
+          elLn.setAttribute('y1', at(ln, xSpan1).toFixed(2));
+          elLn.setAttribute('x2', xSpan2.toFixed(2));
+          elLn.setAttribute('y2', at(ln, xSpan2).toFixed(2));
+        }
+        elLn.setAttribute('opacity', hasSide && s === side && k === kind ? '1' : '0.75');
+      }
+    }
+    loupeReticle.setAttribute('cx', cx.toFixed(2));
+    loupeReticle.setAttribute('cy', cy.toFixed(2));
+
+    if (hasSide && showLines) {
+      const m = computeCenteringMetrics(state.curLines, slab, state.sideKey);
+      loupeBadge.textContent = isLR
+        ? `L/R ${m.lr[0].toFixed(1)} / ${m.lr[1].toFixed(1)}`
+        : `T/B ${m.tb[0].toFixed(1)} / ${m.tb[1].toFixed(1)}`;
+      loupeBadge.hidden = false;
+    } else {
+      loupeBadge.hidden = true;
+    }
+
+    const size = 168;
+    const pad = 8;
+    const vw = window.innerWidth || 1200;
+    const vh = window.innerHeight || 800;
+    const left = Math.min(vw - size - pad, Math.max(pad, clientX - size / 2));
+    const top = Math.min(vh - size - pad, Math.max(pad, clientY - size / 2));
+    box.style.left = `${Math.round(left)}px`;
+    box.style.top = `${Math.round(top)}px`;
+    box.hidden = false;
+  }
+
+  /**
+   * Build the 8 interactive draggable SVG indicator lines for a centering state.
+   * Shared by both the inline PSA image overlay and PSA's native lightbox so both stay 100% synced.
+   */
+  function populateDraggableSvgLines(svg, state, opts = {}) {
+    const { width: W, height: H, slab } = state;
+    const innerColor = '#ff00ff';
+    const isInline = !!opts.inline;
+    const strokeW = isInline ? 6.5 : 4.2;
+    const hitW = isInline ? 46 : 34;
+    const handleR = isInline ? 15 : 11;
+    const ySpan1 = slab.y0 + slab.h * 0.24;
+    const ySpan2 = slab.y0 + slab.h * 0.95;
+    const xSpan1 = slab.x0 + slab.w * 0.08;
+    const xSpan2 = slab.x0 + slab.w * 0.92;
+    const midY = slab.y0 + slab.h * 0.595;
+    const midX = slab.x0 + slab.w * 0.5;
+    const at = (ln, t) => ln.a + ln.b * t;
+
+    const lineEls = {};
+    const syncLine = (side, kind) => {
+      const lines = state.curLines;
+      if (!lines || !lines[side]) return;
+      const ln = lines[side][kind];
+      const els = lineEls[`${side}.${kind}`];
+      if (!els) return;
+      const isLR = side === 'L' || side === 'R';
+      const hFrac = kind === 'out' ? 0.36 : 0.64;
+      if (isLR) {
+        const x1 = at(ln, ySpan1);
+        const x2 = at(ln, ySpan2);
+        const hy = ySpan1 + (ySpan2 - ySpan1) * hFrac;
+        const hx = at(ln, hy);
+        for (const node of [els.vis, els.hit]) {
+          node.setAttribute('x1', x1.toFixed(1));
+          node.setAttribute('y1', ySpan1.toFixed(1));
+          node.setAttribute('x2', x2.toFixed(1));
+          node.setAttribute('y2', ySpan2.toFixed(1));
+        }
+        els.handle.setAttribute('cx', hx.toFixed(1));
+        els.handle.setAttribute('cy', hy.toFixed(1));
+      } else {
+        const y1 = at(ln, xSpan1);
+        const y2 = at(ln, xSpan2);
+        const hx = xSpan1 + (xSpan2 - xSpan1) * hFrac;
+        const hy = at(ln, hx);
+        for (const node of [els.vis, els.hit]) {
+          node.setAttribute('x1', xSpan1.toFixed(1));
+          node.setAttribute('y1', y1.toFixed(1));
+          node.setAttribute('x2', xSpan2.toFixed(1));
+          node.setAttribute('y2', y2.toFixed(1));
+        }
+        els.handle.setAttribute('cx', hx.toFixed(1));
+        els.handle.setAttribute('cy', hy.toFixed(1));
+      }
+    };
+
+    const syncAll = () => {
+      for (const s of ['L', 'R', 'T', 'B']) {
+        syncLine(s, 'out');
+        syncLine(s, 'in');
+      }
+    };
+
+    const clientToSvg = (clientX, clientY) => {
+      const rect = svg.getBoundingClientRect();
+      const vb = svg.viewBox && svg.viewBox.baseVal;
+      if (rect.width > 0 && rect.height > 0 && vb && vb.width > 0 && vb.height > 0) {
+        const par = (svg.getAttribute('preserveAspectRatio') || '').trim();
+        if (par === 'none') {
+          return {
+            x: vb.x + ((clientX - rect.left) / rect.width) * vb.width,
+            y: vb.y + ((clientY - rect.top) / rect.height) * vb.height,
+          };
+        }
+        const scale = Math.min(rect.width / vb.width, rect.height / vb.height);
+        const renW = vb.width * scale;
+        const renH = vb.height * scale;
+        const offX = rect.left + (rect.width - renW) / 2;
+        const offY = rect.top + (rect.height - renH) / 2;
+        return {
+          x: vb.x + (clientX - offX) / scale,
+          y: vb.y + (clientY - offY) / scale,
+        };
+      }
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return { x: 0, y: 0 };
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const res = pt.matrixTransform(ctm.inverse());
+      return { x: res.x, y: res.y };
+    };
+
+    const clampLineA = (side, kind, nextA) => {
+      const lines = state.curLines;
+      const isLR = side === 'L' || side === 'R';
+      const mid = isLR ? midY : midX;
+      const b = lines[side][kind].b;
+      const nextMid = nextA + b * mid;
+      const minGap = 4;
+      let lo = 4;
+      let hi = (isLR ? W : H) - 4;
+      if (side === 'L' && kind === 'out') hi = at(lines.L.in, mid) - minGap;
+      else if (side === 'L' && kind === 'in') { lo = at(lines.L.out, mid) + minGap; hi = at(lines.R.in, mid) - 20; }
+      else if (side === 'R' && kind === 'in') { lo = at(lines.L.in, mid) + 20; hi = at(lines.R.out, mid) - minGap; }
+      else if (side === 'R' && kind === 'out') lo = at(lines.R.in, mid) + minGap;
+      else if (side === 'T' && kind === 'out') hi = at(lines.T.in, mid) - minGap;
+      else if (side === 'T' && kind === 'in') { lo = at(lines.T.out, mid) + minGap; hi = at(lines.B.in, mid) - 20; }
+      else if (side === 'B' && kind === 'in') { lo = at(lines.T.in, mid) + 20; hi = at(lines.B.out, mid) - minGap; }
+      else if (side === 'B' && kind === 'out') lo = at(lines.B.in, mid) + minGap;
+      const clampedMid = Math.min(hi, Math.max(lo, nextMid));
+      return clampedMid - b * mid;
+    };
+
+    let hoveredKey = null;
+    const setHover = (side, kind) => {
+      const nextKey = side && kind ? `${side}.${kind}` : null;
+      if (nextKey === hoveredKey) return;
+      if (hoveredKey && lineEls[hoveredKey]) lineEls[hoveredKey].grp.classList.remove('is-hovered');
+      hoveredKey = nextKey;
+      if (hoveredKey && lineEls[hoveredKey]) lineEls[hoveredKey].grp.classList.add('is-hovered');
+      svg.classList.toggle('psa-cf-hover-lr', !!(side && (side === 'L' || side === 'R')));
+      svg.classList.toggle('psa-cf-hover-tb', !!(side && (side === 'T' || side === 'B')));
+    };
+
+    const getLoupeMount = () => (typeof svg.closest === 'function' && svg.closest('dialog')) || document.body;
+    let activeDrag = null;
+    const onMove = (e) => {
+      if (!activeDrag || (activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId)) return;
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      const { side, kind, isLR, grp, startCoord, origA } = activeDrag;
+      const p = clientToSvg(e.clientX, e.clientY);
+      const delta = (isLR ? p.x : p.y) - startCoord;
+      state.curLines[side][kind].a = clampLineA(side, kind, origA + delta);
+      state.adjusted = true;
+      syncLine(side, kind);
+      if (state.notify) state.notify();
+      if (opts.onChange) opts.onChange();
+      showCenteringLoupe(state, side, kind, p, e.clientX, e.clientY, true, getLoupeMount(), grp);
+    };
+    const onUp = (e) => {
+      if (!activeDrag || (activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId)) return;
+      e.stopPropagation();
+      const { grp, captureEl, pointerId } = activeDrag;
+      grp.classList.remove('is-dragging');
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      try { captureEl.releasePointerCapture(pointerId); } catch (_) {}
+      activeDrag = null;
+      loupeDragging = false;
+      hideCenteringLoupe(grp);
+      if (opts.onDragEnd) opts.onDragEnd();
+    };
+
+    for (const side of ['L', 'R', 'T', 'B']) {
+      const isLR = side === 'L' || side === 'R';
+      for (const kind of ['out', 'in']) {
+        const color = kind === 'out' ? '#00ff00' : innerColor;
+        const grp = svgEl('g', {
+          class: `psa-cf-ctr-line-grp ${isLR ? 'is-lr' : 'is-tb'}`,
+          'data-side': side,
+          'data-kind': kind,
+        });
+        const vis = svgEl('line', {
+          class: 'psa-cf-ctr-vis',
+          stroke: color,
+          'stroke-width': String(strokeW),
+          'stroke-dasharray': '26 26',
+          'stroke-linecap': 'butt',
+        });
+        const hit = svgEl('line', {
+          class: 'psa-cf-ctr-hit',
+          stroke: 'transparent',
+          'stroke-width': String(hitW),
+        });
+        const handle = svgEl('circle', {
+          class: 'psa-cf-ctr-handle',
+          r: String(handleR),
+          fill: color,
+          stroke: '#111',
+          'stroke-width': '2.5',
+        });
+        grp.append(vis, hit, handle);
+        svg.appendChild(grp);
+        lineEls[`${side}.${kind}`] = { vis, hit, handle, grp };
+        syncLine(side, kind);
+
+        const onDown = (e) => {
+          if (e.button && e.button !== 0) return;
+          if (e.cancelable) e.preventDefault();
+          e.stopPropagation();
+          const p0 = clientToSvg(e.clientX, e.clientY);
+          // Break ties at perpendicular/adjacent intersections by strictly closest line, not SVG paint order
+          const closest = findClosestCenteringLine(state, p0, hitW * 0.75);
+          const pickSide = closest ? closest.side : side;
+          const pickKind = closest ? closest.kind : kind;
+          const pickIsLR = pickSide === 'L' || pickSide === 'R';
+          const pickGrp = (lineEls[`${pickSide}.${pickKind}`] && lineEls[`${pickSide}.${pickKind}`].grp) || grp;
+          setHover(pickSide, pickKind);
+          activeDrag = {
+            side: pickSide,
+            kind: pickKind,
+            isLR: pickIsLR,
+            grp: pickGrp,
+            captureEl: grp,
+            pointerId: e.pointerId,
+            startCoord: pickIsLR ? p0.x : p0.y,
+            origA: state.curLines[pickSide][pickKind].a,
+          };
+          loupeDragging = true;
+          pickGrp.classList.add('is-dragging');
+          if (opts.onDragStart) opts.onDragStart();
+          try { grp.setPointerCapture(e.pointerId); } catch (_) {}
+          showCenteringLoupe(state, pickSide, pickKind, p0, e.clientX, e.clientY, true, getLoupeMount(), pickGrp);
+          window.addEventListener('pointermove', onMove, { capture: true, passive: false });
+          window.addEventListener('pointerup', onUp, true);
+          window.addEventListener('pointercancel', onUp, true);
+        };
+        const blockEvt = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        };
+        const stopProp = (e) => {
+          e.stopPropagation();
+        };
+        grp.addEventListener('pointerdown', onDown);
+        grp.addEventListener('mousedown', stopProp);
+        grp.addEventListener('mouseup', stopProp);
+        grp.addEventListener('dragstart', blockEvt);
+        grp.addEventListener('click', blockEvt);
+      }
+    }
+
+    const loupeEntry = { svg, state, clientToSvg, getRect: opts.getRect || null, setHover, isLightbox: !isInline };
+    loupeTargets.add(loupeEntry);
+    ensureLoupeHoverTracker();
+
+    return {
+      syncAll,
+      destroy: () => { loupeTargets.delete(loupeEntry); },
+    };
+  }
+
+  async function runPsaCertPage() {
+    injectCss();
+    const processedImgs = new WeakMap(); // imgEl -> state
+    const activeStates = new Set();
+    const stateByKey = new Map(); // normalized cert img key -> state
+    let currentRow = null;
+    let activeLightbox = null; // { imgEl, srcKey, state, container, svg, hud, sync, refresh, rafId, dragGuard }
+
+    const certImgKey = (url) => {
+      if (!url) return '';
+      try {
+        const u = new URL(url, location.href);
+        const m = u.pathname.match(/\/cert\/(\d+)\/(?:(?:small|medium|large|original|full)\/)?([^/?#]+)/i);
+        if (m) return `${m[1]}/${m[2]}`;
+        const inner = u.searchParams.get('url');
+        if (inner) return certImgKey(inner);
+        return u.pathname;
+      } catch (_) {
+        return String(url);
+      }
+    };
+
+    const getModalContainer = (node) => {
+      if (!node) return null;
+      const dlg = node.closest('dialog, [role="dialog"], [aria-modal="true"]');
+      if (dlg) return dlg;
+      let fixedTop = null;
+      for (let p = node.parentElement; p && p !== document.body; p = p.parentElement) {
+        if (getComputedStyle(p).position === 'fixed') fixedTop = p;
+      }
+      return fixedTop;
+    };
+
+    const isInModalOverlay = (node) => {
+      if (!node) return false;
+      return !!getModalContainer(node);
+    };
+
+    const findCertImages = () => {
+      const primary = [...document.querySelectorAll('img[itemprop="contentUrl"][src*="cloudfront.net/cert/"]')]
+        .filter((img) => !isInModalOverlay(img));
+      if (primary.length) return primary;
+      return [...document.querySelectorAll('img[src*="cloudfront.net/cert/"]')]
+        .filter((img) => !isInModalOverlay(img));
+    };
+
+    const findLightboxImage = () => {
+      const candidates = [...document.querySelectorAll('img[src*="cloudfront.net/cert/"], img[src*="cert%2F"]')]
+        .filter((img) => isInModalOverlay(img));
+      let best = null;
+      let bestArea = 0;
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      for (const img of candidates) {
+        const cs = getComputedStyle(img);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+        const r = img.getBoundingClientRect();
+        if (r.width < 160 || r.height < 200) continue;
+        const visW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+        const visH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+        const area = visW * visH;
+        if (area > bestArea) {
+          bestArea = area;
+          best = img;
+        }
+      }
+      return best;
+    };
+
+    const getPaintedImgRect = (img) => {
+      const r = img.getBoundingClientRect();
+      if (!r.width || !r.height) return null;
+      const nw = img.naturalWidth || 0;
+      const nh = img.naturalHeight || 0;
+      const fit = getComputedStyle(img).objectFit;
+      if (!nw || !nh || !fit || fit === 'fill' || fit === 'none') {
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      }
+      const imgAspect = nw / nh;
+      const boxAspect = r.width / r.height;
+      if (fit === 'contain' || fit === 'scale-down') {
+        if (imgAspect > boxAspect) {
+          const h = r.width / imgAspect;
+          return { left: r.left, top: r.top + (r.height - h) / 2, width: r.width, height: h };
+        }
+        const w = r.height * imgAspect;
+        return { left: r.left + (r.width - w) / 2, top: r.top, width: w, height: r.height };
+      }
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    };
+
+    const cleanupLightbox = () => {
+      if (!activeLightbox) return;
+      const lb = activeLightbox;
+      activeLightbox = null;
+      hideCenteringLoupe();
+      if (lb.sync && lb.sync.destroy) lb.sync.destroy();
+      if (lb.rafId) cancelAnimationFrame(lb.rafId);
+      if (lb.svg && lb.svg.parentNode) lb.svg.remove();
+      if (lb.hud && lb.hud.parentNode) lb.hud.remove();
+      if (lb.container && lb.dragGuard) lb.container.removeEventListener('click', lb.dragGuard, true);
+      if (lb.container) lb.container.classList.remove('psa-cf-lb-active');
+      if (lb.state && lb.state.lbRefresh === lb.refresh) lb.state.lbRefresh = null;
+    };
+
+    const attachLightboxOverlay = (lbImg, state, srcKey) => {
+      cleanupLightbox();
+      const container = getModalContainer(lbImg) || document.body;
+      container.classList.add('psa-cf-lb-active');
+      const svg = svgEl('svg', {
+        class: 'psa-cf-lb-svg',
+        viewBox: `0 0 ${state.width} ${state.height}`,
+        preserveAspectRatio: 'none',
+      });
+      if (!state.showOverlay) svg.style.display = 'none';
+
+      let lbJustDraggedAt = 0;
+      const dragGuard = (e) => {
+        if (Date.now() - lbJustDraggedAt < 350) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      };
+      container.addEventListener('click', dragGuard, true);
+
+      const sync = populateDraggableSvgLines(svg, state, {
+        inline: false,
+        getRect: () => getPaintedImgRect(lbImg),
+        onDragStart: () => { lbJustDraggedAt = Date.now(); },
+        onDragEnd: () => { lbJustDraggedAt = Date.now(); },
+      });
+
+      const sideLabel = state.sideKey === 'back' ? 'Back' : 'Front';
+      const gradeBadge = el('span', { className: 'psa-cf-psa-grade' });
+      const lrText = el('span');
+      const lrSub = el('span', { className: 'psa-cf-lb-sub' });
+      const tbText = el('span');
+      const tbSub = el('span', { className: 'psa-cf-lb-sub' });
+
+      const toggleBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn' }, state.showOverlay ? 'Hide' : 'Show');
+      toggleBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.showOverlay = !state.showOverlay;
+        if (state.notify) state.notify();
+      });
+
+      const resetBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn' }, 'Reset');
+      resetBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        resetCenteringLines(state);
+        if (state.notify) state.notify();
+      });
+
+      const hud = el(
+        'div',
+        { id: 'psa-cf-lb-hud' },
+        el('span', { className: 'psa-cf-lb-side' }, `${sideLabel}`),
+        gradeBadge,
+        el('span', { className: 'psa-cf-lb-metric' }, lrText, lrSub),
+        el('span', { className: 'psa-cf-lb-metric' }, tbText, tbSub),
+        el('div', { className: 'psa-cf-lb-actions' }, toggleBtn, resetBtn),
+      );
+      hud.addEventListener('pointerdown', (e) => e.stopPropagation());
+      hud.addEventListener('click', (e) => e.stopPropagation());
+
+      const refresh = () => {
+        const m = computeCenteringMetrics(state.curLines, state.slab, state.sideKey);
+        gradeBadge.textContent = m.gradeLabel;
+        gradeBadge.className = `psa-cf-psa-grade ${m.gradeCls}`;
+        lrText.textContent = `L/R ${m.lr[0].toFixed(1)} / ${m.lr[1].toFixed(1)}`;
+        lrSub.textContent = `(${Math.round(m.mL)}/${Math.round(m.mR)}px)`;
+        tbText.textContent = `T/B ${m.tb[0].toFixed(1)} / ${m.tb[1].toFixed(1)}`;
+        tbSub.textContent = `(${Math.round(m.mT)}/${Math.round(m.mB)}px)`;
+        resetBtn.disabled = !state.adjusted;
+        svg.style.display = state.showOverlay ? '' : 'none';
+        if (!state.showOverlay) hideCenteringLoupe();
+        toggleBtn.textContent = state.showOverlay ? 'Hide' : 'Show';
+        sync.syncAll();
+      };
+      state.lbRefresh = refresh;
+
+      container.appendChild(svg);
+      container.appendChild(hud);
+      refresh();
+
+      let lastRect = null;
+      const syncRect = () => {
+        if (!activeLightbox || activeLightbox.svg !== svg) return;
+        if (!lbImg.isConnected) {
+          cleanupLightbox();
+          return;
+        }
+        const curKey = certImgKey(lbImg.currentSrc || lbImg.src || '');
+        if (curKey && curKey !== srcKey) {
+          const nextState = stateByKey.get(curKey);
+          if (nextState && nextState.ready) {
+            attachLightboxOverlay(lbImg, nextState, curKey);
+            return;
+          }
+          cleanupLightbox();
+          return;
+        }
+        const rect = getPaintedImgRect(lbImg);
+        if (!rect || rect.width < 100 || rect.height < 120) {
+          svg.style.visibility = 'hidden';
+        } else {
+          svg.style.visibility = '';
+          if (
+            !lastRect
+            || Math.abs(rect.left - lastRect.left) > 0.25
+            || Math.abs(rect.top - lastRect.top) > 0.25
+            || Math.abs(rect.width - lastRect.width) > 0.25
+            || Math.abs(rect.height - lastRect.height) > 0.25
+          ) {
+            lastRect = rect;
+            svg.style.left = `${rect.left}px`;
+            svg.style.top = `${rect.top}px`;
+            svg.style.width = `${rect.width}px`;
+            svg.style.height = `${rect.height}px`;
+          }
+        }
+        activeLightbox.rafId = requestAnimationFrame(syncRect);
+      };
+
+      activeLightbox = { imgEl: lbImg, srcKey, state, container, svg, hud, sync, refresh, rafId: 0, dragGuard };
+      syncRect();
+    };
+
+    const syncLightbox = () => {
+      const lbImg = findLightboxImage();
+      if (!lbImg) {
+        cleanupLightbox();
+        return;
+      }
+      const key = certImgKey(lbImg.currentSrc || lbImg.src || '');
+      let st = key ? stateByKey.get(key) : null;
+      if (!st) {
+        // Fallback if PSA uses an alternate image filename in the lightbox
+        const readyList = [...activeStates].filter((s) => s.ready);
+        if (readyList.length === 1) st = readyList[0];
+      }
+      if (!st || !st.ready) {
+        cleanupLightbox();
+        return;
+      }
+      if (activeLightbox && activeLightbox.imgEl === lbImg && activeLightbox.state === st && activeLightbox.srcKey === key) {
+        return;
+      }
+      attachLightboxOverlay(lbImg, st, key);
+    };
+
+    const cleanupState = (st) => {
+      if (!st) return;
+      st.cancelled = true;
+      hideCenteringLoupe();
+      if (st.imgKey && stateByKey.get(st.imgKey) === st) stateByKey.delete(st.imgKey);
+      if (st.cleanupInlinePos) st.cleanupInlinePos();
+      if (st.inlineSync && st.inlineSync.destroy) st.inlineSync.destroy();
+      if (st.svgEl && st.svgEl.parentNode) st.svgEl.remove();
+      if (st.cardEl && st.cardEl.parentNode) st.cardEl.remove();
+      if (activeLightbox && activeLightbox.state === st) cleanupLightbox();
+      activeStates.delete(st);
+    };
+
+    const ensureSummaryBar = (imgRow) => {
+      let bar = document.getElementById('psa-cf-psa-bar');
+      if (bar && bar.isConnected && currentRow && currentRow.isConnected) return bar;
+      if (bar && bar.parentNode) bar.remove();
+      bar = el('div', { id: 'psa-cf-psa-bar' });
+      currentRow = imgRow;
+      if (imgRow && imgRow.parentElement) {
+        imgRow.parentElement.insertBefore(bar, imgRow.nextSibling);
+      } else {
+        document.body.appendChild(bar);
+      }
+      return bar;
+    };
+
+    const attachToImage = async (imgEl, idx) => {
+      const src = imgEl.getAttribute('src') || imgEl.currentSrc || imgEl.src || '';
+      if (!src) return;
+      const imgKey = certImgKey(src);
+      const prev = processedImgs.get(imgEl);
+      if (prev) {
+        if (prev.src === src || (imgKey && prev.imgKey === imgKey)) return;
+        cleanupState(prev);
+      }
+      const host = imgEl.closest('button') || imgEl.parentElement;
+      if (!host) return;
+      if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+
+      const imgRow = host.parentElement;
+      const bar = ensureSummaryBar(imgRow);
+      const cardEl = el('div', { className: 'psa-cf-psa-card' }, el('div', { className: 'psa-cf-psa-status' }, `Measuring image ${idx + 1}…`));
+      bar.appendChild(cardEl);
+
+      const state = {
+        imgEl,
+        src,
+        imgKey,
+        host,
+        cardEl,
+        cancelled: false,
+        ready: false,
+        sideKey: idx === 1 ? 'back' : 'front',
+        showOverlay: true,
+        adjusted: false,
+        hiRes: false,
+        note: null,
+        width: 0,
+        height: 0,
+        slab: null,
+        autoLines: null,
+        curLines: null,
+        res: null,
+        svgEl: null,
+        inlineSync: null,
+        cleanupInlinePos: null,
+        lbRefresh: null,
+        justDraggedAt: 0,
+        notify: null,
+      };
+      processedImgs.set(imgEl, state);
+      activeStates.add(state);
+      if (imgKey) stateByKey.set(imgKey, state);
+
+      // Block PSA's native lightbox button click right after dragging any indicator line
+      if (!host.dataset.psaCfDragGuard) {
+        host.dataset.psaCfDragGuard = '1';
+        host.addEventListener('click', (e) => {
+          const cur = processedImgs.get(host.querySelector('img'));
+          if (cur && Date.now() - cur.justDraggedAt < 300) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }, true);
+      }
+
+      try {
+        const fetched = await fetchImageBufferTryLarge(src);
+        if (state.cancelled || !imgEl.isConnected) return;
+        state.hiRes = !!fetched.hiRes;
+        const decoded = await decodeBlobToCanvas(fetched.buf, 1600);
+        if (state.cancelled || !imgEl.isConnected) return;
+        const detectedSide = CenteringEngine.detectSlabSide(decoded);
+        state.sideKey = detectedSide;
+        state.showOverlay = detectedSide !== 'back';
+        const res = detectedSide === 'back'
+          ? CenteringEngine.analyzeBack({ width: decoded.width, height: decoded.height, data: decoded.data })
+          : CenteringEngine.analyzeFront({ width: decoded.width, height: decoded.height, data: decoded.data });
+        const slab = res.slab || CenteringEngine.detectSlabBox({ width: decoded.width, height: decoded.height, data: decoded.data });
+        state.width = decoded.width;
+        state.height = decoded.height;
+        state.slab = slab;
+        state.res = res;
+        state.autoLines = buildInitialLines(res, decoded.width, decoded.height, detectedSide);
+        state.curLines = cloneCenteringLines(state.autoLines);
+        state.ready = true;
+        if (!res.ok) {
+          state.note = 'Auto-detect was uncertain — drag lines to adjust.';
+        } else if (res.confidence < 0.45) {
+          state.note = 'Lower-confidence fit — drag lines to refine if needed.';
+        }
+        // Upgrade the page thumbnail directly to PSA's full-resolution scan so inline & lightbox match 1:1
+        if (state.hiRes && fetched.url && fetched.url !== src) {
+          state.src = fetched.url;
+          imgEl.removeAttribute('srcset');
+          imgEl.src = fetched.url;
+        }
+      } catch (e) {
+        if (state.cancelled || !imgEl.isConnected) return;
+        warn('PSA page centering failed', src, e);
+        cardEl.replaceChildren(el('div', { className: 'psa-cf-psa-status' }, `Could not measure image ${idx + 1}.`));
+        return;
+      }
+
+      if (state.cancelled || !imgEl.isConnected) return;
+
+      // Mount draggable SVG overlay locked to imgEl's exact painted box (even when flex siblings differ in height)
+      const svg = svgEl('svg', {
+        class: 'psa-cf-psa-svg',
+        viewBox: `0 0 ${state.width} ${state.height}`,
+        preserveAspectRatio: 'none',
+      });
+      state.svgEl = svg;
+      state.inlineSync = populateDraggableSvgLines(svg, state, {
+        inline: true,
+        getRect: () => getPaintedImgRect(imgEl),
+        onDragStart: () => { state.justDraggedAt = Date.now(); },
+        onDragEnd: () => { state.justDraggedAt = Date.now(); },
+      });
+      host.appendChild(svg);
+
+      const syncInlinePos = () => {
+        if (state.cancelled || !imgEl.isConnected || !host.isConnected || !svg.isConnected) return;
+        const ir = getPaintedImgRect(imgEl);
+        if (!ir) return;
+        const hr = host.getBoundingClientRect();
+        svg.style.left = `${ir.left - hr.left - host.clientLeft}px`;
+        svg.style.top = `${ir.top - hr.top - host.clientTop}px`;
+        svg.style.width = `${ir.width}px`;
+        svg.style.height = `${ir.height}px`;
+      };
+      const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncInlinePos) : null;
+      if (ro) {
+        ro.observe(imgEl);
+        ro.observe(host);
+      }
+      imgEl.addEventListener('load', syncInlinePos);
+      window.addEventListener('resize', syncInlinePos, { passive: true });
+      state.cleanupInlinePos = () => {
+        if (ro) ro.disconnect();
+        imgEl.removeEventListener('load', syncInlinePos);
+        window.removeEventListener('resize', syncInlinePos);
+      };
+      syncInlinePos();
+
+      // Build compact live summary card directly beneath the PSA image
+      const sideLabel = state.sideKey === 'back' ? 'Back' : 'Front';
+      const gradeBadge = el('span', { className: 'psa-cf-psa-grade' });
+      const lrLine = el('div', { className: 'psa-cf-psa-metric' });
+      const tbLine = el('div', { className: 'psa-cf-psa-metric' });
+      const noteEl = state.note ? el('div', { className: 'psa-cf-psa-note' }, state.note) : null;
+
+      const toggleBtn = el('button', { type: 'button', className: 'psa-cf-psa-btn' }, 'Hide');
+      toggleBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        state.showOverlay = !state.showOverlay;
+        if (state.notify) state.notify();
+      });
+
+      const resetBtn = el('button', { type: 'button', className: 'psa-cf-psa-btn' }, 'Reset');
+      resetBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        resetCenteringLines(state);
+        if (state.notify) state.notify();
+      });
+
+      const refreshCard = () => {
+        const m = computeCenteringMetrics(state.curLines, state.slab, state.sideKey);
+        gradeBadge.textContent = m.gradeLabel;
+        gradeBadge.className = `psa-cf-psa-grade ${m.gradeCls}`;
+        lrLine.textContent = `L/R ${m.lr[0].toFixed(1)} / ${m.lr[1].toFixed(1)}`;
+        tbLine.textContent = `T/B ${m.tb[0].toFixed(1)} / ${m.tb[1].toFixed(1)}`;
+        resetBtn.disabled = !state.adjusted;
+        svg.style.display = state.showOverlay ? '' : 'none';
+        if (!state.showOverlay) hideCenteringLoupe();
+        toggleBtn.textContent = state.showOverlay ? 'Hide' : 'Show';
+        syncInlinePos();
+        if (state.inlineSync) state.inlineSync.syncAll();
+        if (state.lbRefresh) state.lbRefresh();
+      };
+      state.notify = refreshCard;
+      refreshCard();
+
+      cardEl.replaceChildren(
+        el(
+          'div',
+          { className: 'psa-cf-psa-card-head' },
+          el('span', { className: 'psa-cf-psa-side' }, `${sideLabel} Centering`),
+          gradeBadge,
+        ),
+        el('div', { className: 'psa-cf-psa-metrics' }, lrLine, tbLine),
+        ...(noteEl ? [noteEl] : []),
+        el('div', { className: 'psa-cf-psa-actions' }, toggleBtn, resetBtn),
+      );
+
+      syncLightbox();
+    };
+
+    const scanDom = () => {
+      for (const st of [...activeStates]) {
+        if (!st.imgEl.isConnected) cleanupState(st);
+      }
+      const imgs = findCertImages();
+      imgs.forEach((img, idx) => { attachToImage(img, idx); });
+      const bar = document.getElementById('psa-cf-psa-bar');
+      if (bar && !bar.childElementCount) bar.remove();
+      syncLightbox();
+    };
+
+    const isOwnPsaNode = (n) => {
+      const node = n && n.nodeType === 1 ? n : n && n.parentElement;
+      return !!(node && node.closest('#psa-cf-psa-bar, #psa-cf-lb-hud, #psa-cf-loupe, .psa-cf-psa-svg, .psa-cf-lb-svg'));
+    };
+
+    scanDom();
+    const mo = new MutationObserver((muts) => {
+      if (muts.every((m) => isOwnPsaNode(m.target))) return;
+      scanDom();
+    });
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    log('PSA cert centering active');
+  }
+
   function render(rec) {
     const b = rec.badge;
     if (!b) return;
@@ -3694,6 +6997,10 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
   }
 
   async function main() {
+    if (/(?:^|\.)psacard\.com$/i.test(location.hostname)) {
+      await runPsaCertPage();
+      return;
+    }
     if (/^\/itm\//.test(location.pathname)) {
       const m = location.pathname.match(ITEM_RE);
       await runItemPage(m ? m[1] : null);
