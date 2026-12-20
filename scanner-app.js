@@ -1627,8 +1627,165 @@
     }
   }
 
+  let liveWorker = null;
+  let liveWorkerFailed = false;
+  let liveWorkerReqId = 0;
+  const liveWorkerPending = new Map();
+
+  function getLiveScanWorker() {
+    if (liveWorkerFailed) return null;
+    if (liveWorker) return liveWorker;
+    if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') {
+      liveWorkerFailed = true;
+      return null;
+    }
+    try {
+      const w = new Worker('scanner-worker.js');
+      w.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.type !== 'result') return;
+        const p = liveWorkerPending.get(msg.id);
+        if (p) {
+          liveWorkerPending.delete(msg.id);
+          p.resolve({ detections: msg.detections || [], candidateLabels: msg.candidateLabels || [] });
+        }
+      };
+      w.onerror = () => {
+        liveWorkerFailed = true;
+        for (const p of liveWorkerPending.values()) p.reject(new Error('worker error'));
+        liveWorkerPending.clear();
+        try { w.terminate(); } catch { /* ignore */ }
+        if (liveWorker === w) liveWorker = null;
+      };
+      w.postMessage({ type: 'init' });
+      liveWorker = w;
+      return w;
+    } catch {
+      liveWorkerFailed = true;
+      return null;
+    }
+  }
+
+  async function scanLiveFrameOffThread(canvas, opts) {
+    const w = getLiveScanWorker();
+    if (w) {
+      try {
+        const bitmap = await createImageBitmap(canvas);
+        const id = ++liveWorkerReqId;
+        return await new Promise((resolve, reject) => {
+          liveWorkerPending.set(id, { resolve, reject });
+          w.postMessage({
+            type: 'scan',
+            id,
+            bitmap,
+            allowed: opts.allowed,
+            scanLabels: !!opts.scanLabels,
+            detectLabels: opts.detectLabels !== false,
+            thorough: !!opts.thorough,
+          }, [bitmap]);
+        });
+      } catch { /* fall back to main thread */ }
+    }
+    return window.SlabDecoder.scanMultiSlabCanvas(canvas, opts);
+  }
+
+  function terminateLiveWorker() {
+    for (const p of liveWorkerPending.values()) p.resolve({ detections: [], candidateLabels: [] });
+    liveWorkerPending.clear();
+    if (liveWorker) {
+      try { liveWorker.terminate(); } catch { /* ignore */ }
+      liveWorker = null;
+    }
+  }
+
+  function setLiveHud(text, stateClass = '') {
+    liveHud.textContent = text;
+    liveHud.classList.toggle('is-warn', stateClass === 'warn');
+    liveHud.classList.toggle('is-steady', stateClass === 'steady');
+    liveHud.classList.toggle('is-good', stateClass === 'good');
+  }
+
+  function worldToFrameRect(pose, tracker, origW, origH, wr) {
+    if (!pose || !wr) return null;
+    const sx = origW / tracker.TW;
+    const sy = origH / tracker.TH;
+    return {
+      x: ((wr.x - pose.tx) / pose.s) * sx,
+      y: ((wr.y - pose.ty) / pose.s) * sy,
+      w: (wr.w / pose.s) * sx,
+      h: (wr.h / pose.s) * sy,
+    };
+  }
+
+  function renderLiveOverlay(vw, vh, freshDetections, unreadLabelsInFrame, projectedKnownCards = []) {
+    liveOverlay.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
+    liveOverlay.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    liveOverlay.replaceChildren();
+
+    const refDim = Math.max(vw, vh);
+    const strokeW = Math.max(4, Math.round(refDim / 280));
+    const fontSize = Math.max(20, Math.round(refDim / 48));
+    const padX = Math.round(fontSize * 0.5);
+    const pillH = Math.round(fontSize * 1.48);
+
+    const drawPill = (x, y, label, fill) => {
+      const estW = Math.round(label.length * fontSize * 0.58 + padX * 2);
+      const px = Math.max(4, Math.min(vw - estW - 4, x));
+      const py = Math.max(4, y - pillH - 6);
+      liveOverlay.append(svgEl('rect', {
+        x: px, y: py, width: estW, height: pillH,
+        fill, class: 'live-tag-bg',
+      }));
+      const txt = svgEl('text', {
+        x: px + padX, y: py + pillH * 0.52,
+        'font-size': fontSize,
+        class: 'live-tag-text',
+      });
+      txt.textContent = label;
+      liveOverlay.append(txt);
+    };
+
+    // 1. Amber dashed outlines for detected-but-still-unread labels (guides user to steady / dodge glare)
+    for (const lbl of unreadLabelsInFrame) {
+      liveOverlay.append(svgEl('rect', {
+        x: lbl.x, y: lbl.y, width: lbl.w, height: lbl.h,
+        rx: 10, 'stroke-width': Math.max(3, strokeW - 1),
+        class: 'live-unread-box',
+      }));
+      drawPill(lbl.x, lbl.y, `${lbl.grader} · Hold steady`, 'rgba(180, 83, 9, 0.92)');
+    }
+
+    // 2. Previously scanned cards still in frame (projected from world coords -> stay green/blue!)
+    const freshKeys = new Set(freshDetections.map((d) => `${d.grader}:${d.cert}`));
+    for (const known of projectedKnownCards) {
+      if (freshKeys.has(known.key)) continue;
+      const b = known.rect;
+      if (b.x + b.w < 0 || b.y + b.h < 0 || b.x > vw || b.y > vh) continue;
+      liveOverlay.append(svgEl('rect', {
+        x: b.x, y: b.y, width: b.w, height: b.h,
+        rx: 12, stroke: known.col, 'stroke-width': strokeW,
+        class: 'live-scanned-box',
+      }));
+      drawPill(b.x, b.y, `${known.label} ✓`, known.pillFill);
+    }
+
+    // 3. Freshly decoded cards on this frame
+    for (const d of freshDetections) {
+      const cls = classifyCard(d);
+      const col = cls === 'match' ? '#2ea043' : cls === 'norange' ? '#388bfd' : '#8b949e';
+      const pillFill = cls === 'match' ? '#1a7f37' : cls === 'norange' ? '#0969da' : 'rgba(72, 79, 88, 0.92)';
+      liveOverlay.append(svgEl('rect', {
+        x: d.slabBox.x, y: d.slabBox.y, width: d.slabBox.w, height: d.slabBox.h,
+        rx: 12, stroke: col, 'stroke-width': strokeW,
+        class: 'live-scanned-box',
+      }));
+      drawPill(d.slabBox.x, d.slabBox.y, `${d.grader} ${d.cert}`, pillFill);
+    }
+  }
+
   function closeLiveCamera() {
     liveLoopActive = false;
+    terminateLiveWorker();
     releaseLiveSession(liveStitchSession);
     liveStitchSession = null;
     if (liveStream) {
@@ -1638,6 +1795,7 @@
     liveVideo.srcObject = null;
     liveOverlay.replaceChildren();
     livePanoPip.hidden = true;
+    setLiveHud('Rear camera active');
     btnLiveRec.classList.remove('btn-danger');
     btnLiveRec.classList.add('btn-primary');
     liveRecLabel.textContent = 'Live Stitch & Scan';
@@ -1662,20 +1820,26 @@
       capturedFrames: new Map(),
       rawObservations: [],
       seenCerts: new Set(),
+      scannedWorldCards: new Map(), // key -> { worldRect, label, col, pillFill }
+      lastStoredPose: null,
+      lastStoredIdx: -1,
+      lastStoredHSharp: -1,
       lastScanMs: 0,
+      lastHudChangeMs: 0,
     };
     livePanoPip.hidden = false;
     livePanoCount.textContent = '0 cards';
     btnLiveRec.classList.remove('btn-primary');
     btnLiveRec.classList.add('btn-danger');
     liveRecLabel.textContent = 'Finish & Polish';
-    liveHud.textContent = 'Stitching live… pan smoothly across the slabs';
+    setLiveHud('Stitching live… pan slowly across the slabs');
   }
 
   async function finishLiveStitchSession() {
     const sess = liveStitchSession;
     liveStitchSession = null;
     liveLoopActive = false;
+    terminateLiveWorker();
     if (liveStream) {
       liveStream.getTracks().forEach((t) => t.stop());
       liveStream = null;
@@ -1699,20 +1863,50 @@
       const layout = sess.tracker.solveLayout(new Set(sess.capturedFrames.keys()));
       const compositor = window.SlabStitcher.createCompositor(layout);
       const allProjectedLabels = [];
+      const scannedWorldCenters = [];
+      const attemptedWorldLabels = [];
+
+      // Seed already-decoded live slabs so polish pass focuses on unread slabs
+      for (const info of sess.scannedWorldCards.values()) {
+        const wr = info.worldRect;
+        scannedWorldCenters.push({ x: wr.x + wr.w * 0.5, y: wr.y + wr.h * 0.5, r: Math.max(wr.w, wr.h) * 0.45 });
+      }
 
       for (let k = 0; k < layout.keyframes.length; k++) {
         const kf = layout.keyframes[k];
         const src = sess.capturedFrames.get(kf.frameIndex);
         if (src) {
           compositor.addKeyframe(kf, src);
+          const kfSharp = kf.hSharp || kf.sharpness;
+          const skipFn = (lbl) => {
+            const wr = sess.tracker.toWorldThumbRect(kf.frameIndex, lbl);
+            if (!wr) return false;
+            const cx = wr.x + wr.w * 0.5;
+            const cy = wr.y + wr.h * 0.5;
+            if (scannedWorldCenters.some((p) => Math.hypot(p.x - cx, p.y - cy) < p.r)) return true;
+            const lSharp = Number.isFinite(lbl.localSharp) ? lbl.localSharp : kfSharp;
+            const prev = attemptedWorldLabels.find((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
+            if (prev) {
+              if (prev.sharp >= lSharp * 0.92) return true;
+              prev.sharp = lSharp;
+              return false;
+            }
+            attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
+            return false;
+          };
+
           const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(src, {
             allowed: settings.graders,
             thorough: false,
             scanLabels: true,
+            detectLabels: true,
+            isRegionAlreadyScanned: skipFn,
           });
           for (const det of detections) {
-            sess.rawObservations.push({ frameIndex: kf.frameIndex, sharpness: kf.sharpness, centerScore: 0.7, det });
+            sess.rawObservations.push({ frameIndex: kf.frameIndex, sharpness: kfSharp, centerScore: 0.7, det });
             sess.seenCerts.add(`${det.grader}:${det.cert}`);
+            const lwr = sess.tracker.toWorldThumbRect(kf.frameIndex, det.labelBox || det.slabBox);
+            if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
           }
           for (const lbl of candidateLabels) {
             const pl = layout.projectRect(kf.frameIndex, lbl);
@@ -1726,6 +1920,7 @@
           }
         }
         progressBarFill.style.width = `${Math.round(45 + ((k + 1) / layout.keyframes.length) * 45)}%`;
+        progressFound.textContent = `${sess.seenCerts.size} unique card${sess.seenCerts.size === 1 ? '' : 's'} found`;
         await sleep(0);
       }
 
@@ -1797,103 +1992,211 @@
     const frameCtx = frameC.getContext('2d', { willReadFrequently: true });
     const thumbC = document.createElement('canvas');
     const thumbCtx = thumbC.getContext('2d', { willReadFrequently: true });
+    const sharpC = document.createElement('canvas');
+    const sharpCtx = sharpC.getContext('2d', { willReadFrequently: true });
+
+    // Pre-warm off-thread live scan worker
+    getLiveScanWorker();
+
+    let scanInFlight = false;
+    let lastPreviewScanMs = 0;
+    let latestDetections = [];
+    let latestUnreadLabels = [];
+    let latestScanTimeMs = 0;
+
+    const captureLiveTile = (sess, frameIdx, vw, vh, hSharp) => {
+      const kfCanvas = document.createElement('canvas');
+      const capScale = Math.min(1, (MOBILE ? 2400 : 3200) / Math.max(vw, vh));
+      kfCanvas.width = Math.round(vw * capScale);
+      kfCanvas.height = Math.round(vh * capScale);
+      kfCanvas.getContext('2d').drawImage(frameC, 0, 0, kfCanvas.width, kfCanvas.height);
+      sess.capturedFrames.set(frameIdx, kfCanvas);
+      sess.lastStoredIdx = frameIdx;
+      sess.lastStoredHSharp = hSharp;
+    };
 
     while (liveLoopActive) {
       const t0 = performance.now();
       if (liveVideo.readyState >= 2 && liveVideo.videoWidth > 0) {
         const vw = liveVideo.videoWidth;
         const vh = liveVideo.videoHeight;
-        frameC.width = vw;
-        frameC.height = vh;
+        if (frameC.width !== vw || frameC.height !== vh) {
+          frameC.width = vw;
+          frameC.height = vh;
+        }
         frameCtx.drawImage(liveVideo, 0, 0, vw, vh);
 
+        // Anisotropic half-res horizontal sharpness probe (~0.8ms)
+        const sW = Math.max(240, Math.round(vw * 0.5));
+        const sH = Math.min(240, vh);
+        if (sharpC.width !== sW || sharpC.height !== sH) {
+          sharpC.width = sW;
+          sharpC.height = sH;
+        }
+        sharpCtx.drawImage(frameC, 0, 0, sW, sH);
+        const hSharp = window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sW, sH)).global;
+
+        const now = Date.now();
         const sess = liveStitchSession;
+
         if (sess) {
-          thumbC.width = sess.tracker.TW;
-          thumbC.height = sess.tracker.TH;
+          if (thumbC.width !== sess.tracker.TW || thumbC.height !== sess.tracker.TH) {
+            thumbC.width = sess.tracker.TW;
+            thumbC.height = sess.tracker.TH;
+          }
           thumbCtx.drawImage(frameC, 0, 0, thumbC.width, thumbC.height);
           const thumbData = thumbCtx.getImageData(0, 0, thumbC.width, thumbC.height);
-          const tr = sess.tracker.addFrame((Date.now() - sess.startMs) / 1000, thumbData);
+          const tr = sess.tracker.addFrame((now - sess.startMs) / 1000, thumbData, hSharp);
 
-          if (tr.tracked) {
-            if (tr.isNewRegion) {
+          // Project previously scanned cards into the current frame so confirmed slabs stay green
+          const projectedKnown = [];
+          if (tr.tracked && tr.pose) {
+            for (const [key, info] of sess.scannedWorldCards.entries()) {
+              const rect = worldToFrameRect(tr.pose, sess.tracker, vw, vh, info.worldRect);
+              if (rect) projectedKnown.push({ key, rect, label: info.label, col: info.col, pillFill: info.pillFill });
+            }
+
+            // Lucky-frame capture & upgrade for the current spatial region
+            const distFromStored = sess.lastStoredPose
+              ? Math.hypot((tr.pose.tx - sess.lastStoredPose.tx) / (sess.tracker.TW * sess.lastStoredPose.s), (tr.pose.ty - sess.lastStoredPose.ty) / (sess.tracker.TH * sess.lastStoredPose.s))
+              : 1;
+            const scaleFromStored = sess.lastStoredPose ? Math.abs(Math.log(tr.pose.s / sess.lastStoredPose.s)) : 0;
+
+            if (tr.isNewRegion || distFromStored > 0.22 || scaleFromStored > 0.10) {
               sess.preview.addTile(thumbC, tr.pose);
-              if (sess.capturedFrames.size < 36) {
-                const kfCanvas = document.createElement('canvas');
-                const capScale = Math.min(1, (MOBILE ? 2400 : 3200) / Math.max(vw, vh));
-                kfCanvas.width = Math.round(vw * capScale);
-                kfCanvas.height = Math.round(vh * capScale);
-                kfCanvas.getContext('2d').drawImage(frameC, 0, 0, kfCanvas.width, kfCanvas.height);
-                sess.capturedFrames.set(tr.frameIndex, kfCanvas);
+              if (sess.capturedFrames.size < 40) {
+                captureLiveTile(sess, tr.frameIndex, vw, vh, hSharp);
+                sess.lastStoredPose = { ...tr.pose };
+              }
+            } else if (hSharp > sess.lastStoredHSharp * 1.08) {
+              // Swap in a crisper paused frame for this same spatial window!
+              if (sess.lastStoredIdx >= 0 && sess.lastStoredHSharp < 120) {
+                const oldC = sess.capturedFrames.get(sess.lastStoredIdx);
+                if (oldC) { oldC.width = 0; oldC.height = 0; sess.capturedFrames.delete(sess.lastStoredIdx); }
+              }
+              if (sess.capturedFrames.size < 40) {
+                captureLiveTile(sess, tr.frameIndex, vw, vh, hSharp);
               }
             }
             sess.preview.renderTo(livePanoCanvas, tr.pose);
 
-            const now = Date.now();
-            if (tr.sharpness >= 55 && tr.motion < 0.20 && now - sess.lastScanMs >= 200) {
+            // Non-blocking off-thread barcode + unread-label scan dispatch (1 job in flight max)
+            const isSteady = tr.motion <= 0.14 && hSharp >= 45;
+            if (!scanInFlight && now - sess.lastScanMs >= (isSteady ? 140 : 220)) {
+              scanInFlight = true;
               sess.lastScanMs = now;
-              try {
-                const { detections } = await window.SlabDecoder.scanMultiSlabCanvas(frameC, {
-                  allowed: settings.graders,
-                  thorough: false,
-                  scanLabels: false,
-                });
-                if (!liveLoopActive || liveStitchSession !== sess) break;
-                liveOverlay.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
-                liveOverlay.replaceChildren();
+              const jobFrameIdx = tr.frameIndex;
+              const jobPose = { ...tr.pose };
+              const jobHSharp = hSharp;
+              const jobSess = sess;
+              const jobAllowed = { ...settings.graders };
+
+              scanLiveFrameOffThread(frameC, {
+                allowed: jobAllowed,
+                thorough: false,
+                scanLabels: isSteady,
+                detectLabels: true,
+              }).then(({ detections, candidateLabels }) => {
+                if (!liveLoopActive || liveStitchSession !== jobSess) return;
                 for (const d of detections) {
                   const cls = classifyCard(d);
                   const col = cls === 'match' ? '#2ea043' : cls === 'norange' ? '#388bfd' : '#8b949e';
-                  liveOverlay.append(svgEl('rect', {
-                    x: d.slabBox.x, y: d.slabBox.y, width: d.slabBox.w, height: d.slabBox.h,
-                    rx: 12, fill: 'none', stroke: col, 'stroke-width': 6,
-                  }));
+                  const pillFill = cls === 'match' ? '#1a7f37' : cls === 'norange' ? '#0969da' : 'rgba(72, 79, 88, 0.92)';
                   const key = `${d.grader}:${d.cert}`;
-                  sess.seenCerts.add(key);
+                  jobSess.seenCerts.add(key);
                   const cx = (d.slabBox.x + d.slabBox.w * 0.5) / vw - 0.5;
                   const cy = (d.slabBox.y + d.slabBox.h * 0.5) / vh - 0.5;
-                  sess.rawObservations.push({ frameIndex: tr.frameIndex, sharpness: tr.sharpness, centerScore: 1 - Math.hypot(cx, cy), det: d });
-                  const wr = sess.tracker.toWorldThumbRect(tr.frameIndex, d.slabBox);
-                  if (wr) sess.preview.addHighlight(wr, col, key);
+                  jobSess.rawObservations.push({ frameIndex: jobFrameIdx, sharpness: jobHSharp, centerScore: 1 - Math.hypot(cx, cy), det: d });
+                  const wr = jobSess.tracker.toWorldThumbRect(jobFrameIdx, d.slabBox);
+                  if (wr) {
+                    jobSess.preview.addHighlight(wr, col, key);
+                    jobSess.scannedWorldCards.set(key, { worldRect: wr, label: `${d.grader} ${d.cert}`, col, pillFill });
+                  }
                 }
-                livePanoCount.textContent = `${sess.seenCerts.size} card${sess.seenCerts.size === 1 ? '' : 's'}`;
-                liveHud.textContent = `Live stitching · ${sess.capturedFrames.size} tiles · ${sess.seenCerts.size} scanned`;
-                sess.preview.renderTo(livePanoCanvas, tr.pose);
-              } catch { /* ignore */ }
+                // Filter out candidate labels that overlap freshly decoded OR previously scanned world cards
+                const knownRects = [];
+                for (const info of jobSess.scannedWorldCards.values()) {
+                  const r = worldToFrameRect(jobPose, jobSess.tracker, vw, vh, info.worldRect);
+                  if (r) knownRects.push(r);
+                }
+                const unread = (candidateLabels || []).filter((lbl) => {
+                  const lcx = lbl.x + lbl.w * 0.5;
+                  const lcy = lbl.y + lbl.h * 0.5;
+                  if (detections.some((d) => {
+                    const b = d.labelBox || d.slabBox;
+                    return lcx >= b.x - 16 && lcx <= b.x + b.w + 16 && lcy >= b.y - 16 && lcy <= b.y + b.h + 16;
+                  })) return false;
+                  return !knownRects.some((b) => lcx >= b.x - 16 && lcx <= b.x + b.w + 16 && lcy >= b.y - 16 && lcy <= b.y + b.h + 16);
+                });
+                latestDetections = detections;
+                latestUnreadLabels = unread;
+                latestScanTimeMs = Date.now();
+                livePanoCount.textContent = `${jobSess.seenCerts.size} card${jobSess.seenCerts.size === 1 ? '' : 's'}`;
+                jobSess.preview.renderTo(livePanoCanvas, jobPose);
+              }).catch(() => { /* ignore */ }).finally(() => {
+                scanInFlight = false;
+              });
             }
           }
-        } else {
-          try {
-            const { detections } = await window.SlabDecoder.scanMultiSlabCanvas(frameC, {
-              allowed: settings.graders,
-              thorough: false,
-              scanLabels: false,
-            });
-            if (!liveLoopActive) break;
-            liveOverlay.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
-            liveOverlay.replaceChildren();
-            for (const d of detections) {
-              const cls = classifyCard(d);
-              const col = cls === 'match' ? '#2ea043' : cls === 'norange' ? '#388bfd' : '#8b949e';
-              liveOverlay.append(svgEl('rect', {
-                x: d.slabBox.x, y: d.slabBox.y, width: d.slabBox.w, height: d.slabBox.h,
-                rx: 12, fill: 'none', stroke: col, 'stroke-width': 6,
-              }));
+
+          // Render live overlay cleanly on every frame (clear stale fresh boxes after 600ms)
+          const fresh = now - latestScanTimeMs < 600 ? latestDetections : [];
+          const unreadVis = now - latestScanTimeMs < 600 ? latestUnreadLabels : [];
+          renderLiveOverlay(vw, vh, fresh, unreadVis, projectedKnown);
+
+          // Real-time pan-speed, focus & unread coaching HUD (with 350ms hysteresis)
+          if (now - sess.lastHudChangeMs >= 350) {
+            const seen = sess.seenCerts.size;
+            const tiles = sess.capturedFrames.size;
+            if (!tr.tracked || tr.motion > 0.14) {
+              setLiveHud(`Move slower — panning too fast · ${seen} scanned`, 'warn');
+            } else if (hSharp < 45) {
+              setLiveHud(`Hold steady to focus… · ${seen} scanned`, 'warn');
+            } else if (unreadVis.length > 0) {
+              setLiveHud(`Hold steady on ${unreadVis.length} amber slab${unreadVis.length === 1 ? '' : 's'} · ${seen} scanned`, 'steady');
+            } else if (seen > 0) {
+              setLiveHud(`All visible slabs scanned (${seen} total) — pan to next`, 'good');
+            } else {
+              setLiveHud(`Live stitching · ${tiles} tile${tiles === 1 ? '' : 's'} · aim closer at labels`);
             }
-            if (detections.length) {
-              liveHud.textContent = `Preview: ${detections.map((d) => `${d.grader} ${d.cert}`).join(' · ')}`;
+            sess.lastHudChangeMs = now;
+          }
+        } else if (!scanInFlight && now - lastPreviewScanMs >= 220) {
+          // Live preview mode (before tapping Live Stitch & Scan): show amber unread + green/blue decoded boxes!
+          scanInFlight = true;
+          lastPreviewScanMs = now;
+          const isSteady = hSharp >= 45;
+          scanLiveFrameOffThread(frameC, {
+            allowed: { ...settings.graders },
+            thorough: false,
+            scanLabels: isSteady,
+            detectLabels: true,
+          }).then(({ detections, candidateLabels }) => {
+            if (!liveLoopActive || liveStitchSession) return;
+            const unread = findUnreadLabels(candidateLabels || [], detections);
+            renderLiveOverlay(vw, vh, detections, unread, []);
+            if (detections.length && !unread.length) {
+              setLiveHud(`Scanned: ${detections.map((d) => `${d.grader} ${d.cert}`).join(' · ')}`, 'good');
+            } else if (unread.length) {
+              setLiveHud(`${detections.length} scanned · hold steady on ${unread.length} amber label${unread.length === 1 ? '' : 's'}`, 'steady');
+            } else if (hSharp < 40) {
+              setLiveHud('Hold steady to focus · tap Live Stitch & Scan', 'warn');
             }
-          } catch { /* ignore */ }
+          }).catch(() => { /* ignore */ }).finally(() => {
+            scanInFlight = false;
+          });
         }
       }
       const elapsed = performance.now() - t0;
-      const targetWait = liveStitchSession ? Math.max(16, 110 - elapsed) : Math.max(150, 350 - elapsed);
+      const targetWait = liveStitchSession ? Math.max(16, 40 - elapsed) : Math.max(40, 120 - elapsed);
       await sleep(targetWait);
     }
     frameC.width = 0;
     frameC.height = 0;
     thumbC.width = 0;
     thumbC.height = 0;
+    sharpC.width = 0;
+    sharpC.height = 0;
   }
 
   function snapLivePhoto() {

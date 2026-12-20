@@ -6,6 +6,7 @@
 (() => {
   'use strict';
 
+  const root = typeof window !== 'undefined' ? window : self;
   const ZXING_VERSION = '3.1.8';
   const WASM_URL = `https://cdn.jsdelivr.net/npm/zxing-wasm@${ZXING_VERSION}/dist/reader/zxing_reader.wasm`;
   const WASM_SHA256 = '8451d7fe72f3d8e9ced56c7b6805e8bab88a0c218bfcd25c47c0a999e8188f3d';
@@ -79,8 +80,8 @@
   const idbPut = (k, v) => idb('readwrite', (s) => s.put(v, k)).catch(() => null);
 
   async function sha256Hex(buf) {
-    if (!(window.crypto && crypto.subtle)) return null;
-    const h = await crypto.subtle.digest('SHA-256', buf);
+    if (!(root.crypto && root.crypto.subtle)) return null;
+    const h = await root.crypto.subtle.digest('SHA-256', buf);
     return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
 
@@ -120,14 +121,14 @@
     if (decoderPromise) return decoderPromise;
     decoderPromise = (async () => {
       let zxErr = null;
-      if (typeof window.ZXingWASM !== 'undefined') {
+      if (typeof root.ZXingWASM !== 'undefined') {
         try {
           const wasmBinary = await loadWasm();
-          await window.ZXingWASM.prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
+          await root.ZXingWASM.prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
           return {
             engine: 'zxing',
             readDetailed: async (imageData, extra) => {
-              const res = await window.ZXingWASM.readBarcodes(imageData, { ...DEFAULT_ZX_OPTS, ...extra });
+              const res = await root.ZXingWASM.readBarcodes(imageData, { ...DEFAULT_ZX_OPTS, ...extra });
               return res.map((r) => ({ text: r.text, format: r.format || '', position: r.position || null }));
             },
           };
@@ -139,12 +140,12 @@
         zxErr = new Error('zxing-wasm library not loaded');
       }
 
-      if ('BarcodeDetector' in window) {
+      if ('BarcodeDetector' in root) {
         try {
-          const supported = await window.BarcodeDetector.getSupportedFormats();
+          const supported = await root.BarcodeDetector.getSupportedFormats();
           const formats = ['code_128', 'itf', 'code_39', 'qr_code'].filter((f) => supported.includes(f));
           if (formats.length) {
-            const det = new window.BarcodeDetector({ formats });
+            const det = new root.BarcodeDetector({ formats });
             return {
               engine: 'native',
               readDetailed: async (imageData) => (await det.detect(imageData)).map((b) => {
@@ -176,7 +177,9 @@
   // ---------------------------------------------------------------------------
   // Image preprocessing primitives
   // ---------------------------------------------------------------------------
-  const work = document.createElement('canvas');
+  const work = typeof document !== 'undefined'
+    ? document.createElement('canvas')
+    : new OffscreenCanvas(1, 1);
   const wctx = work.getContext('2d', { willReadFrequently: true });
 
   /** Separable Lanczos-3 resize of RGBA ImageData to grayscale ImageData (w x h). */
@@ -861,7 +864,7 @@
     return { detections: [...hitsByKey.values()], candidateLabels };
   }
 
-  window.SlabDecoder = {
+  root.SlabDecoder = {
     GRADERS,
     GRADER_MAP,
     ALL_GRADERS,
