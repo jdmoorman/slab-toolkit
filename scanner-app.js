@@ -467,18 +467,30 @@
       frameCanvas.height = origH;
       const frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
 
+      // Anisotropic sharpness probe (half-res X for full horizontal blur sensitivity, 240px Y for 4x faster GPU readback)
+      const sharpW = Math.max(240, Math.round(origW * 0.5));
+      const sharpH = Math.min(240, origH);
+      const sharpCanvas = document.createElement('canvas');
+      sharpCanvas.width = sharpW;
+      sharpCanvas.height = sharpH;
+      const sharpCtx = sharpCanvas.getContext('2d', { willReadFrequently: true });
+      const probeHorizSharpness = (srcDrawable) => {
+        sharpCtx.drawImage(srcDrawable, 0, 0, sharpW, sharpH);
+        return window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH));
+      };
+
       progressThumb.width = 640;
       progressThumb.height = 360;
 
-      const cachedBlobs = new Map(); // frameIndex -> { blob, cancelled }
+      const cachedBlobs = new Map(); // frameIndex -> { blob, hSharp, cancelled }
       const pendingEncodes = [];
-      let bestFrameForFallback = { index: 0, timeSec: 0.05, sharpness: -1 };
+      let bestFrameForFallback = { index: 0, timeSec: 0.05, hSharp: -1 };
       let lastStoredPose = null;
       let lastStoredIdx = -1;
-      let lastStoredSharp = -1;
+      let lastStoredHSharp = -1;
 
-      const snapshotFrameBlob = (frameIndex, srcDrawable) => {
-        const entry = { blob: null, cancelled: false };
+      const snapshotFrameBlob = (frameIndex, srcDrawable, hSharp = 0) => {
+        const entry = { blob: null, hSharp, cancelled: false };
         cachedBlobs.set(frameIndex, entry);
         const snap = document.createElement('canvas');
         snap.width = origW;
@@ -502,14 +514,16 @@
         cachedBlobs.delete(frameIndex);
       };
 
-      const processStreamedFrame = (t, srcDrawable) => {
+      const processStreamedFrame = (t, srcDrawable, hsObj = null) => {
+        const hs = hsObj || probeHorizSharpness(srcDrawable);
+        const hSharp = hs.global;
         thumbCtx.drawImage(srcDrawable, 0, 0, tracker.TW, tracker.TH);
         const thumbData = thumbCtx.getImageData(0, 0, tracker.TW, tracker.TH);
-        const tr = tracker.addFrame(t, thumbData);
+        const tr = tracker.addFrame(t, thumbData, hSharp);
 
-        if (tr.sharpness > bestFrameForFallback.sharpness) {
-          bestFrameForFallback = { index: tr.frameIndex, timeSec: t, sharpness: tr.sharpness };
-          if (!doStitch) snapshotFrameBlob(tr.frameIndex, srcDrawable);
+        if (hSharp > bestFrameForFallback.hSharp) {
+          bestFrameForFallback = { index: tr.frameIndex, timeSec: t, hSharp };
+          if (!doStitch) snapshotFrameBlob(tr.frameIndex, srcDrawable, hSharp);
         }
 
         if (tr.tracked) {
@@ -520,15 +534,16 @@
             const scaleFromStored = lastStoredPose ? Math.abs(Math.log(tr.pose.s / lastStoredPose.s)) : 0;
             if (tr.isNewRegion || distFromStored > 0.22 || scaleFromStored > 0.10) {
               livePreview.addTile(thumbCanvas, tr.pose);
-              snapshotFrameBlob(tr.frameIndex, srcDrawable);
+              snapshotFrameBlob(tr.frameIndex, srcDrawable, hSharp);
               lastStoredPose = { ...tr.pose };
               lastStoredIdx = tr.frameIndex;
-              lastStoredSharp = tr.sharpness;
-            } else if (tr.sharpness > lastStoredSharp) {
-              if (lastStoredIdx >= 0 && lastStoredSharp < 120) cancelCachedBlob(lastStoredIdx);
-              snapshotFrameBlob(tr.frameIndex, srcDrawable);
+              lastStoredHSharp = hSharp;
+            } else if (hSharp > lastStoredHSharp * 1.06) {
+              // Lucky-frame upgrade: replace blurrier frame in this same spatial window!
+              if (lastStoredIdx >= 0 && lastStoredHSharp < 110) cancelCachedBlob(lastStoredIdx);
+              snapshotFrameBlob(tr.frameIndex, srcDrawable, hSharp);
               lastStoredIdx = tr.frameIndex;
-              lastStoredSharp = tr.sharpness;
+              lastStoredHSharp = hSharp;
             }
             livePreview.renderTo(progressThumb, tr.pose);
           } else {
@@ -542,20 +557,22 @@
         return tr;
       };
 
-      // Pass 1: Fast sequential streaming via requestVideoFrameCallback (4x playback -> zero HEVC seeks!).
+      // Pass 1: Fast sequential streaming via requestVideoFrameCallback (2.5x playback + every-frame lucky-peak detection).
       progressTitle.textContent = doStitch ? 'Streaming & tracking video…' : 'Streaming video frames…';
       let usedSequential = false;
-      const minStepSec = Math.max(0.10, Math.min(0.20, dur / 95));
+      const minStepSec = Math.max(0.11, Math.min(0.18, dur / 100));
 
       if (typeof video.requestVideoFrameCallback === 'function') {
         try {
-          video.currentTime = 0;
-          try { video.playbackRate = 4.0; } catch { try { video.playbackRate = 2.0; } catch { /* default */ } }
+          // Capture the already-seeked initial frame (t=0.05s) so a sharp opening pause is never skipped!
+          processStreamedFrame(0.05, video);
+          try { video.playbackRate = 2.5; } catch { try { video.playbackRate = 2.0; } catch { /* default */ } }
           await video.play();
 
           const seqOk = await new Promise((resolve) => {
-            let lastT = -1;
-            let frameCounter = 0;
+            let lastT = 0.05;
+            let frameCounter = 1;
+            let probedCounter = 1;
             let finished = false;
             const done = (ok) => {
               if (finished) return;
@@ -567,7 +584,7 @@
             };
             video.addEventListener('ended', () => done(frameCounter >= 4), { once: true });
             let stallTimer = setTimeout(() => done(false), 1500);
-            const guardTimer = setTimeout(() => done(frameCounter >= 4), Math.max(12000, dur * 1200));
+            const guardTimer = setTimeout(() => done(frameCounter >= 4), Math.max(15000, dur * 1200));
 
             const onFrame = (_now, meta) => {
               if (finished || cancelRequested) { done(false); return; }
@@ -575,14 +592,18 @@
               stallTimer = setTimeout(() => done(frameCounter >= 4), 2500);
               try {
                 const t = meta.mediaTime;
-                if (lastT < 0 || t - lastT >= minStepSec || t >= dur - 0.12) {
+                probedCounter++;
+                const hs = probeHorizSharpness(video);
+                const isTimeTick = lastT < 0 || t - lastT >= minStepSec || t >= dur - 0.12;
+                const isLuckyPeak = t - lastT >= 0.04 && hs.global > Math.max(70, lastStoredHSharp * 1.15);
+                if (isTimeTick || isLuckyPeak) {
                   lastT = t;
                   frameCounter++;
-                  processStreamedFrame(t, video);
+                  processStreamedFrame(t, video, hs);
                   const pct = Math.round(5 + Math.min(1, t / dur) * 45);
                   progressBarFill.style.width = `${pct}%`;
-                  progressDetail.textContent = `Tracking frame ${frameCounter} (${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
-                  progressFound.textContent = `${cachedBlobs.size} crisp tiles captured`;
+                  progressDetail.textContent = `Tracking frame ${frameCounter} (${probedCounter} scored · ${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+                  progressFound.textContent = `${cachedBlobs.size} lucky tiles captured`;
                 }
                 if (video.ended || t >= dur - 0.04) {
                   done(frameCounter >= 4);
@@ -670,21 +691,29 @@
             frameCtx.drawImage(video, 0, 0, origW, origH);
           }
 
+          const kfSharp = kf.hSharp || kf.sharpness;
           const skipFn = (lbl) => {
             if (isRegionAlreadyScanned(kf.frameIndex)(lbl)) return true;
             const wr = tracker.toWorldThumbRect(kf.frameIndex, lbl);
             if (!wr) return false;
             const cx = wr.x + wr.w * 0.5;
             const cy = wr.y + wr.h * 0.5;
-            const seenBefore = attemptedWorldLabels.some((p) => Math.hypot(p.x - cx, p.y - cy) < p.r && p.sharp >= kf.sharpness * 0.85);
-            if (!seenBefore) attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: kf.sharpness });
-            return seenBefore;
+            const lSharp = Number.isFinite(lbl.localSharp) ? lbl.localSharp : kfSharp;
+            // Skip if this physical slab was already attempted at equal or better local sharpness
+            const prev = attemptedWorldLabels.find((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
+            if (prev) {
+              if (prev.sharp >= lSharp * 0.92) return true;
+              prev.sharp = lSharp;
+              return false;
+            }
+            attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
+            return false;
           };
 
           const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
             allowed: settings.graders,
             thorough: false,
-            scanLabels: kf.sharpness >= 65,
+            scanLabels: (kf.hSharp || 0) >= 35 || kf.sharpness >= 60,
             detectLabels: true,
             isRegionAlreadyScanned: skipFn,
             isCancelled: () => cancelRequested,
@@ -692,7 +721,7 @@
           for (const det of detections) {
             const cx = (det.slabBox.x + det.slabBox.w * 0.5) / origW - 0.5;
             const cy = (det.slabBox.y + det.slabBox.h * 0.5) / origH - 0.5;
-            rawObservations.push({ frameIndex: kf.frameIndex, sharpness: kf.sharpness, centerScore: 1 - Math.hypot(cx, cy), det });
+            rawObservations.push({ frameIndex: kf.frameIndex, sharpness: kfSharp, centerScore: 1 - Math.hypot(cx, cy), det });
             seenCerts.add(`${det.grader}:${det.cert}`);
             const lwr = tracker.toWorldThumbRect(kf.frameIndex, det.labelBox || det.slabBox);
             if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
@@ -712,29 +741,54 @@
           await sleep(0);
         }
 
-        // Quick barcode pass on extra high-sharpness cached frames not picked as stitch keyframes
+        // Scan top extra lucky-peak frames (sorted by highest native horizontal sharpness!) for unread slabs
         const kfIdxSet = new Set(layout.keyframes.map((kf) => kf.frameIndex));
-        for (const [fi, entry] of cachedBlobs.entries()) {
-          if (cancelRequested || kfIdxSet.has(fi) || !entry || !entry.blob) continue;
+        const extraLucky = [...cachedBlobs.entries()]
+          .filter(([fi, entry]) => !kfIdxSet.has(fi) && entry && entry.blob && entry.hSharp >= 75)
+          .sort((a, b) => b[1].hSharp - a[1].hSharp)
+          .slice(0, 12);
+        for (const [fi, entry] of extraLucky) {
+          if (cancelRequested) break;
           if (typeof createImageBitmap === 'function') {
             const bmp = await createImageBitmap(entry.blob);
             frameCtx.drawImage(bmp, 0, 0, origW, origH);
             bmp.close();
+            const skipExtra = (lbl) => {
+              if (isRegionAlreadyScanned(fi)(lbl)) return true;
+              const wr = tracker.toWorldThumbRect(fi, lbl);
+              if (!wr) return false;
+              const cx = wr.x + wr.w * 0.5;
+              const cy = wr.y + wr.h * 0.5;
+              const lSharp = Number.isFinite(lbl.localSharp) ? lbl.localSharp : entry.hSharp;
+              const prev = attemptedWorldLabels.find((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
+              if (prev) {
+                if (prev.sharp >= lSharp * 0.92) return true;
+                prev.sharp = lSharp;
+                return false;
+              }
+              attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
+              return false;
+            };
             const { detections } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
               allowed: settings.graders,
               thorough: false,
-              scanLabels: false,
+              scanLabels: true,
+              isRegionAlreadyScanned: skipExtra,
               isCancelled: () => cancelRequested,
             });
             for (const det of detections) {
               const cx = (det.slabBox.x + det.slabBox.w * 0.5) / origW - 0.5;
               const cy = (det.slabBox.y + det.slabBox.h * 0.5) / origH - 0.5;
-              rawObservations.push({ frameIndex: fi, sharpness: 200, centerScore: 1 - Math.hypot(cx, cy), det });
+              rawObservations.push({ frameIndex: fi, sharpness: entry.hSharp, centerScore: 1 - Math.hypot(cx, cy), det });
               seenCerts.add(`${det.grader}:${det.cert}`);
+              const lwr = tracker.toWorldThumbRect(fi, det.labelBox || det.slabBox);
+              if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
             }
           }
         }
         cachedBlobs.clear();
+        sharpCanvas.width = 0;
+        sharpCanvas.height = 0;
 
         progressTitle.textContent = 'Finalizing stitched image…';
         progressBarFill.style.width = '96%';

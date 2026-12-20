@@ -436,11 +436,12 @@
     const trackedList = [];
     let lastLiveKfPose = null;
 
-    function addFrame(timeSec, thumbImageData) {
+    function addFrame(timeSec, thumbImageData, highResSharpness = null) {
       const idx = frames.length;
       const rgb = rgbaToRgb(thumbImageData.data, TW, TH);
       const feat = extractFeatures(rgb, TW, TH, 170);
-      frames.push({ index: idx, timeSec, ...feat });
+      const hSharp = Number.isFinite(highResSharpness) ? highResSharpness : feat.sharpness;
+      frames.push({ index: idx, timeSec, ...feat, hSharp });
 
       if (trackedList.length === 0) {
         if (feat.sharpness >= 15 && feat.count >= 14) {
@@ -448,15 +449,15 @@
           poses.push(pose);
           trackedList.push(idx);
           lastLiveKfPose = pose;
-          return { frameIndex: idx, tracked: true, isNewRegion: true, sharpness: feat.sharpness, pose, motion: 0 };
+          return { frameIndex: idx, tracked: true, isNewRegion: true, sharpness: feat.sharpness, hSharp, pose, motion: 0 };
         }
         poses.push(null);
-        return { frameIndex: idx, tracked: false, isNewRegion: false, sharpness: feat.sharpness, pose: null, motion: 1 };
+        return { frameIndex: idx, tracked: false, isNewRegion: false, sharpness: feat.sharpness, hSharp, pose: null, motion: 1 };
       }
 
       if (feat.sharpness < 18 || feat.count < 16) {
         poses.push(null);
-        return { frameIndex: idx, tracked: false, isNewRegion: false, sharpness: feat.sharpness, pose: null, motion: 1 };
+        return { frameIndex: idx, tracked: false, isNewRegion: false, sharpness: feat.sharpness, hSharp, pose: null, motion: 1 };
       }
 
       let bestMatch = null;
@@ -508,12 +509,12 @@
           const dScale = lastLiveKfPose ? Math.abs(Math.log(pose.s / lastLiveKfPose.s)) : 0;
           const isNewRegion = dShift > 0.22 || dScale > 0.10;
           if (isNewRegion) lastLiveKfPose = pose;
-          return { frameIndex: idx, tracked: true, isNewRegion, sharpness: feat.sharpness, pose, motion };
+          return { frameIndex: idx, tracked: true, isNewRegion, sharpness: feat.sharpness, hSharp, pose, motion };
         }
       }
 
       poses.push(null);
-      return { frameIndex: idx, tracked: false, isNewRegion: false, sharpness: feat.sharpness, pose: null, motion: 1 };
+      return { frameIndex: idx, tracked: false, isNewRegion: false, sharpness: feat.sharpness, hSharp, pose: null, motion: 1 };
     }
 
     function toWorldThumbRect(frameIndex, rect) {
@@ -554,7 +555,7 @@
         }
         let best = list[wStart];
         for (let k = wStart + 1; k <= wEnd; k++) {
-          if (frames[list[k]].sharpness > frames[best].sharpness) best = list[k];
+          if (frames[list[k]].hSharp > frames[best].hSharp) best = list[k];
         }
         if (!keyframes.length || keyframes[keyframes.length - 1] !== best) keyframes.push(best);
         wStart = wEnd + 1;
@@ -680,6 +681,7 @@
         frameIndex: fi,
         timeSec: frames[fi].timeSec,
         sharpness: frames[fi].sharpness,
+        hSharp: frames[fi].hSharp,
         s: kfPose[k].s,
         x: kfPose[k].tx * sx,
         y: kfPose[k].ty * sy,

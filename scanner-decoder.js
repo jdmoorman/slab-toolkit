@@ -289,8 +289,8 @@
     return out;
   }
 
-  /** Horizontal unsharp + vertical smoothing for 1D vertical barcodes. */
-  function unsharp1D(imgData, amount = 2.0, vRad = 1) {
+  /** Horizontal unsharp + vertical row-averaging for 1D vertical barcodes. */
+  function unsharp1D(imgData, amount = 2.0, vRad = 2, hRad = 2) {
     const { width: w, height: h, data: s } = imgData;
     const g = new Float32Array(w * h);
     for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = s[j];
@@ -310,8 +310,8 @@
     for (let y = 0; y < h; y++) {
       const row = y * w;
       for (let x = 0; x < w; x++) {
-        const xm = x > 0 ? x - 1 : 0;
-        const xp = x < w - 1 ? x + 1 : w - 1;
+        const xm = x >= hRad ? x - hRad : 0;
+        const xp = x + hRad < w ? x + hRad : w - 1;
         const cur = vs[row + x];
         const blur = (vs[row + xm] + 2 * cur + vs[row + xp]) * 0.25;
         let v = Math.round(cur + amount * (cur - blur));
@@ -323,6 +323,46 @@
       }
     }
     return out;
+  }
+
+  /**
+   * Ultra-fast sparse horizontal edge sharpness on a full/half-res frame ImageData (<0.5 ms).
+   * Returns `{ global, maxTile, tiles }` (3x3 spatial tiles) for lucky-frame peak selection.
+   */
+  function measureHorizSharpness(imgData) {
+    const { width: w, height: h, data: s } = imgData;
+    const stepY = Math.max(4, Math.floor(h / 28));
+    const stepX = Math.max(2, Math.floor(w / 270));
+    const tileSum = new Float64Array(9);
+    const tileCnt = new Int32Array(9);
+    let totalSum = 0;
+    let totalCnt = 0;
+    for (let y = stepY; y < h - stepY; y += stepY) {
+      const ty = Math.min(2, Math.floor((y * 3) / h));
+      const row = y * w * 4;
+      for (let x = 2; x < w - 2; x += stepX) {
+        const p0 = row + (x - 1) * 4;
+        const p1 = row + (x + 1) * 4;
+        const g0 = (s[p0] * 77 + s[p0 + 1] * 150 + s[p0 + 2] * 29) >> 8;
+        const g1 = (s[p1] * 77 + s[p1 + 1] * 150 + s[p1 + 2] * 29) >> 8;
+        const d = g1 - g0;
+        const e = d * d;
+        totalSum += e;
+        totalCnt++;
+        const tx = Math.min(2, Math.floor((x * 3) / w));
+        const ti = ty * 3 + tx;
+        tileSum[ti] += e;
+        tileCnt[ti]++;
+      }
+    }
+    const tiles = new Float32Array(9);
+    let maxTile = 0;
+    for (let i = 0; i < 9; i++) {
+      const v = tileCnt[i] ? tileSum[i] / tileCnt[i] : 0;
+      tiles[i] = v;
+      if (v > maxTile) maxTile = v;
+    }
+    return { global: totalCnt ? totalSum / totalCnt : 0, maxTile, tiles };
   }
 
   const GAMMA_LUTS = new Map();
@@ -547,22 +587,15 @@
           const bh = (y1 - y0 + 1) * step;
           const fill = cnt / ((x1 - x0 + 1) * (y1 - y0 + 1));
           const aspect = bw / (bh || 1);
-          if (bw >= 150 && bw <= W * 0.85 && bh >= 48 && bh <= H * 0.28 && aspect >= 2.0 && aspect <= 4.6 && fill > 0.62) {
+          if (bw >= 135 && bw <= W * 0.85 && bh >= 42 && bh <= H * 0.30 && aspect >= 1.5 && aspect <= 5.5 && fill > 0.45) {
             let darkAbove = 0;
             let checkN = 0;
             const ay = Math.max(0, y0 - 4);
             for (let xx = x0; xx <= x1; xx += 2) {
               checkN++;
-              if (lum[ay * sw + xx] < 105) darkAbove++;
+              if (lum[ay * sw + xx] < 115) darkAbove++;
             }
-            let darkSide = 0;
-            let sideN = 0;
-            const lx = Math.max(0, x0 - 3);
-            for (let yy = y0; yy <= y1; yy += 2) {
-              sideN++;
-              if (lum[yy * sw + lx] < 105) darkSide++;
-            }
-            if (checkN > 0 && darkAbove / checkN >= 0.55 && sideN > 0 && darkSide / sideN >= 0.42) {
+            if (checkN > 0 && darkAbove / checkN >= 0.40) {
               labels.push({ x: x0 * step, y: y0 * step, w: bw, h: bh, grader: 'CGC' });
             }
           }
@@ -625,15 +658,41 @@
     const fScaleY = fh / H;
 
     const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
-    const candidateLabels = fw === W && fh === H
-      ? rawLabels
-      : rawLabels.map((l) => ({
-          x: Math.round(l.x / fScaleX),
-          y: Math.round(l.y / fScaleY),
-          w: Math.round(l.w / fScaleX),
-          h: Math.round(l.h / fScaleY),
-          grader: l.grader,
-        }));
+    // Compute exact per-label horizontal sharpness on fullImg (~0.02ms per label) so
+    // multi-frame video deduplication compares each slab's own sharpness instead of whole-frame average!
+    const measureLabelSharp = (l) => {
+      const x0 = Math.max(1, Math.floor(l.x));
+      const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
+      const x1 = Math.min(fw - 2, Math.ceil(l.x + l.w));
+      const y1 = Math.min(fh - 1, Math.ceil(l.y + l.h * 0.95));
+      const d = fullImg.data;
+      let sum = 0;
+      let cnt = 0;
+      for (let y = y0; y < y1; y += 2) {
+        const row = y * fw * 4;
+        for (let x = x0; x < x1; x += 2) {
+          const p0 = row + (x - 1) * 4;
+          const p1 = row + (x + 1) * 4;
+          const diff = d[p1] - d[p0]; // Red channel: crisp bars on both PSA & CGC
+          sum += diff * diff;
+          cnt++;
+        }
+      }
+      return cnt ? sum / cnt : 0;
+    };
+    const candidateLabels = rawLabels.map((l) => {
+      const localSharp = measureLabelSharp(l);
+      return fw === W && fh === H
+        ? { ...l, localSharp }
+        : {
+            x: Math.round(l.x / fScaleX),
+            y: Math.round(l.y / fScaleY),
+            w: Math.round(l.w / fScaleX),
+            h: Math.round(l.h / fScaleY),
+            grader: l.grader,
+            localSharp,
+          };
+    });
 
     const formats = [];
     if (allowed.PSA || allowed.CGC) formats.push('Code128');
@@ -710,7 +769,7 @@
       await sleep(0);
     }
 
-    // Pass 2: Targeted enhancement on each unread detected label (quiet-zone pad + Lanczos + unsharp1D + gamma=0.5).
+    // Pass 2: Targeted enhancement on each unread detected label (quiet-zone pad + 3x Lanczos + dual unsharp1D & vertical row-averaging).
     if (scanLabels && candidateLabels.length) {
       const labelOpts = {
         formats: uniqueFormats,
@@ -721,6 +780,7 @@
         minLineCount: 2,
         maxNumberOfSymbols: 6,
       };
+
       for (const lbl of candidateLabels) {
         if (isCancelled()) break;
         const alreadyHit = [...hitsByKey.values()].some((h) => {
@@ -734,29 +794,31 @@
         const isCgc = lbl.grader === 'CGC';
         const cropRect = isCgc
           ? {
-              x: Math.min(W - 1, lbl.x + 5),
-              y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.30)),
-              w: Math.max(16, lbl.w - 10),
-              h: Math.max(16, Math.ceil(lbl.h * 0.72)),
+              x: Math.min(W - 1, lbl.x + 6),
+              y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.42)),
+              w: Math.max(16, lbl.w - 12),
+              h: Math.max(16, Math.ceil(lbl.h * 0.60)),
             }
           : {
               x: Math.max(0, lbl.x - 4),
-              y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.25)),
+              y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)),
               w: Math.min(W - Math.max(0, lbl.x - 4), lbl.w + 8),
-              h: Math.min(H - Math.max(0, Math.floor(lbl.y + lbl.h * 0.25)), Math.ceil(lbl.h * 0.78)),
+              h: Math.min(H - Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)), Math.ceil(lbl.h * 0.76)),
             };
-        const scale = lbl.w < 340 ? (thorough ? 3 : 2) : 2;
+        const scale = lbl.w < 420 ? 3 : 2;
         const padX = 36;
         const padY = 10;
         const rawCrop = grab(srcCanvas, cropRect, 1, false);
         const chanCrop = isCgc ? rawCrop : redChannel(rawCrop);
         const padded = padWhite(chanCrop, padX, padY);
         const up = lanczosGray(padded, Math.round(padded.width * scale), Math.round(padded.height * scale));
-        const sharpUp = unsharp1D(up, 2.0, 1);
-        const gammaUp = gammaContrast(sharpUp, 0.5);
+        const sharp1 = unsharp1D(up, 2.0, 1, 1);
+        const gamma1 = gammaContrast(sharp1, 0.5);
+        const rowAvgUp = gammaContrast(unsharp1D(up, 3.8, Math.round(scale * 1.5), 2), 0.5);
 
         let foundInLabel = false;
-        for (const cand of thorough ? [up, sharpUp, gammaUp] : [sharpUp, gammaUp]) {
+        const cands = thorough ? [gamma1, rowAvgUp, sharp1, up] : [gamma1, rowAvgUp, sharp1];
+        for (const cand of cands) {
           for (const bin of ['LocalAverage', 'FixedThreshold']) {
             const res = await dec.readDetailed(cand, { ...labelOpts, binarizer: bin });
             for (const r of res) {
@@ -809,6 +871,7 @@
     lanczosGray,
     redChannel,
     unsharp1D,
+    measureHorizSharpness,
     gammaContrast,
     invGamma,
     padWhite,
