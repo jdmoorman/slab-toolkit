@@ -3417,46 +3417,6 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       return { b: clamp((posEnd - posStart) / dt, -0.085, 0.085), count: 10, total: 10, inlierFrac: 1, mad: 0.8 };
     }
     
-    // Center a front inner-border marker on the true 50% color transition between border (pre) and artwork (post),
-    // falling back to refinePeak(grad, pk) for hairline borders or noisy/non-monotonic transitions.
-    function refineHalfStep(sR, sG, sB, grad, pk) {
-      const n = sR.length;
-      if (pk < 5 || pk >= n - 5) return refinePeak(grad, pk);
-      let preR = 0, preG = 0, preB = 0, postR = 0, postG = 0, postB = 0;
-      for (let j = 3; j <= 5; j++) {
-        preR += sR[pk - j]; preG += sG[pk - j]; preB += sB[pk - j];
-        postR += sR[pk + j]; postG += sG[pk + j]; postB += sB[pk + j];
-      }
-      preR /= 3; preG /= 3; preB /= 3;
-      postR /= 3; postG /= 3; postB /= 3;
-      const dr = postR - preR, dg = postG - preG, db = postB - preB;
-      const d2 = dr * dr + dg * dg + db * db;
-      if (d2 < 625) return refinePeak(grad, pk); // dist < 25 -> weak step, keep gradient peak
-    
-      const lo = Math.max(1, pk - 4), hi = Math.min(n - 2, pk + 4);
-      let minT = 1e9, maxT = -1e9;
-      const ts = new Float64Array(hi - lo + 1);
-      for (let i = lo; i <= hi; i++) {
-        const t = ((sR[i] - preR) * dr + (sG[i] - preG) * dg + (sB[i] - preB) * db) / d2;
-        ts[i - lo] = t;
-        if (t < minT) minT = t;
-        if (t > maxT) maxT = t;
-      }
-      // Reject non-monotonic hairline dips (e.g. bright border -> black pinstripe -> bright art)
-      if (minT < -0.28 || maxT > 1.28) return refinePeak(grad, pk);
-    
-      let bestCross = -1, bestDist = 1e9;
-      for (let i = lo; i < hi; i++) {
-        const t0 = ts[i - lo], t1 = ts[i + 1 - lo];
-        if (t0 <= 0.5 && t1 > 0.5) {
-          const c = i + (0.5 - t0) / (t1 - t0);
-          const dist = Math.abs(c - pk);
-          if (dist < bestDist) { bestDist = dist; bestCross = c; }
-        }
-      }
-      return bestCross >= 0 && bestDist <= 2.2 ? bestCross : refinePeak(grad, pk);
-    }
-    
     // Find the outer bounding box of the PSA slab inside the image (handles tight/loose/white-bg scans)
     function detectSlabBox(img) {
       const { width: W, height: H, data } = img;
@@ -3555,7 +3515,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     
     // Extract a 1D RGB profile along a slice normal to one of the 4 card sides
     // Returns arrays { coords, R, G, B } indexed 0..len-1 moving INWARD from outside the slab rail toward card interior.
-    function extractInwardProfile(data, W, H, slab, side, fracAlong) {
+    function extractInwardProfile(data, W, H, slab, side, fracAlong, halfSpan = 2) {
       // Normalized search intervals relative to slab box:
       // Outer card edge sits around ~0.09..0.14 from L/R, ~0.25..0.30 from T, ~0.05..0.11 from B
       // Inner border edge sits ~25..55px inward from outer card edge (~0.03..0.07 of slab W/H)
@@ -3593,7 +3553,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       for (let k = 0; k < steps; k++) {
         const x = xStart + dx * k;
         const y = yStart + dy * k;
-        const [r, g, b] = sampleStripRGB(data, W, H, x, y, alongX, 2);
+        const [r, g, b] = sampleStripRGB(data, W, H, x, y, alongX, halfSpan);
         R[k] = r; G[k] = g; B[k] = b;
         coords[k] = alongX ? x : y;
       }
@@ -3602,8 +3562,8 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     
     // Compute the median RGB profile across the MIDDLE ~55% of slices (minimizes skew blur when tilted up to +-3 deg!)
     // while retaining all full-span slices in `profs` for outward diagonal skew tracking.
-    function medianSideProfile(data, W, H, slab, side, fracs) {
-      const profs = fracs.map((f) => extractInwardProfile(data, W, H, slab, side, f));
+    function medianSideProfile(data, W, H, slab, side, fracs, halfSpan = 2) {
+      const profs = fracs.map((f) => extractInwardProfile(data, W, H, slab, side, f, halfSpan));
       const steps = profs[0].steps;
       const i0 = Math.floor(profs.length * 0.22);
       const i1 = Math.ceil(profs.length * 0.78);
@@ -4490,6 +4450,38 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     }
     
     // Stage 1a (Front): Collect candidate outer card edge positions inside the tight PSA slab-well window.
+    // Shared yellow-border outer edge localizer: prevents jumping outward onto a clear PSA acrylic bumper
+    // (either a warm-tinted bumper highlight separated by a sharp dark seam valley, or bright neutral bumper glare).
+    function refineYellowOuter(R, G, B, sR, sG, sB, grad, k, steps, minK = 2) {
+      for (let v = k; v <= Math.min(steps - 4, k + 3); v++) {
+        const vLum = luma(R[v], G[v], B[v]);
+        const prePeak = Math.max(v >= 1 ? luma(R[v - 1], G[v - 1], B[v - 1]) : 0, v >= 2 ? luma(R[v - 2], G[v - 2], B[v - 2]) : 0);
+        const postPeak = Math.max(luma(R[v + 1], G[v + 1], B[v + 1]), luma(R[v + 2], G[v + 2], B[v + 2]));
+        const postYSat = Math.max(yellowSat(R[v + 1], G[v + 1], B[v + 1]), yellowSat(R[v + 2], G[v + 2], B[v + 2]));
+        if (prePeak - vLum >= 28 && postPeak - vLum >= 28 && postYSat >= 0.22) return v;
+      }
+      let brightNeutral = 0;
+      for (let j = Math.max(0, k - 3); j <= k - 1; j++) {
+        if (luma(sR[j], sG[j], sB[j]) > 140 && yellowSat(sR[j], sG[j], sB[j]) < 0.13) brightNeutral++;
+      }
+      if (brightNeutral >= 2) {
+        const yC = new Float64Array(steps);
+        const dyC = new Float64Array(steps);
+        for (let i = 0; i < steps; i++) yC[i] = Math.max(0, 0.5 * (sR[i] + sG[i]) - sB[i]);
+        for (let i = 2; i < steps - 2; i++) dyC[i] = Math.max(0, 0.5 * (yC[i + 1] - yC[i - 1]));
+        let pk = k, bestC = -1;
+        for (let j = Math.max(minK, k - 1); j <= Math.min(steps - 3, k + 2); j++) {
+          if (dyC[j] > bestC) { bestC = dyC[j]; pk = j; }
+        }
+        return bestC > 2 ? (refinePeak(dyC, pk) - 0.5) : k;
+      }
+      let pk = k, bestG = -1;
+      for (let j = Math.max(minK, k - 3); j <= Math.min(steps - 3, k + 2); j++) {
+        if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
+      }
+      return refinePeak(grad, pk);
+    }
+    
     // Handles the PSA slab's 3-layer molding signature (outer dark groove -> bright plastic lip -> inner dark seam -> card border)
     // so we never get trapped on the outer slab groove or jump onto the inner border!
     function findFrontOuterCandidates(medProf, side, borderRGB, borderType, spanPx) {
@@ -4506,38 +4498,6 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     
       const cands = [];
     
-      // Helper: localize yellow-border outer edge without jumping onto a transparent PSA acrylic bumper
-      // (either bright neutral bumper glare outside `k`, or a warm-tinted bumper highlight separated from the card by a dark seam valley!)
-      const refineYellowOuter = (k, minK) => {
-        for (let v = k; v <= Math.min(steps - 4, k + 3); v++) {
-          const vLum = luma(R[v], G[v], B[v]);
-          const prePeak = Math.max(v >= 1 ? luma(R[v - 1], G[v - 1], B[v - 1]) : 0, v >= 2 ? luma(R[v - 2], G[v - 2], B[v - 2]) : 0);
-          const postPeak = Math.max(luma(R[v + 1], G[v + 1], B[v + 1]), luma(R[v + 2], G[v + 2], B[v + 2]));
-          const postYSat = Math.max(yellowSat(R[v + 1], G[v + 1], B[v + 1]), yellowSat(R[v + 2], G[v + 2], B[v + 2]));
-          if (prePeak - vLum >= 28 && postPeak - vLum >= 28 && postYSat >= 0.22) return v;
-        }
-        let brightNeutral = 0;
-        for (let j = Math.max(0, k - 3); j <= k - 1; j++) {
-          if (luma(sR[j], sG[j], sB[j]) > 140 && yellowSat(sR[j], sG[j], sB[j]) < 0.13) brightNeutral++;
-        }
-        if (brightNeutral >= 2) {
-          const yC = new Float64Array(steps);
-          const dyC = new Float64Array(steps);
-          for (let i = 0; i < steps; i++) yC[i] = Math.max(0, 0.5 * (sR[i] + sG[i]) - sB[i]);
-          for (let i = 2; i < steps - 2; i++) dyC[i] = Math.max(0, 0.5 * (yC[i + 1] - yC[i - 1]));
-          let pk = k, bestC = -1;
-          for (let j = Math.max(minK, k - 1); j <= Math.min(steps - 3, k + 2); j++) {
-            if (dyC[j] > bestC) { bestC = dyC[j]; pk = j; }
-          }
-          return bestC > 2 ? (refinePeak(dyC, pk) - 0.5) : k;
-        }
-        let pk = k, bestG = -1;
-        for (let j = Math.max(minK, k - 3); j <= Math.min(steps - 3, k + 2); j++) {
-          if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
-        }
-        return refinePeak(grad, pk);
-      };
-    
       // Candidate A (Yellow borders): first sustained yellow entry inside [kMin .. kMax]
       if (borderType === "yellow") {
         for (let k = kMin; k <= kMax; k++) {
@@ -4546,7 +4506,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
             if (yellowSat(sR[k + j], sG[k + j], sB[k + j]) < 0.15 || sR[k + j] < 90) { ok = false; break; }
           }
           if (ok) {
-            cands.push({ k: refineYellowOuter(k, Math.max(2, kMin - 2)), score: 45 });
+            cands.push({ k: refineYellowOuter(R, G, B, sR, sG, sB, grad, k, steps, Math.max(2, kMin - 2)), score: 45 });
             break;
           }
         }
@@ -4668,47 +4628,8 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
             if (yellowSat(sR[k + j], sG[k + j], sB[k + j]) < 0.14 || sR[k + j] < 85) { ok = false; break; }
           }
           if (ok) {
-            let seamV = -1;
-            for (let v = k; v <= Math.min(steps - 4, k + 3); v++) {
-              const vLum = luma(R[v], G[v], B[v]);
-              const prePeak = Math.max(v >= 1 ? luma(R[v - 1], G[v - 1], B[v - 1]) : 0, v >= 2 ? luma(R[v - 2], G[v - 2], B[v - 2]) : 0);
-              const postPeak = Math.max(luma(R[v + 1], G[v + 1], B[v + 1]), luma(R[v + 2], G[v + 2], B[v + 2]));
-              const postYSat = Math.max(yellowSat(R[v + 1], G[v + 1], B[v + 1]), yellowSat(R[v + 2], G[v + 2], B[v + 2]));
-              if (prePeak - vLum >= 28 && postPeak - vLum >= 28 && postYSat >= 0.22) {
-                seamV = v;
-                break;
-              }
-            }
-            let kOut;
-            let bumperHit = false;
-            if (seamV >= 0) {
-              kOut = seamV;
-              bumperHit = true;
-            } else {
-              let brightNeutral = 0;
-              for (let j = Math.max(0, k - 3); j <= k - 1; j++) {
-                if (luma(sR[j], sG[j], sB[j]) > 140 && yellowSat(sR[j], sG[j], sB[j]) < 0.13) brightNeutral++;
-              }
-              if (brightNeutral >= 2) {
-                bumperHit = true;
-                const yC = new Float64Array(steps);
-                const dyC = new Float64Array(steps);
-                for (let i = 0; i < steps; i++) yC[i] = Math.max(0, 0.5 * (sR[i] + sG[i]) - sB[i]);
-                for (let i = 2; i < steps - 2; i++) dyC[i] = Math.max(0, 0.5 * (yC[i + 1] - yC[i - 1]));
-                let pk = k, bestC = -1;
-                for (let j = Math.max(2, k - 1); j <= Math.min(steps - 3, k + 2); j++) {
-                  if (dyC[j] > bestC) { bestC = dyC[j]; pk = j; }
-                }
-                kOut = bestC > 2 ? (refinePeak(dyC, pk) - 0.5) : k;
-              } else {
-                let pk = k, bestG = -1;
-                for (let j = Math.max(2, k - 3); j <= Math.min(steps - 3, k + 2); j++) {
-                  if (grad[j] > bestG) { bestG = grad[j]; pk = j; }
-                }
-                kOut = refinePeak(grad, pk);
-              }
-            }
-            return { kOut, outPos: coords[0] + dir * kOut, bumperHit };
+            const kOut = refineYellowOuter(R, G, B, sR, sG, sB, grad, k, steps, 2);
+            return { kOut, outPos: coords[0] + dir * kOut };
           }
         }
         // Fall through to generic gradient-based outer edge finder when one side of a reverse-foil yellow card
@@ -4727,8 +4648,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       }
       if (pk < 0 || grad[pk] < 3.0) return null;
       const kOut = refinePeak(grad, pk);
-      const bumperHit = pk >= 2 && luma(sR[pk - 1], sG[pk - 1], sB[pk - 1]) > 140 && luma(sR[pk - 2], sG[pk - 2], sB[pk - 2]) > 140;
-      return { kOut, outPos: coords[0] + dir * kOut, bumperHit };
+      return { kOut, outPos: coords[0] + dir * kOut };
     }
     
     // Stage 2 (Front): Outer-edge-aligned coherent inner-border detector.
@@ -4848,8 +4768,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
             if (sd.grad[k] > bestG) { bestG = sd.grad[k]; pk = k; }
           }
           if (pk >= 0 && bestG >= 4) {
-            // Center marker on the 50% color transition between border and interior artwork
-            const kIn = refineHalfStep(sd.sR, sd.sG, sd.sB, sd.grad, pk);
+            const kIn = refinePeak(sd.grad, pk);
             inPts.push({ t: sd.t, pos: sd.coord0 + sd.dir * kIn });
           }
         }
@@ -4976,10 +4895,8 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         outPtsMap[side] = outPts;
       }
     
-      // Pass 2: Solve global rigid rotation angle thetaOut, keeping raw per-side fits & bumper-contact flags for keystone-aware pairing
+      // Pass 2: Solve global rigid rotation angle thetaOut for clean internal slice alignment
       const thetaOut = solveRigidCardAngle(outFits);
-      const rawOutFits = { ...outFits };
-      const bumperFracMap = {};
       for (const side of ["L", "R", "T", "B"]) {
         if (!outFits[side]) continue;
         const isLR = side === "L" || side === "R";
@@ -4989,17 +4906,12 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         const locked0 = fitLineWithFixedSlope(outPtsMap[side], b, 2.0);
         if (!locked0) continue;
         const refPts = [];
-        let bumperHits = 0;
         for (let i = 0; i < med.profs.length; i++) {
           const t = isLR ? slab.y0 + slab.h * fracs[i] : slab.x0 + slab.w * fracs[i];
           const kPred = (locked0.at(t) - med.profs[i].coords[0]) * med.profs[i].dir;
           const h = findFrontOuterEdgeOnProfile(med.profs[i], borderType, kPred, 5);
-          if (h) {
-            refPts.push({ t, pos: h.outPos });
-            if (h.bumperHit) bumperHits++;
-          }
+          if (h) refPts.push({ t, pos: h.outPos });
         }
-        bumperFracMap[side] = refPts.length ? bumperHits / refPts.length : 0;
         const locked = refPts.length >= 8 ? fitLineWithFixedSlope(refPts, b, 2.0) : locked0;
         if (locked && locked.count >= 8) {
           outFits[side] = locked;
@@ -5007,17 +4919,17 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         }
       }
     
-      // PSA corner-notch physical calibration for Top & Bottom outer edges:
-      // Along the center of T/B, PSA's clear plastic retaining rail sits right on the card edge and can
-      // shift detection by +-3..6px on bright/holo borders. Right beside the rounded corners
-      // (x in [4.8%..5.5%] and [94.5%..95.2%] of cardW), the slab has open notches showing the
-      // unobstructed physical card edge against the dark well gap!
+      // Unified PSA open-notch outer-edge calibration for any side (L, R, T, B):
+      // Clear retaining bumpers cover the middle of each card edge and can distort outer edge detection,
+      // while right past each end of the bumper (between the rounded corner curve and the bumper tip)
+      // the straight card edge stands out cleanly against the pitch-black corner well.
+      // Top/Bottom outer edge calibration via the open PSA slab corner notches (x ≈ 5% and 95% of cardW,
+      // where the acrylic bumper ends cleanly and the true card top/bottom edge is exposed without distortion).
       if (outFits.L && outFits.R && outFits.T && outFits.B) {
         const midY0 = slab.y0 + slab.h * 0.595;
         const midX0 = slab.x0 + slab.w * 0.5;
         const xL = outFits.L.at(midY0);
-        const xR = outFits.R.at(midY0);
-        const cardW0 = xR - xL;
+        const cardW0 = outFits.R.at(midY0) - xL;
         const calibrateNotchTB = (side, dir) => {
           const fit = outFits[side];
           const leftFracs = [0.048, 0.051, 0.054];
@@ -5073,12 +4985,33 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         }
       }
     
+      // Adaptive perpendicular window averaging for inner margins:
+      // Clean/flat borders keep sharp 5px strips (avoiding copyright-text smearing), while high-texture foil/holo
+      // borders (e.g. Legendary Collection fireworks, glitter/foil borders with noise >= 18) average a dense
+      // 33px vertical band on L/R or 23px horizontal band on T/B to average out holo sparkles.
       for (const side of ["L", "R", "T", "B"]) {
         if (!outFits[side]) continue;
         const isLR = side === "L" || side === "R";
         const spanPx = isLR ? slab.w : slab.h;
         const fracs = isLR ? fracsLR : fracsTB;
-        innerBags[side] = findFrontInnerMarginCoherent(sideMedians[side].profs, outFits[side], fracs, slab, isLR, borderType, spanPx);
+        const baseProfs = sideMedians[side].profs;
+        const noises = [];
+        for (let si = 0; si < baseProfs.length; si++) {
+          const p = baseProfs[si];
+          const t = isLR ? slab.y0 + slab.h * fracs[si] : slab.x0 + slab.w * fracs[si];
+          const k0 = Math.round((outFits[side].at(t) - p.coords[0]) * p.dir);
+          if (k0 < 2 || k0 + 18 >= p.steps) continue;
+          const b0 = k0 + 6, b1 = Math.min(p.steps - 4, k0 + 14);
+          const bR = median(Array.from(p.R.slice(b0, b1 + 1)));
+          const bG = median(Array.from(p.G.slice(b0, b1 + 1)));
+          const bB = median(Array.from(p.B.slice(b0, b1 + 1)));
+          noises.push(median(Array.from({ length: b1 - b0 + 1 }, (_, j) => rgbDist(p.R[b0 + j], p.G[b0 + j], p.B[b0 + j], bR, bG, bB))));
+        }
+        const sideNoise = noises.length ? median(noises) : 0;
+        const useProfs = sideNoise >= 18
+          ? fracs.map((f) => extractInwardProfile(data, W, H, slab, side, f, isLR ? 16 : 11))
+          : baseProfs;
+        innerBags[side] = findFrontInnerMarginCoherent(useProfs, outFits[side], fracs, slab, isLR, borderType, spanPx);
       }
     
       // Pairwise inner-border selection for (L, R) and (T, B) using physical Pokemon front border-sum prior:
@@ -5141,22 +5074,17 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         pickPair("T", "B", estCardH, borderType === "yellow" ? 0.070 : 0.062, 0.044, 0.105);
       }
     
-      // PSA open-notch outward bound for Left & Right outer edges (applied after inner-border pairing so
-      // subpixel outer refinements never perturb inner-border candidate selection):
-      // Clear vertical bumpers cover the middle of L/R and can push detection inward by 1..5px,
-      // while right past each end of the bumper (between the rounded corner end ~3.5% and bumper tip ~8.5%)
-      // the straight card edge stands out cleanly against the pitch-black corner well.
-      // Because rounded corners only curve inward (never outward), an unobstructed open-notch edge
-      // further outward than outFits[side] is a strict outward bound correcting inward bumper deformation.
-      if (borderType !== "dark_silver" && outFits.L && outFits.R && outFits.T && outFits.B) {
+      // Left/Right outer edge outward-bound calibration via the short open corner notches just past the ends
+      // of the vertical PSA bumpers (y ≈ 3.5..8.5% and 91.5..96.5% of cardH). Applied after inner-margin pairing
+      // so inner-border selection stays stable; only shifts outward when a bumper pushed the edge inward.
+      if (outFits.L && outFits.R && outFits.T && outFits.B && borderType !== "dark_silver") {
         const yT0 = outFits.T.at(midX);
-        const yB0 = outFits.B.at(midX);
-        const cardH0 = yB0 - yT0;
+        const cardH0 = outFits.B.at(midX) - yT0;
         const calibrateNotchLR = (side, dir) => {
           const fit = outFits[side];
-          const r = 14;
-          const scanEnd = (fromTop) => {
-            const y0 = Math.round(yT0 + cardH0 * (fromTop ? 0.035 : 0.965));
+          const r = 18;
+          const scanRange = (fromTop, fStart) => {
+            const y0 = Math.round(yT0 + cardH0 * (fromTop ? fStart : (1 - fStart)));
             const y1 = Math.round(yT0 + cardH0 * (fromTop ? 0.085 : 0.915));
             const step = fromTop ? 1 : -1;
             const rows = [];
@@ -5173,7 +5101,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
                 lum[d + r] = luma(data[ii], data[ii + 1], data[ii + 2]);
               }
               let bestD = null, bestG = 0;
-              for (let d = -9; d <= 9; d++) {
+              for (let d = -14; d <= 9; d++) {
                 const idx = d + r;
                 const preL = 0.5 * (lum[idx - 2] + lum[idx - 3]);
                 const postL = 0.5 * (lum[idx + 2] + lum[idx + 3]);
@@ -5213,14 +5141,28 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
             const flat = tail.filter((x) => Math.abs(x.inward - medIn) <= 0.75);
             if (flat.length < 3) return null;
             const last3 = tail.slice(-3);
-            if (Math.abs(last3[2].inward - last3[0].inward) > 0.85) return null;
-            return median(flat.map((x) => x.sh));
+            const slope3 = Math.abs(last3[2].inward - last3[0].inward);
+            if (slope3 > 0.85) return null;
+            return { sh: median(flat.map((x) => x.sh)), n: clean.length, flatN: flat.length, slope3 };
           };
-          const shTop = scanEnd(true);
-          const shBot = scanEnd(false);
-          if (shTop === null || shBot === null || Math.abs(shTop - shBot) > 3.5) return null;
-          const sh = 0.5 * (shTop + shBot);
-          return dir * sh < 0 && Math.abs(sh) <= 6.0 ? sh : null;
+          // Prefer the straight zone past the corner curve (0.035); only reach closer to the corner (0.024)
+          // when a low- or high-riding card pushes the acrylic bumper right up to 0.035 (e.g. Hitmonlee LC).
+          const scanEnd = (fromTop) => scanRange(fromTop, 0.035) || scanRange(fromTop, 0.024);
+          const top = scanEnd(true);
+          const bot = scanEnd(false);
+          let sh = null;
+          if (top && bot) {
+            if (Math.abs(top.sh - bot.sh) > 5.5) return null;
+            sh = 0.5 * (top.sh + bot.sh);
+          } else if (top || bot) {
+            // Single-notch fallback when one end is completely occluded by the bumper (requires high flatness)
+            const one = top || bot;
+            if (one.n < 5 || one.flatN < 4 || one.slope3 > 0.65) return null;
+            sh = one.sh;
+          } else {
+            return null;
+          }
+          return dir * sh < 0 && Math.abs(sh) <= 11.5 ? sh : null;
         };
     
         const shL = calibrateNotchLR("L", 1);
@@ -5230,7 +5172,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
           const newL = curL + (shL ?? 0), newR = curR + (shR ?? 0);
           const oldLR = Math.abs((curR - curL) / cardH0 - 63 / 88);
           const newLR = Math.abs((newR - newL) / cardH0 - 63 / 88);
-          if (newLR <= 0.018 || newLR <= oldLR + 0.005) {
+          if (newLR <= 0.012 || newLR <= oldLR + 0.004) {
             if (shL !== null) outFits.L.a += shL;
             if (shR !== null) outFits.R.a += shR;
           }
@@ -5348,7 +5290,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       const res = resolved === "front" ? analyzeFront(img) : analyzeBack(img);
       return { side: resolved, ...res };
     }
-    
+
     return { detectSlabBox, analyzeFront, analyzeBack, detectSlabSide, analyzeCentering };
   })();
 
