@@ -187,7 +187,7 @@
     const t = text.trim();
     if (allowCgc && /^\d{10,12}$/.test(t)) return { grader: 'CGC', cert: t };
     if (allowAce && !allowPsa && !allowCgc && /^\d{5,9}$/.test(t)) return { grader: 'ACE', cert: t };
-    if (allowPsa && /^\d{7,9}$/.test(t)) return { grader: 'PSA', cert: t };
+    if (allowPsa && /^(?:[1-9]\d{8}|\d{7,8})$/.test(t)) return { grader: 'PSA', cert: t };
     return null;
   }
 
@@ -442,6 +442,15 @@
               const res = await ZXingWASM.readBarcodes(imageData, { ...ZX_OPTIONS, ...extra });
               return res.map((r) => r.text);
             },
+            readDetailed: async (imageData, extra) => {
+              const res = await ZXingWASM.readBarcodes(imageData, { ...ZX_OPTIONS, ...extra });
+              return res.map((r) => ({
+                text: r.text,
+                format: r.format || '',
+                lineCount: r.lineCount || 0,
+                position: r.position || null,
+              }));
+            },
           };
         } catch (e) {
           zxErr = e;
@@ -458,7 +467,23 @@
             const det = new window.BarcodeDetector({ formats });
             status.decoder = `ready (built-in; zxing failed: ${zxErr && zxErr.message})`;
             updatePanel();
-            return { read: async (imageData) => (await det.detect(imageData)).map((b) => b.rawValue) };
+            return {
+              read: async (imageData) => (await det.detect(imageData)).map((b) => b.rawValue),
+              readDetailed: async (imageData) => (await det.detect(imageData)).map((b) => {
+                const bb = b.boundingBox;
+                return {
+                  text: b.rawValue,
+                  format: b.format === 'qr_code' ? 'QRCode' : (b.format || ''),
+                  lineCount: 10,
+                  position: bb ? {
+                    topLeft: { x: bb.x, y: bb.y },
+                    topRight: { x: bb.x + bb.width, y: bb.y },
+                    bottomRight: { x: bb.x + bb.width, y: bb.y + bb.height },
+                    bottomLeft: { x: bb.x, y: bb.y + bb.height },
+                  } : null,
+                };
+              }),
+            };
           }
         } catch (e) {
           warn('built-in BarcodeDetector failed', e);
@@ -1056,10 +1081,69 @@
       return null;
     };
 
+    const readDetailed = async (imgData, extra) => (
+      typeof dec.readDetailed === 'function'
+        ? dec.readDetailed(imgData, extra)
+        : (await dec.read(imgData, extra)).map((text) => ({ text, format: '', lineCount: 10, position: null }))
+    );
+
+    // Narrow or low-lineCount 1D barcodes at 1x (< ~2.5px/module) can hit Code 128-C mod-103 checksum
+    // collisions (e.g. 136185012 -> 036685012, 181783686 -> 380783686). Re-read the tight barcode box
+    // at 2x/3x Lanczos (~1-2ms) across LocalAverage + FixedThreshold to eliminate 1x quantization errors.
+    const readAndExtract = async (imgData, region, scale = 1, extra = undefined) => {
+      const syms = await readDetailed(imgData, extra);
+      if (!syms.length) return null;
+
+      // QR codes carry Reed-Solomon error correction; trust immediately without 1D re-verification.
+      const qrPsa = [...new Set(
+        syms.filter((r) => r.format === 'QRCode').map((r) => parseBarcode(r.text, { PSA: true })).filter(Boolean).map((r) => r.cert),
+      )];
+      if (qrPsa.length) return { g: 'PSA', c: qrPsa };
+
+      const oneD = syms.filter((r) => r.format !== 'QRCode' && /^\d{7,9}$/.test((r.text || '').trim()));
+      if (oneD.length && scale < 2 && region) {
+        const parsedValid = [...new Set(oneD.map((r) => parseBarcode(r.text, { PSA: true })).filter(Boolean).map((r) => r.cert))];
+        const minW = Math.min(...oneD.map((r) => (r.position ? Math.abs(r.position.topRight.x - r.position.topLeft.x) : 999)));
+        const maxLC = Math.max(...oneD.map((r) => r.lineCount || 0));
+        if (parsedValid.length !== 1 || minW < 260 || maxLC < 6) {
+          const pos = oneD[0].position;
+          if (pos) {
+            const xs = [pos.topLeft.x, pos.topRight.x, pos.bottomRight.x, pos.bottomLeft.x].map((v) => region.x + v / scale);
+            const ys = [pos.topLeft.y, pos.topRight.y, pos.bottomRight.y, pos.bottomLeft.y].map((v) => region.y + v / scale);
+            const bx0 = Math.max(0, Math.floor(Math.min(...xs) - 28));
+            const by0 = Math.max(0, Math.floor(Math.min(...ys) - 20));
+            const bx1 = Math.min(W, Math.ceil(Math.max(...xs) + 28));
+            const by1 = Math.min(H, Math.ceil(Math.max(...ys) + 20));
+            const bw = bx1 - bx0;
+            const bh = by1 - by0;
+            if (bw >= 20 && bh >= 10) {
+              const upScale = bw < 200 ? 3 : 2;
+              const upImg = grab(src, { x: bx0, y: by0, w: bw, h: bh }, upScale, true);
+              const votes = new Map();
+              for (const bin of ['LocalAverage', 'FixedThreshold']) {
+                const vSyms = await readDetailed(upImg, { binarizer: bin });
+                for (const vr of vSyms) {
+                  const p = parseBarcode(vr.text, { PSA: true });
+                  if (p) votes.set(p.cert, (votes.get(p.cert) || 0) + (vr.lineCount || 1));
+                }
+              }
+              if (votes.size) {
+                const best = [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
+                return { g: 'PSA', c: [best] };
+              }
+              if (maxLC < 3) return null; // drop unconfirmed 2-scanline 1x hit; let 2x/3x passes decode cleanly
+            }
+          }
+        }
+      }
+
+      return extract(syms.map((r) => r.text));
+    };
+
     // 1. Fast native-scale top-40% passes (4-9ms each; resolves ~84% of all slabs before any upscaling).
     const topColor = grab(src, top, 1, false);
     for (const imgData of [topColor, redChannel(topColor), unsharp1D(topColor, 1.5, true)]) {
-      const hit = extract(await dec.read(imgData));
+      const hit = await readAndExtract(imgData, top, 1);
       if (hit) return hit;
       await sleep(0); // let the page breathe between attempts
     }
@@ -1072,7 +1156,7 @@
     if (label) {
       const label1x = grab(src, label, 1, false);
       for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
-        const hit = extract(await dec.read(label1x, extra));
+        const hit = await readAndExtract(label1x, label, 1, extra);
         if (hit) return hit;
       }
       await sleep(0);
@@ -1080,7 +1164,7 @@
       const label2x = grab(src, label, 2, true);
       for (const imgData of [label2x, unsharp1D(label2x, 1.5)]) {
         for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
-          const hit = extract(await dec.read(imgData, extra));
+          const hit = await readAndExtract(imgData, label, 2, extra);
           if (hit) return hit;
         }
         await sleep(0);
@@ -1096,12 +1180,12 @@
 
     // 3. Medium-cost top-40% fallbacks (only reached by ~9% of listings).
     {
-      const hit = extract(await dec.read(unsharp1D(topColor, 3, true)));
+      const hit = await readAndExtract(unsharp1D(topColor, 3, true), top, 1);
       if (hit) return hit;
       await sleep(0);
     }
     for (const scale of [1.5, 1.25]) {
-      const hit = extract(await dec.read(grab(src, top, scale, true)));
+      const hit = await readAndExtract(grab(src, top, scale, true), top, scale);
       if (hit) return hit;
       await sleep(0);
     }
@@ -1110,7 +1194,7 @@
     if (label) {
       const sharp3x = unsharp1D(grab(src, label, 3, true), 3);
       for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
-        const hit = extract(await dec.read(sharp3x, extra));
+        const hit = await readAndExtract(sharp3x, label, 3, extra);
         if (hit) return hit;
       }
       await sleep(0);
@@ -1131,7 +1215,7 @@
       { tryRotate: true, tryDownscale: true, tryInvert: true },
       { tryRotate: true, tryDownscale: true, binarizer: 'FixedThreshold' },
     ]) {
-      const hit = extract(await dec.read(fullData, extra));
+      const hit = await readAndExtract(fullData, full, 1.5, extra);
       if (hit) return hit;
     }
     return null;
@@ -1631,7 +1715,10 @@
   // Per-listing workflow
   // ---------------------------------------------------------------------------
   function isFresh(entry) {
-    return entry && Array.isArray(entry.c) && (entry.c.length > 0 || Date.now() - (entry.t || 0) < NEG_TTL_MS);
+    if (!entry || !Array.isArray(entry.c)) return false;
+    // Auto-invalidate any stale cached 9-digit leading-zero PSA collision (e.g. 036685012) so it re-scans cleanly.
+    if ((entry.g === 'PSA' || !entry.g) && entry.c.some((c) => /^0\d{8}$/.test(c))) return false;
+    return entry.c.length > 0 || Date.now() - (entry.t || 0) < NEG_TTL_MS;
   }
 
   const NON_ENGLISH_RE = /\b(chinese|dutch|french|german|indonesian|italian|japanese|jpn|jp|korean|polish|portuguese|russian|spanish|thai)\b/i;
