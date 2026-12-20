@@ -4,11 +4,11 @@ Mobile-first standalone webpage for scanning graded trading card slabs (**PSA**,
 
 ## Features
 
-- **Single Photo, Recorded Video, Upload, or Live Viewfinder:** Native mobile camera capture (`Take Photo` / `Record Video`), file upload / drag-and-drop, or an in-page **Live Viewfinder** with real-time incremental stitching and simultaneous barcode scanning.
-- **Fast 2D Video Panorama Stitching:** Pure-JS real-time tracker (~3 ms/frame) using 256-bit Color-BRIEF binary descriptors with SWAR popcount Hamming matching, translation-prior RANSAC similarity fitting, RGB-NCC verification against periodic slab-grid false matches, pose-graph loop-closure relaxation, and Voronoi seam blending.
-- **Multi-Grader Barcode Decoding:** Powered by `zxing-wasm` (SHA-256 verified and cached in IndexedDB) with PSA red-channel quiet-zone recovery, Lanczos-3 upscaling, 1D unsharp + midtone gamma recovery, CGC dark-frame label detection, and TAG frosted-QR inverted gamma passes.
+- **Single Photo, Recorded Video, Upload, or 4K Live Viewfinder:** Native mobile camera capture (`Take Photo` / `Record Video`), file upload / drag-and-drop, or an in-page **Live Viewfinder** requesting 4K (`3840×2160`) with continuous autofocus, graceful 1080p fallback, real-time incremental stitching, and simultaneous barcode scanning.
+- **Zero-Drop WebCodecs Video Decoding & Fast Panorama Stitching:** Pure-JS ISO-BMFF (MP4 / QuickTime MOV) demuxer + `VideoDecoder` streams 100% of frames at hardware speed with `tkhd` rotation handling (falling back to `requestVideoFrameCallback` / seek where unavailable), paired with lucky-frame sharpness selection, a ~3 ms/frame 256-bit Color-BRIEF tracker, RGB-NCC verification, pose-graph loop-closure relaxation, and Voronoi seam blending.
+- **Multi-Grader Barcode Decoding:** Powered by `zxing-wasm` (SHA-256 verified and cached in IndexedDB) with PSA red-channel quiet-zone recovery, per-label local sharpness gating, 3× Lanczos-3 upscaling, 1D unsharp + vertical row-averaging + midtone gamma recovery, CGC label detection, and TAG frosted-QR inverted gamma passes.
 - **Interactive Highlights & Range Filtering:** Color-codes scanned slabs right on the photo or stitched image (green = PSA cert in range, blue = no range set, dimmed gray = out of range) with pan/zoom, instant range/grader re-filtering, cropped label thumbnails, direct grader cert links, copy-all, and annotated image save/share.
-- **Optional Printed-Cert OCR Fallback:** Lazy-loads Tesseract.js on demand to read printed cert numbers from unread label corners when distant 1080p barcodes fall below resolution.
+- **Multi-Frame Consensus Printed-Cert OCR:** Captures up to 3 sharpest native-resolution crops per unread slab during video scanning and lazy-loads Tesseract.js on demand with multi-frame agreement / per-digit consensus voting to read printed cert numbers when distant 1080p barcodes fall below optical resolution.
 
 ## Run Locally
 

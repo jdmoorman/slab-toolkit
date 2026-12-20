@@ -296,17 +296,42 @@
     });
   }
 
+  function extractCertOcrCrop(srcCanvas, lbl) {
+    const W = srcCanvas.width;
+    const H = srcCanvas.height;
+    const rawRoi = lbl.grader === 'CGC'
+      ? { x: lbl.x + lbl.w * 0.06, y: lbl.y + lbl.h * 0.68, w: lbl.w * 0.58, h: lbl.h * 0.30 }
+      : { x: lbl.x + lbl.w * 0.52, y: lbl.y + lbl.h * 0.67, w: lbl.w * 0.45, h: lbl.h * 0.30 };
+    const x = Math.max(0, Math.min(W - 4, Math.floor(rawRoi.x)));
+    const y = Math.max(0, Math.min(H - 4, Math.floor(rawRoi.y)));
+    const w = Math.max(8, Math.min(W - x, Math.ceil(rawRoi.w)));
+    const h = Math.max(8, Math.min(H - y, Math.ceil(rawRoi.h)));
+    const img = window.SlabDecoder.grab(srcCanvas, { x, y, w, h }, 1, false);
+    return {
+      imgData: lbl.grader === 'PSA' ? window.SlabDecoder.redChannel(img) : img,
+      sharp: Number.isFinite(lbl.localSharp) ? lbl.localSharp : 0,
+    };
+  }
+
   function dedupeLabels(labels) {
     const out = [];
     for (const lbl of labels) {
       const cx = lbl.x + lbl.w * 0.5;
       const cy = lbl.y + lbl.h * 0.5;
+      const incoming = lbl.ocrCrops ? [...lbl.ocrCrops] : (lbl.ocrCrop ? [lbl.ocrCrop] : []);
       const dup = out.find((o) => {
         const ocx = o.x + o.w * 0.5;
         const ocy = o.y + o.h * 0.5;
         return Math.abs(cx - ocx) < Math.max(o.w, lbl.w) * 0.55 && Math.abs(cy - ocy) < Math.max(o.h, lbl.h) * 0.7;
       });
-      if (!dup) out.push(lbl);
+      if (!dup) {
+        const entry = { x: lbl.x, y: lbl.y, w: lbl.w, h: lbl.h, grader: lbl.grader, ocrCrops: incoming.slice(0, 3) };
+        out.push(entry);
+      } else if (incoming.length) {
+        dup.ocrCrops.push(...incoming);
+        dup.ocrCrops.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
+        if (dup.ocrCrops.length > 3) dup.ocrCrops.length = 3;
+      }
     }
     return out;
   }
@@ -424,222 +449,302 @@
     progressBarFill.style.width = '4%';
     progressFound.textContent = '0 cards found';
 
-    const blobUrl = URL.createObjectURL(file);
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-    video.style.width = '2px';
-    video.style.height = '2px';
-    const videoStage = $('video-stage');
-    if (videoStage) videoStage.append(video);
-    video.src = blobUrl;
+    let blobUrl = null;
+    let video = null;
 
-    try {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Video load timed out')), 20000);
-        video.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
-        video.onerror = () => { clearTimeout(timer); reject(new Error('Browser could not decode this video format')); };
-      });
-      await seekVideo(video, 0.05);
+    let origW = 0;
+    let origH = 0;
+    let dur = 0;
+    let tracker = null;
+    let livePreview = null;
+    let thumbCanvas = null;
+    let thumbCtx = null;
+    let frameCanvas = null;
+    let frameCtx = null;
+    let sharpCanvas = null;
+    let sharpCtx = null;
+    let sharpW = 0;
+    let sharpH = 0;
 
-      const origW = video.videoWidth;
-      const origH = video.videoHeight;
-      const dur = video.duration;
-      if (!origW || !origH || !Number.isFinite(dur) || dur <= 0) {
-        throw new Error('Invalid video dimensions or duration');
-      }
+    const cachedBlobs = new Map(); // frameIndex -> { blob, hSharp, cancelled }
+    const pendingEncodes = [];
+    let bestFrameForFallback = { index: 0, timeSec: 0.05, hSharp: -1 };
+    let lastStoredPose = null;
+    let lastStoredIdx = -1;
+    let lastStoredHSharp = -1;
 
-      const tracker = window.SlabStitcher.createTracker({
+    const initVideoPipeline = (w, h, durationSec) => {
+      origW = w;
+      origH = h;
+      dur = durationSec;
+      tracker = window.SlabStitcher.createTracker({
         origW,
         origH,
         maxOutDim: MOBILE ? 2200 : 2800,
       });
-      const livePreview = window.SlabStitcher.createLivePreview(tracker.TW, tracker.TH);
+      livePreview = window.SlabStitcher.createLivePreview(tracker.TW, tracker.TH);
 
-      const thumbCanvas = document.createElement('canvas');
+      thumbCanvas = document.createElement('canvas');
       thumbCanvas.width = tracker.TW;
       thumbCanvas.height = tracker.TH;
-      const thumbCtx = thumbCanvas.getContext('2d', { willReadFrequently: true });
+      thumbCtx = thumbCanvas.getContext('2d', { willReadFrequently: true });
 
-      const frameCanvas = document.createElement('canvas');
+      frameCanvas = document.createElement('canvas');
       frameCanvas.width = origW;
       frameCanvas.height = origH;
-      const frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+      frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
 
       // Anisotropic sharpness probe (half-res X for full horizontal blur sensitivity, 240px Y for 4x faster GPU readback)
-      const sharpW = Math.max(240, Math.round(origW * 0.5));
-      const sharpH = Math.min(240, origH);
-      const sharpCanvas = document.createElement('canvas');
+      sharpW = Math.max(240, Math.round(origW * 0.5));
+      sharpH = Math.min(240, origH);
+      sharpCanvas = document.createElement('canvas');
       sharpCanvas.width = sharpW;
       sharpCanvas.height = sharpH;
-      const sharpCtx = sharpCanvas.getContext('2d', { willReadFrequently: true });
-      const probeHorizSharpness = (srcDrawable) => {
-        sharpCtx.drawImage(srcDrawable, 0, 0, sharpW, sharpH);
-        return window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH));
-      };
+      sharpCtx = sharpCanvas.getContext('2d', { willReadFrequently: true });
 
       progressThumb.width = 640;
       progressThumb.height = 360;
+    };
 
-      const cachedBlobs = new Map(); // frameIndex -> { blob, hSharp, cancelled }
-      const pendingEncodes = [];
-      let bestFrameForFallback = { index: 0, timeSec: 0.05, hSharp: -1 };
-      let lastStoredPose = null;
-      let lastStoredIdx = -1;
-      let lastStoredHSharp = -1;
+    const probeHorizSharpness = (drawFn) => {
+      drawFn(sharpCtx, sharpW, sharpH);
+      return window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH));
+    };
 
-      const snapshotFrameBlob = (frameIndex, srcDrawable, hSharp = 0) => {
-        const entry = { blob: null, hSharp, cancelled: false };
-        cachedBlobs.set(frameIndex, entry);
-        const snap = document.createElement('canvas');
-        snap.width = origW;
-        snap.height = origH;
-        snap.getContext('2d').drawImage(srcDrawable, 0, 0, origW, origH);
-        const p = new Promise((resolve) => {
-          snap.toBlob((blob) => {
-            if (blob && !entry.cancelled) entry.blob = blob;
-            else cachedBlobs.delete(frameIndex);
-            snap.width = 0;
-            snap.height = 0;
-            resolve();
-          }, 'image/jpeg', 0.95);
-        });
-        pendingEncodes.push(p);
-      };
+    const snapshotFrameBlob = (frameIndex, drawFn, hSharp = 0) => {
+      const entry = { blob: null, hSharp, cancelled: false };
+      cachedBlobs.set(frameIndex, entry);
+      const snap = document.createElement('canvas');
+      snap.width = origW;
+      snap.height = origH;
+      drawFn(snap.getContext('2d'), origW, origH);
+      const p = new Promise((resolve) => {
+        snap.toBlob((blob) => {
+          if (blob && !entry.cancelled) entry.blob = blob;
+          else cachedBlobs.delete(frameIndex);
+          snap.width = 0;
+          snap.height = 0;
+          resolve();
+        }, 'image/jpeg', 0.95);
+      });
+      pendingEncodes.push(p);
+    };
 
-      const cancelCachedBlob = (frameIndex) => {
-        const e = cachedBlobs.get(frameIndex);
-        if (e) { e.cancelled = true; e.blob = null; }
-        cachedBlobs.delete(frameIndex);
-      };
+    const cancelCachedBlob = (frameIndex) => {
+      const e = cachedBlobs.get(frameIndex);
+      if (e) { e.cancelled = true; e.blob = null; }
+      cachedBlobs.delete(frameIndex);
+    };
 
-      const processStreamedFrame = (t, srcDrawable, hsObj = null) => {
-        const hs = hsObj || probeHorizSharpness(srcDrawable);
-        const hSharp = hs.global;
-        thumbCtx.drawImage(srcDrawable, 0, 0, tracker.TW, tracker.TH);
-        const thumbData = thumbCtx.getImageData(0, 0, tracker.TW, tracker.TH);
-        const tr = tracker.addFrame(t, thumbData, hSharp);
+    const processStreamedFrame = (t, drawFn, hsObj = null) => {
+      const hs = hsObj || probeHorizSharpness(drawFn);
+      const hSharp = hs.global;
+      drawFn(thumbCtx, tracker.TW, tracker.TH);
+      const thumbData = thumbCtx.getImageData(0, 0, tracker.TW, tracker.TH);
+      const tr = tracker.addFrame(t, thumbData, hSharp);
 
-        if (hSharp > bestFrameForFallback.hSharp) {
-          bestFrameForFallback = { index: tr.frameIndex, timeSec: t, hSharp };
-          if (!doStitch) snapshotFrameBlob(tr.frameIndex, srcDrawable, hSharp);
-        }
+      if (hSharp > bestFrameForFallback.hSharp) {
+        bestFrameForFallback = { index: tr.frameIndex, timeSec: t, hSharp };
+        if (!doStitch) snapshotFrameBlob(tr.frameIndex, drawFn, hSharp);
+      }
 
-        if (tr.tracked) {
-          if (doStitch) {
-            const distFromStored = lastStoredPose
-              ? Math.hypot((tr.pose.tx - lastStoredPose.tx) / (tracker.TW * lastStoredPose.s), (tr.pose.ty - lastStoredPose.ty) / (tracker.TH * lastStoredPose.s))
-              : 1;
-            const scaleFromStored = lastStoredPose ? Math.abs(Math.log(tr.pose.s / lastStoredPose.s)) : 0;
-            if (tr.isNewRegion || distFromStored > 0.22 || scaleFromStored > 0.10) {
-              livePreview.addTile(thumbCanvas, tr.pose);
-              snapshotFrameBlob(tr.frameIndex, srcDrawable, hSharp);
-              lastStoredPose = { ...tr.pose };
-              lastStoredIdx = tr.frameIndex;
-              lastStoredHSharp = hSharp;
-            } else if (hSharp > lastStoredHSharp * 1.06) {
-              // Lucky-frame upgrade: replace blurrier frame in this same spatial window!
-              if (lastStoredIdx >= 0 && lastStoredHSharp < 110) cancelCachedBlob(lastStoredIdx);
-              snapshotFrameBlob(tr.frameIndex, srcDrawable, hSharp);
-              lastStoredIdx = tr.frameIndex;
-              lastStoredHSharp = hSharp;
-            }
-            livePreview.renderTo(progressThumb, tr.pose);
-          } else {
-            const pctx = progressThumb.getContext('2d');
-            pctx.fillStyle = '#0b0e14';
-            pctx.fillRect(0, 0, progressThumb.width, progressThumb.height);
-            const s = Math.min(progressThumb.width / origW, progressThumb.height / origH);
-            pctx.drawImage(srcDrawable, (progressThumb.width - origW * s) * 0.5, (progressThumb.height - origH * s) * 0.5, origW * s, origH * s);
+      if (tr.tracked) {
+        if (doStitch) {
+          const distFromStored = lastStoredPose
+            ? Math.hypot((tr.pose.tx - lastStoredPose.tx) / (tracker.TW * lastStoredPose.s), (tr.pose.ty - lastStoredPose.ty) / (tracker.TH * lastStoredPose.s))
+            : 1;
+          const scaleFromStored = lastStoredPose ? Math.abs(Math.log(tr.pose.s / lastStoredPose.s)) : 0;
+          if (tr.isNewRegion || distFromStored > 0.22 || scaleFromStored > 0.10) {
+            livePreview.addTile(thumbCanvas, tr.pose);
+            snapshotFrameBlob(tr.frameIndex, drawFn, hSharp);
+            lastStoredPose = { ...tr.pose };
+            lastStoredIdx = tr.frameIndex;
+            lastStoredHSharp = hSharp;
+          } else if (hSharp > lastStoredHSharp * 1.06) {
+            // Lucky-frame upgrade: replace blurrier frame in this same spatial window!
+            if (lastStoredIdx >= 0 && lastStoredHSharp < 110) cancelCachedBlob(lastStoredIdx);
+            snapshotFrameBlob(tr.frameIndex, drawFn, hSharp);
+            lastStoredIdx = tr.frameIndex;
+            lastStoredHSharp = hSharp;
           }
+          livePreview.renderTo(progressThumb, tr.pose);
+        } else {
+          const pctx = progressThumb.getContext('2d');
+          pctx.fillStyle = '#0b0e14';
+          pctx.fillRect(0, 0, progressThumb.width, progressThumb.height);
+          const s = Math.min(progressThumb.width / origW, progressThumb.height / origH);
+          pctx.save();
+          pctx.translate((progressThumb.width - origW * s) * 0.5, (progressThumb.height - origH * s) * 0.5);
+          drawFn(pctx, origW * s, origH * s);
+          pctx.restore();
         }
-        return tr;
-      };
+      }
+      return tr;
+    };
 
-      // Pass 1: Fast sequential streaming via requestVideoFrameCallback (2.5x playback + every-frame lucky-peak detection).
-      progressTitle.textContent = doStitch ? 'Streaming & tracking video…' : 'Streaming video frames…';
-      let usedSequential = false;
-      const minStepSec = Math.max(0.11, Math.min(0.18, dur / 100));
-
-      if (typeof video.requestVideoFrameCallback === 'function') {
-        try {
-          // Capture the already-seeked initial frame (t=0.05s) so a sharp opening pause is never skipped!
-          processStreamedFrame(0.05, video);
-          try { video.playbackRate = 2.5; } catch { try { video.playbackRate = 2.0; } catch { /* default */ } }
-          await video.play();
-
-          const seqOk = await new Promise((resolve) => {
-            let lastT = 0.05;
-            let frameCounter = 1;
-            let probedCounter = 1;
-            let finished = false;
-            const done = (ok) => {
-              if (finished) return;
-              finished = true;
-              clearTimeout(stallTimer);
-              clearTimeout(guardTimer);
-              video.pause();
-              resolve(ok);
-            };
-            video.addEventListener('ended', () => done(frameCounter >= 4), { once: true });
-            let stallTimer = setTimeout(() => done(false), 1500);
-            const guardTimer = setTimeout(() => done(frameCounter >= 4), Math.max(15000, dur * 1200));
-
-            const onFrame = (_now, meta) => {
-              if (finished || cancelRequested) { done(false); return; }
-              clearTimeout(stallTimer);
-              stallTimer = setTimeout(() => done(frameCounter >= 4), 2500);
-              try {
-                const t = meta.mediaTime;
-                probedCounter++;
-                const hs = probeHorizSharpness(video);
-                const isTimeTick = lastT < 0 || t - lastT >= minStepSec || t >= dur - 0.12;
-                const isLuckyPeak = t - lastT >= 0.04 && hs.global > Math.max(70, lastStoredHSharp * 1.15);
-                if (isTimeTick || isLuckyPeak) {
-                  lastT = t;
-                  frameCounter++;
-                  processStreamedFrame(t, video, hs);
-                  const pct = Math.round(5 + Math.min(1, t / dur) * 45);
-                  progressBarFill.style.width = `${pct}%`;
-                  progressDetail.textContent = `Tracking frame ${frameCounter} (${probedCounter} scored · ${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
-                  progressFound.textContent = `${cachedBlobs.size} lucky tiles captured`;
-                }
-                if (video.ended || t >= dur - 0.04) {
-                  done(frameCounter >= 4);
-                } else {
-                  video.requestVideoFrameCallback(onFrame);
-                }
-              } catch (err) {
-                console.warn('[Slab Scanner] sequential frame error', err);
-                done(false);
-              }
-            };
-            video.requestVideoFrameCallback(onFrame);
-          });
-          usedSequential = seqOk;
-        } catch {
-          usedSequential = false;
+    try {
+      // Pass 1A: Zero-drop WebCodecs VideoDecoder (decodes 100% of frames at hardware speed!)
+      let decodeBackend = '';
+      let decodedFramesTotal = 0;
+      if (window.SlabVideo && typeof window.SlabVideo.decodeVideoWithWebCodecs === 'function') {
+        progressTitle.textContent = doStitch ? 'Decoding & tracking (WebCodecs)…' : 'Decoding video frames…';
+        let wcLastT = -1;
+        let wcTracked = 0;
+        let wcMinStep = 0.14;
+        const wcRes = await window.SlabVideo.decodeVideoWithWebCodecs(file, {
+          onMeta: ({ width, height, durationSec }) => {
+            initVideoPipeline(width, height, durationSec);
+            wcMinStep = Math.max(0.11, Math.min(0.18, durationSec / 105));
+          },
+          onFrame: (tSec, drawFn, idx, totalSamples) => {
+            decodedFramesTotal = idx + 1;
+            const hs = probeHorizSharpness(drawFn);
+            const isTimeTick = wcLastT < 0 || tSec - wcLastT >= wcMinStep || idx >= totalSamples - 2;
+            const isLuckyPeak = tSec - wcLastT >= 0.03 && hs.global > Math.max(68, lastStoredHSharp * 1.12);
+            if (isTimeTick || isLuckyPeak) {
+              wcLastT = tSec;
+              wcTracked++;
+              processStreamedFrame(tSec, drawFn, hs);
+              const pct = Math.round(5 + Math.min(1, (idx + 1) / Math.max(1, totalSamples)) * 45);
+              progressBarFill.style.width = `${pct}%`;
+              progressDetail.textContent = `WebCodecs frame ${idx + 1}/${totalSamples} (${wcTracked} tracked · ${tSec.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+              progressFound.textContent = `${cachedBlobs.size} lucky tiles captured`;
+            }
+          },
+          isCancelled: () => cancelRequested,
+        });
+        if (wcRes && wcRes.ok) {
+          decodeBackend = `WebCodecs · ${wcRes.decodedCount} frames`;
+        } else {
+          // Clean partial state before falling back to <video>
+          if (livePreview) livePreview.clear();
+          cachedBlobs.clear();
+          pendingEncodes.length = 0;
+          bestFrameForFallback = { index: 0, timeSec: 0.05, hSharp: -1 };
+          lastStoredPose = null;
+          lastStoredIdx = -1;
+          lastStoredHSharp = -1;
+          tracker = null;
         }
       }
 
-      if (!usedSequential) {
-        const targetFrames = Math.max(12, Math.min(68, Math.round(dur * 3.2)));
-        for (let i = 0; i < targetFrames; i++) {
-          if (cancelRequested) { livePreview.clear(); showView('capture'); return; }
-          const t = targetFrames === 1 ? 0.05 : 0.05 + ((dur - 0.1) * i) / (targetFrames - 1);
-          await seekVideo(video, t);
-          processStreamedFrame(t, video);
-          const pct = Math.round(5 + ((i + 1) / targetFrames) * 45);
-          progressBarFill.style.width = `${pct}%`;
-          progressDetail.textContent = `Tracking frame ${i + 1}/${targetFrames} (${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
-          progressFound.textContent = `${cachedBlobs.size} crisp tiles captured`;
-          await sleep(0);
+      if (cancelRequested) {
+        if (livePreview) livePreview.clear();
+        cachedBlobs.clear();
+        showView('capture');
+        return;
+      }
+
+      // Pass 1B: Fallback to <video> sequential requestVideoFrameCallback / seekVideo
+      if (!decodeBackend) {
+        blobUrl = URL.createObjectURL(file);
+        video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        video.style.width = '2px';
+        video.style.height = '2px';
+        const videoStage = $('video-stage');
+        if (videoStage) videoStage.append(video);
+        video.src = blobUrl;
+
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Video load timed out')), 20000);
+          video.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
+          video.onerror = () => { clearTimeout(timer); reject(new Error('Browser could not decode this video format')); };
+        });
+        await seekVideo(video, 0.05);
+
+        if (!video.videoWidth || !video.videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) {
+          throw new Error('Invalid video dimensions or duration');
+        }
+        initVideoPipeline(video.videoWidth, video.videoHeight, video.duration);
+
+        const drawVideo = (ctx, w, h) => ctx.drawImage(video, 0, 0, w, h);
+        progressTitle.textContent = doStitch ? 'Streaming & tracking video…' : 'Streaming video frames…';
+        let usedSequential = false;
+        const minStepSec = Math.max(0.11, Math.min(0.18, dur / 100));
+
+        if (typeof video.requestVideoFrameCallback === 'function') {
+          try {
+            processStreamedFrame(0.05, drawVideo);
+            try { video.playbackRate = 2.5; } catch { try { video.playbackRate = 2.0; } catch { /* default */ } }
+            await video.play();
+
+            const seqOk = await new Promise((resolve) => {
+              let lastT = 0.05;
+              let frameCounter = 1;
+              let probedCounter = 1;
+              let finished = false;
+              const done = (ok) => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(stallTimer);
+                clearTimeout(guardTimer);
+                video.pause();
+                resolve(ok);
+              };
+              video.addEventListener('ended', () => done(frameCounter >= 4), { once: true });
+              let stallTimer = setTimeout(() => done(false), 1500);
+              const guardTimer = setTimeout(() => done(frameCounter >= 4), Math.max(15000, dur * 1200));
+
+              const onFrame = (_now, meta) => {
+                if (finished || cancelRequested) { done(false); return; }
+                clearTimeout(stallTimer);
+                stallTimer = setTimeout(() => done(frameCounter >= 4), 2500);
+                try {
+                  const t = meta.mediaTime;
+                  probedCounter++;
+                  const hs = probeHorizSharpness(drawVideo);
+                  const isTimeTick = lastT < 0 || t - lastT >= minStepSec || t >= dur - 0.12;
+                  const isLuckyPeak = t - lastT >= 0.04 && hs.global > Math.max(70, lastStoredHSharp * 1.15);
+                  if (isTimeTick || isLuckyPeak) {
+                    lastT = t;
+                    frameCounter++;
+                    processStreamedFrame(t, drawVideo, hs);
+                    const pct = Math.round(5 + Math.min(1, t / dur) * 45);
+                    progressBarFill.style.width = `${pct}%`;
+                    progressDetail.textContent = `Tracking frame ${frameCounter} (${probedCounter} scored · ${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+                    progressFound.textContent = `${cachedBlobs.size} lucky tiles captured`;
+                  }
+                  if (video.ended || t >= dur - 0.04) {
+                    done(frameCounter >= 4);
+                  } else {
+                    video.requestVideoFrameCallback(onFrame);
+                  }
+                } catch (err) {
+                  console.warn('[Slab Scanner] sequential frame error', err);
+                  done(false);
+                }
+              };
+              video.requestVideoFrameCallback(onFrame);
+            });
+            usedSequential = seqOk;
+            if (seqOk) decodeBackend = 'Streaming';
+          } catch {
+            usedSequential = false;
+          }
+        }
+
+        if (!usedSequential) {
+          const targetFrames = Math.max(12, Math.min(68, Math.round(dur * 3.2)));
+          for (let i = 0; i < targetFrames; i++) {
+            if (cancelRequested) { livePreview.clear(); showView('capture'); return; }
+            const t = targetFrames === 1 ? 0.05 : 0.05 + ((dur - 0.1) * i) / (targetFrames - 1);
+            await seekVideo(video, t);
+            processStreamedFrame(t, drawVideo);
+            const pct = Math.round(5 + ((i + 1) / targetFrames) * 45);
+            progressBarFill.style.width = `${pct}%`;
+            progressDetail.textContent = `Tracking frame ${i + 1}/${targetFrames} (${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+            progressFound.textContent = `${cachedBlobs.size} crisp tiles captured`;
+            await sleep(0);
+          }
+          decodeBackend = 'Seek fallback';
         }
       }
 
       await Promise.all(pendingEncodes);
-      livePreview.clear();
+      if (livePreview) livePreview.clear();
       if (cancelRequested) { cachedBlobs.clear(); showView('capture'); return; }
 
       const rawObservations = [];
@@ -686,9 +791,11 @@
               im.onerror = (err) => { URL.revokeObjectURL(u); rej(err); };
               im.src = u;
             });
-          } else {
+          } else if (video) {
             await seekVideo(video, kf.timeSec);
             frameCtx.drawImage(video, 0, 0, origW, origH);
+          } else {
+            continue;
           }
 
           const kfSharp = kf.hSharp || kf.sharpness;
@@ -728,7 +835,13 @@
           }
           for (const lbl of candidateLabels) {
             const pl = layout.projectRect(kf.frameIndex, lbl);
-            if (pl) allProjectedLabels.push({ ...pl, grader: lbl.grader });
+            if (pl) {
+              allProjectedLabels.push({
+                ...pl,
+                grader: lbl.grader,
+                ocrCrop: extractCertOcrCrop(frameCanvas, lbl),
+              });
+            }
           }
 
           compositor.addKeyframe(kf, frameCanvas);
@@ -769,10 +882,11 @@
               attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
               return false;
             };
-            const { detections } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
+            const { detections, candidateLabels: extraLabels } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
               allowed: settings.graders,
               thorough: false,
               scanLabels: true,
+              detectLabels: true,
               isRegionAlreadyScanned: skipExtra,
               isCancelled: () => cancelRequested,
             });
@@ -783,6 +897,16 @@
               seenCerts.add(`${det.grader}:${det.cert}`);
               const lwr = tracker.toWorldThumbRect(fi, det.labelBox || det.slabBox);
               if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
+            }
+            for (const lbl of extraLabels) {
+              const pl = layout.projectRect(fi, lbl);
+              if (pl) {
+                allProjectedLabels.push({
+                  ...pl,
+                  grader: lbl.grader,
+                  ocrCrop: extractCertOcrCrop(frameCanvas, lbl),
+                });
+              }
             }
           }
         }
@@ -841,9 +965,9 @@
           thumbUrl: makeCardThumb(resultCanvas, c),
         }));
 
-        const mergedLabels = dedupeLabels([...panoRes.candidateLabels, ...allProjectedLabels]);
+        const mergedLabels = dedupeLabels([...allProjectedLabels, ...panoRes.candidateLabels]);
         panoUnreadLabels = findUnreadLabels(mergedLabels, projectedCards);
-        currentModeMeta = `Stitched ${layout.keyframes.length} keyframes (${layout.trackedCount}/${layout.totalFrames} frames tracked, ${layout.loopClosures} loop closures) · ${resultCanvas.width}×${resultCanvas.height}px`;
+        currentModeMeta = `Stitched ${layout.keyframes.length} keyframes (${layout.trackedCount}/${layout.totalFrames} tracked, ${layout.loopClosures} loop closures · ${decodeBackend}) · ${resultCanvas.width}×${resultCanvas.height}px`;
       } else {
         const bestEntry = cachedBlobs.get(bestFrameForFallback.index);
         const bestBlob = bestEntry && bestEntry.blob;
@@ -853,13 +977,13 @@
           resultCanvas.height = origH;
           resultCanvas.getContext('2d').drawImage(bmp, 0, 0, origW, origH);
           bmp.close();
-        } else {
+        } else if (video) {
           await seekVideo(video, bestFrameForFallback.timeSec);
           resultCanvas.width = origW;
           resultCanvas.height = origH;
           resultCanvas.getContext('2d').drawImage(video, 0, 0, origW, origH);
         }
-        const { detections } = await window.SlabDecoder.scanMultiSlabCanvas(resultCanvas, {
+        const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(resultCanvas, {
           allowed: settings.graders,
           thorough: true,
         });
@@ -870,13 +994,13 @@
           framesCount: 1,
           thumbUrl: makeCardThumb(resultCanvas, c),
         }));
-        currentModeMeta = `Video scan (unstitched) · ${projectedCards.length} unique cards`;
+        panoUnreadLabels = findUnreadLabels(candidateLabels, projectedCards);
+        currentModeMeta = `Video scan (unstitched · ${decodeBackend}) · ${projectedCards.length} unique cards`;
       }
 
-      frameCanvas.width = 0;
-      frameCanvas.height = 0;
-      thumbCanvas.width = 0;
-      thumbCanvas.height = 0;
+      if (frameCanvas) { frameCanvas.width = 0; frameCanvas.height = 0; }
+      if (thumbCanvas) { thumbCanvas.width = 0; thumbCanvas.height = 0; }
+      if (sharpCanvas) { sharpCanvas.width = 0; sharpCanvas.height = 0; }
 
       currentCards = projectedCards;
       unreadLabels = panoUnreadLabels;
@@ -887,15 +1011,17 @@
       fitViewport();
       renderResults();
     } finally {
-      video.pause();
-      video.src = '';
-      video.remove();
-      URL.revokeObjectURL(blobUrl);
+      if (video) {
+        video.pause();
+        video.src = '';
+        video.remove();
+      }
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Optional Lazy-Loaded OCR Fallback (Tesseract.js)
+  // Optional Lazy-Loaded Multi-Frame Consensus OCR Fallback (Tesseract.js)
   // ---------------------------------------------------------------------------
   let tesseractWorkerPromise = null;
   function loadTesseractWorker() {
@@ -912,12 +1038,65 @@
       }
       const worker = await window.Tesseract.createWorker('eng', 1);
       await worker.setParameters({
-        tessedit_char_whitelist: '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-        tessedit_pageseg_mode: '7',
+        tessedit_char_whitelist: '0123456789',
+        tessedit_pageseg_mode: '6',
       });
       return worker;
     })();
     return tesseractWorkerPromise;
+  }
+
+  function voteOcrReads(reads) {
+    if (!reads.length) return null;
+    // 1. Exact agreement across >= 2 independent frames
+    const counts = new Map();
+    for (const r of reads) {
+      const prev = counts.get(r.cert) || { n: 0, confSum: 0 };
+      prev.n++;
+      prev.confSum += r.conf;
+      counts.set(r.cert, prev);
+    }
+    let bestExact = null;
+    for (const [cert, info] of counts.entries()) {
+      const avgConf = info.confSum / info.n;
+      if (info.n >= 2 && avgConf >= 40) {
+        if (!bestExact || info.n > bestExact.n || (info.n === bestExact.n && avgConf > bestExact.conf)) {
+          bestExact = { cert, conf: avgConf, n: info.n, mode: `${info.n}/${reads.length} frames` };
+        }
+      }
+    }
+    if (bestExact) return bestExact;
+
+    // 2. Per-digit majority vote across 3 same-length reads (every digit must have >=2 agreeing frames)
+    if (reads.length >= 3) {
+      const byLen = new Map();
+      for (const r of reads) {
+        const arr = byLen.get(r.cert.length) || [];
+        arr.push(r);
+        byLen.set(r.cert.length, arr);
+      }
+      for (const [len, arr] of byLen.entries()) {
+        if (arr.length < 3) continue;
+        let out = '';
+        let ok = true;
+        for (let p = 0; p < len; p++) {
+          const dCnt = {};
+          for (const r of arr) dCnt[r.cert[p]] = (dCnt[r.cert[p]] || 0) + 1;
+          const top = Object.entries(dCnt).sort((a, b) => b[1] - a[1])[0];
+          if (!top || top[1] < 2) { ok = false; break; }
+          out += top[0];
+        }
+        const avgConf = arr.reduce((a, b) => a + b.conf, 0) / arr.length;
+        if (ok && avgConf >= 46) return { cert: out, conf: avgConf, n: arr.length, mode: 'digit vote' };
+      }
+    }
+
+    // 3. Single-crop / high-confidence fallback
+    const topSingle = [...reads].sort((a, b) => b.conf - a.conf)[0];
+    if (topSingle && topSingle.conf >= 78) {
+      return { cert: topSingle.cert, conf: topSingle.conf, n: 1, mode: `${Math.round(topSingle.conf)}%` };
+    }
+    return null;
   }
 
   async function runOcrOnUnreadLabels() {
@@ -935,21 +1114,41 @@
         if (!settings.graders[lbl.grader]) continue;
         btnRunOcr.textContent = `Reading ${i + 1}/${unreadLabels.length}…`;
 
-        const roi = lbl.grader === 'CGC'
-          ? { x: lbl.x + lbl.w * 0.34, y: lbl.y + lbl.h * 0.68, w: lbl.w * 0.44, h: lbl.h * 0.30 }
-          : { x: lbl.x + lbl.w * 0.54, y: lbl.y + lbl.h * 0.60, w: lbl.w * 0.44, h: lbl.h * 0.36 };
-        const raw = window.SlabDecoder.grab(resultCanvas, roi, 3, true);
-        const prep = window.SlabDecoder.gammaContrast(window.SlabDecoder.unsharp1D(raw, 1.5, 1), 0.75);
-        scratch.width = prep.width;
-        scratch.height = prep.height;
-        sctx.putImageData(prep, 0, 0);
+        // Use native-resolution multi-frame crops when available (video mode), else crop stitched/single canvas
+        const crops = (lbl.ocrCrops && lbl.ocrCrops.length)
+          ? lbl.ocrCrops.slice(0, 3)
+          : [extractCertOcrCrop(resultCanvas, lbl)];
 
-        const { data } = await worker.recognize(scratch);
-        const text = (data && data.text ? data.text : '').replace(/\s+/g, '');
-        const conf = data && typeof data.confidence === 'number' ? data.confidence : 0;
-        const m = lbl.grader === 'CGC' ? text.match(/(\d{10,12})/) : text.match(/(\d{8,9})/);
-        if (m && conf >= 55) {
-          const parsed = window.SlabDecoder.parseBarcode(m[1], settings.graders);
+        const re = lbl.grader === 'CGC' ? /^\d{10,12}$/ : lbl.grader === 'ACE' ? /^\d{5,9}$/ : /^\d{8,9}$/;
+        const reads = [];
+
+        for (const crop of crops) {
+          if (!crop || !crop.imgData) continue;
+          const up = window.SlabDecoder.lanczosGray(crop.imgData, crop.imgData.width * 3, crop.imgData.height * 3);
+          const sharp = window.SlabDecoder.unsharp1D(up, 1.8, 1, 1);
+          const prep = window.SlabDecoder.padWhite(window.SlabDecoder.gammaContrast(sharp, 0.80), 24, 16);
+          scratch.width = prep.width;
+          scratch.height = prep.height;
+          sctx.putImageData(prep, 0, 0);
+
+          const { data } = await worker.recognize(scratch);
+          const lines = (data && data.text ? data.text : '')
+            .split(/[\r\n]+/)
+            .map((ln) => ln.replace(/\D+/g, ''))
+            .filter((tok) => re.test(tok));
+          // Cert number always sits on the bottom-most matching line (never concatenate grade line above it!)
+          const certTok = lines.length ? lines[lines.length - 1] : null;
+          const conf = data && typeof data.confidence === 'number' ? data.confidence : 0;
+          if (certTok && conf >= 38) {
+            reads.push({ cert: certTok, conf });
+            // Early exit as soon as 2 frames agree on the exact same cert!
+            if (reads.length >= 2 && reads.filter((r) => r.cert === certTok).length >= 2) break;
+          }
+        }
+
+        const voted = voteOcrReads(reads);
+        if (voted) {
+          const parsed = window.SlabDecoder.parseBarcode(voted.cert, settings.graders);
           if (parsed) {
             const key = `${parsed.grader}:${parsed.cert}`;
             if (!existingKeys.has(key)) {
@@ -961,12 +1160,12 @@
                 grader: parsed.grader,
                 cert: parsed.cert,
                 certUrl: g ? g.certUrl(parsed.cert) : '#',
-                format: `OCR (${Math.round(conf)}%)`,
+                format: `OCR · ${voted.mode}`,
                 source: 'ocr',
-                barcodeBox: roi,
+                barcodeBox: lbl,
                 slabBox,
                 labelBox: lbl,
-                framesCount: 1,
+                framesCount: voted.n,
                 thumbUrl: '',
               };
               card.thumbUrl = makeCardThumb(resultCanvas, card);
@@ -1373,15 +1572,43 @@
       return;
     }
     try {
-      liveStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        audio: false,
-      });
+      const constraintTiers = [
+        { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
+        { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        { facingMode: { ideal: 'environment' } },
+      ];
+      let stream = null;
+      let lastErr = null;
+      for (const videoConstraints of constraintTiers) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!stream) throw lastErr || new Error('Camera access denied');
+      liveStream = stream;
+
+      // Enable continuous autofocus where the camera supports it
+      const track = liveStream.getVideoTracks()[0];
+      if (track && typeof track.getCapabilities === 'function') {
+        try {
+          const caps = track.getCapabilities();
+          if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+            await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+          }
+        } catch { /* optional */ }
+      }
+
       liveVideo.srcObject = liveStream;
       await liveVideo.play();
       showView('live');
       livePanoPip.hidden = true;
-      liveHud.textContent = 'Aim at slabs · tap Live Stitch & Scan or Snap Photo';
+      const vw = liveVideo.videoWidth;
+      const vh = liveVideo.videoHeight;
+      const resTag = Math.max(vw, vh) >= 3000 ? '4K' : `${vw}×${vh}`;
+      liveHud.textContent = `Rear camera (${resTag}) · tap Live Stitch & Scan or Snap Photo`;
       liveLoopActive = true;
       runLiveCameraLoop();
     } catch (e) {
@@ -1489,7 +1716,13 @@
           }
           for (const lbl of candidateLabels) {
             const pl = layout.projectRect(kf.frameIndex, lbl);
-            if (pl) allProjectedLabels.push({ ...pl, grader: lbl.grader });
+            if (pl) {
+              allProjectedLabels.push({
+                ...pl,
+                grader: lbl.grader,
+                ocrCrop: extractCertOcrCrop(src, lbl),
+              });
+            }
           }
         }
         progressBarFill.style.width = `${Math.round(45 + ((k + 1) / layout.keyframes.length) * 45)}%`;
@@ -1543,7 +1776,7 @@
         ...c,
         thumbUrl: makeCardThumb(resultCanvas, c),
       }));
-      unreadLabels = findUnreadLabels(dedupeLabels([...panoRes.candidateLabels, ...allProjectedLabels]), currentCards);
+      unreadLabels = findUnreadLabels(dedupeLabels([...allProjectedLabels, ...panoRes.candidateLabels]), currentCards);
       currentModeMeta = `Live stitched ${layout.keyframes.length} keyframes (${layout.trackedCount} frames tracked, ${layout.loopClosures} loop closures) · ${resultCanvas.width}×${resultCanvas.height}px`;
       selectedId = null;
 
@@ -1587,7 +1820,7 @@
               sess.preview.addTile(thumbC, tr.pose);
               if (sess.capturedFrames.size < 36) {
                 const kfCanvas = document.createElement('canvas');
-                const capScale = Math.min(1, 1440 / Math.max(vw, vh));
+                const capScale = Math.min(1, (MOBILE ? 2400 : 3200) / Math.max(vw, vh));
                 kfCanvas.width = Math.round(vw * capScale);
                 kfCanvas.height = Math.round(vh * capScale);
                 kfCanvas.getContext('2d').drawImage(frameC, 0, 0, kfCanvas.width, kfCanvas.height);
