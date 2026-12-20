@@ -60,6 +60,8 @@
   const ocrBanner = $('ocr-banner');
   const ocrBannerText = $('ocr-banner-text');
   const btnRunOcr = $('btn-run-ocr');
+  const btnExportVideo = $('btn-export-video');
+  const btnExportVideoLabel = $('btn-export-video-label');
 
   const resultsSub = $('results-sub');
   const resultsList = $('results-list');
@@ -76,6 +78,7 @@
   let currentCards = [];
   let unreadLabels = [];
   let currentModeMeta = '';
+  let lastRecordedVideo = null; // { blob, filename, mimeType }
 
   const view = { scale: 1, x: 0, y: 0, minScale: 0.1, maxScale: 6 };
 
@@ -345,6 +348,7 @@
   // ---------------------------------------------------------------------------
   async function processImageFile(fileOrCanvas, labelName = 'Photo') {
     cancelRequested = false;
+    setRecordedVideo(null);
     showView('progress');
     progressTitle.textContent = `Scanning ${labelName}…`;
     progressDetail.textContent = 'Preparing image…';
@@ -446,6 +450,7 @@
 
   async function processVideoFile(file) {
     cancelRequested = false;
+    setRecordedVideo(null);
     const doStitch = optStitch.checked;
     showView('progress');
     progressTitle.textContent = 'Loading video…';
@@ -1582,6 +1587,101 @@
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
+  function formatBytesMB(bytes) {
+    if (!bytes) return '';
+    return bytes >= 1024 * 1024
+      ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  function setRecordedVideo(rec) {
+    lastRecordedVideo = rec && rec.blob && rec.blob.size > 0 ? rec : null;
+    if (!btnExportVideo) return;
+    if (lastRecordedVideo) {
+      btnExportVideo.hidden = false;
+      if (btnExportVideoLabel) {
+        btnExportVideoLabel.textContent = `Save Video (${formatBytesMB(lastRecordedVideo.blob.size)})`;
+      }
+    } else {
+      btnExportVideo.hidden = true;
+      if (btnExportVideoLabel) btnExportVideoLabel.textContent = 'Save Video';
+    }
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  async function exportRecordedVideo() {
+    if (!lastRecordedVideo || !lastRecordedVideo.blob) return;
+    const { blob, filename, mimeType } = lastRecordedVideo;
+    if (MOBILE && navigator.canShare) {
+      try {
+        const shareFile = new File([blob], filename, { type: mimeType || blob.type || 'video/mp4' });
+        if (navigator.canShare({ files: [shareFile] })) {
+          await navigator.share({ files: [shareFile], title: 'Slab Case Live Recording' });
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+    downloadBlob(blob, filename);
+  }
+
+  function pickRecorderMime() {
+    if (typeof window.MediaRecorder !== 'function') return null;
+    const candidates = [
+      'video/mp4;codecs=hvc1',
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ];
+    for (const m of candidates) {
+      try {
+        if (window.MediaRecorder.isTypeSupported(m)) return m;
+      } catch { /* ignore */ }
+    }
+    return '';
+  }
+
+  function makeLiveVideoFilename(mimeType) {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    const ext = /mp4/i.test(mimeType || '') ? 'mp4' : 'webm';
+    return `slab-live-${stamp}.${ext}`;
+  }
+
+  async function stopLiveRecorder(sess, keepVideo = true) {
+    if (!sess || !sess.recorder) return null;
+    const rec = sess.recorder;
+    sess.recorder = null;
+    if (rec.state !== 'inactive') {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; clearTimeout(timer); resolve(); } };
+        const timer = setTimeout(finish, 1800);
+        rec.addEventListener('stop', finish, { once: true });
+        try { rec.stop(); } catch { finish(); }
+      });
+    }
+    if (!keepVideo || !sess.recordedChunks || !sess.recordedChunks.length) return null;
+    const mimeType = sess.recordedMime || (sess.recordedChunks[0] && sess.recordedChunks[0].type) || 'video/webm';
+    const blob = new Blob(sess.recordedChunks, { type: mimeType });
+    sess.recordedChunks = [];
+    if (!blob.size) return null;
+    return { blob, mimeType, filename: makeLiveVideoFilename(mimeType) };
+  }
+
   // ---------------------------------------------------------------------------
   // Real-Time Live Camera Stitch & Scan Mode (getUserMedia)
   // ---------------------------------------------------------------------------
@@ -1809,6 +1909,10 @@
   function closeLiveCamera() {
     liveLoopActive = false;
     terminateLiveWorker();
+    if (liveStitchSession && liveStitchSession.recorder && liveStitchSession.recorder.state !== 'inactive') {
+      try { liveStitchSession.recorder.stop(); } catch { /* ignore */ }
+      liveStitchSession.recorder = null;
+    }
     releaseLiveSession(liveStitchSession);
     liveStitchSession = null;
     if (liveStream) {
@@ -1834,12 +1938,38 @@
       maxOutDim: MOBILE ? 2200 : 2800,
     });
     const preview = window.SlabStitcher.createLivePreview(tracker.TW, tracker.TH);
+    setRecordedVideo(null);
+
+    // Record a copy of the live camera stream via MediaRecorder so users can keep/share debug videos
+    let recorder = null;
+    let recordedMime = '';
+    const recordedChunks = [];
+    if (typeof window.MediaRecorder === 'function' && liveStream) {
+      try {
+        const mime = pickRecorderMime();
+        const opts = { videoBitsPerSecond: Math.max(vw, vh) >= 3000 ? 14_000_000 : 8_000_000 };
+        if (mime) opts.mimeType = mime;
+        recorder = new window.MediaRecorder(liveStream, opts);
+        recordedMime = recorder.mimeType || mime || 'video/webm';
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+        };
+        recorder.start(500);
+      } catch (e) {
+        console.warn('[Slab Scanner] Live MediaRecorder unavailable', e);
+        recorder = null;
+      }
+    }
+
     liveStitchSession = {
       origW: vw,
       origH: vh,
       startMs: Date.now(),
       tracker,
       preview,
+      recorder,
+      recordedMime,
+      recordedChunks,
       capturedFrames: new Map(),
       rawObservations: [],
       seenCerts: new Set(),
@@ -1863,6 +1993,14 @@
     liveStitchSession = null;
     liveLoopActive = false;
     terminateLiveWorker();
+
+    // Finalize MediaRecorder BEFORE stopping MediaStream tracks so the container tail isn't truncated!
+    const recordedVideo = await stopLiveRecorder(sess, true);
+    if (recordedVideo) {
+      setRecordedVideo(recordedVideo);
+      if (!MOBILE) downloadBlob(recordedVideo.blob, recordedVideo.filename);
+    }
+
     if (liveStream) {
       liveStream.getTracks().forEach((t) => t.stop());
       liveStream = null;
@@ -2298,6 +2436,7 @@
     });
     $('btn-zoom-fit').addEventListener('click', fitViewport);
     $('btn-export').addEventListener('click', exportAnnotatedImage);
+    if (btnExportVideo) btnExportVideo.addEventListener('click', exportRecordedVideo);
     btnRunOcr.addEventListener('click', runOcrOnUnreadLabels);
 
     document.querySelectorAll('.seg-btn[data-overlay]').forEach((btn) => {
@@ -2338,7 +2477,16 @@
     processVideoFile,
     processImageFile,
     runOcrOnUnreadLabels,
-    getResults: () => ({ cards: currentCards, unreadLabels, width: resultCanvas.width, height: resultCanvas.height, meta: currentModeMeta }),
+    getResults: () => ({
+      cards: currentCards,
+      unreadLabels,
+      width: resultCanvas.width,
+      height: resultCanvas.height,
+      meta: currentModeMeta,
+      recordedVideo: lastRecordedVideo
+        ? { size: lastRecordedVideo.blob.size, mimeType: lastRecordedVideo.mimeType, filename: lastRecordedVideo.filename }
+        : null,
+    }),
   };
 
   bindEvents();
