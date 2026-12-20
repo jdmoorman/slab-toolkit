@@ -299,9 +299,13 @@
   function extractCertOcrCrop(srcCanvas, lbl) {
     const W = srcCanvas.width;
     const H = srcCanvas.height;
+    const aspect = lbl.w / (lbl.h || 1);
     const rawRoi = lbl.grader === 'CGC'
-      ? { x: lbl.x + lbl.w * 0.06, y: lbl.y + lbl.h * 0.68, w: lbl.w * 0.58, h: lbl.h * 0.30 }
-      : { x: lbl.x + lbl.w * 0.52, y: lbl.y + lbl.h * 0.67, w: lbl.w * 0.45, h: lbl.h * 0.30 };
+      ? { x: lbl.x + lbl.w * 0.48, y: lbl.y + lbl.h * 0.62, w: lbl.w * 0.54, h: lbl.h * 0.38 }
+      : aspect < 2.2
+        // Partial/narrow PSA label box: keep wider horizontal span so leading digits aren't clipped
+        ? { x: lbl.x + lbl.w * 0.12, y: lbl.y + lbl.h * 0.52, w: lbl.w * 0.90, h: lbl.h * 0.48 }
+        : { x: lbl.x + lbl.w * 0.46, y: lbl.y + lbl.h * 0.52, w: lbl.w * 0.56, h: lbl.h * 0.48 };
     const x = Math.max(0, Math.min(W - 4, Math.floor(rawRoi.x)));
     const y = Math.max(0, Math.min(H - 4, Math.floor(rawRoi.y)));
     const w = Math.max(8, Math.min(W - x, Math.ceil(rawRoi.w)));
@@ -1103,9 +1107,24 @@
     if (!unreadLabels.length) return;
     btnRunOcr.disabled = true;
     const origText = btnRunOcr.textContent;
-    btnRunOcr.textContent = 'Loading OCR…';
+    btnRunOcr.textContent = 'Loading neural OCR…';
     try {
-      const worker = await loadTesseractWorker();
+      // Prefer PP-OCRv4 neural scene-text ONNX (~10-20ms/crop, cached in IndexedDB), fallback to Tesseract.js
+      let useNeural = false;
+      let tesseractWorker = null;
+      if (window.SlabOcr && typeof window.SlabOcr.getOnnxSession === 'function') {
+        try {
+          await window.SlabOcr.getOnnxSession((status) => { btnRunOcr.textContent = status; });
+          useNeural = true;
+        } catch (err) {
+          console.warn('[Slab Scanner] Neural OCR init failed, falling back to Tesseract.js', err);
+        }
+      }
+      if (!useNeural) {
+        btnRunOcr.textContent = 'Loading Tesseract OCR…';
+        tesseractWorker = await loadTesseractWorker();
+      }
+
       const existingKeys = new Set(currentCards.map((c) => `${c.grader}:${c.cert}`));
       let added = 0;
 
@@ -1119,34 +1138,37 @@
           ? lbl.ocrCrops.slice(0, 3)
           : [extractCertOcrCrop(resultCanvas, lbl)];
 
-        const re = lbl.grader === 'CGC' ? /^\d{10,12}$/ : lbl.grader === 'ACE' ? /^\d{5,9}$/ : /^\d{8,9}$/;
-        const reads = [];
+        let voted = null;
+        if (useNeural) {
+          voted = await window.SlabOcr.recognizeSlabCrops(crops, lbl.grader);
+        } else {
+          const re = lbl.grader === 'CGC' ? /^\d{10,12}$/ : lbl.grader === 'ACE' ? /^\d{5,9}$/ : /^\d{8,9}$/;
+          const reads = [];
+          for (const crop of crops) {
+            if (!crop || !crop.imgData) continue;
+            const iso = window.SlabOcr ? window.SlabOcr.isolateCertLine(crop.imgData, lbl.grader).primary : crop.imgData;
+            const up = window.SlabDecoder.lanczosGray(iso, iso.width * 3, iso.height * 3);
+            const sharp = window.SlabDecoder.unsharp1D(up, 1.8, 1, 1);
+            const prep = window.SlabDecoder.padWhite(window.SlabDecoder.gammaContrast(sharp, 0.80), 24, 16);
+            scratch.width = prep.width;
+            scratch.height = prep.height;
+            sctx.putImageData(prep, 0, 0);
 
-        for (const crop of crops) {
-          if (!crop || !crop.imgData) continue;
-          const up = window.SlabDecoder.lanczosGray(crop.imgData, crop.imgData.width * 3, crop.imgData.height * 3);
-          const sharp = window.SlabDecoder.unsharp1D(up, 1.8, 1, 1);
-          const prep = window.SlabDecoder.padWhite(window.SlabDecoder.gammaContrast(sharp, 0.80), 24, 16);
-          scratch.width = prep.width;
-          scratch.height = prep.height;
-          sctx.putImageData(prep, 0, 0);
-
-          const { data } = await worker.recognize(scratch);
-          const lines = (data && data.text ? data.text : '')
-            .split(/[\r\n]+/)
-            .map((ln) => ln.replace(/\D+/g, ''))
-            .filter((tok) => re.test(tok));
-          // Cert number always sits on the bottom-most matching line (never concatenate grade line above it!)
-          const certTok = lines.length ? lines[lines.length - 1] : null;
-          const conf = data && typeof data.confidence === 'number' ? data.confidence : 0;
-          if (certTok && conf >= 38) {
-            reads.push({ cert: certTok, conf });
-            // Early exit as soon as 2 frames agree on the exact same cert!
-            if (reads.length >= 2 && reads.filter((r) => r.cert === certTok).length >= 2) break;
+            const { data } = await tesseractWorker.recognize(scratch);
+            const lines = (data && data.text ? data.text : '')
+              .split(/[\r\n]+/)
+              .map((ln) => ln.replace(/\D+/g, ''))
+              .filter((tok) => re.test(tok));
+            const certTok = lines.length ? lines[lines.length - 1] : null;
+            const conf = data && typeof data.confidence === 'number' ? data.confidence : 0;
+            if (certTok && conf >= 38) {
+              reads.push({ cert: certTok, conf });
+              if (reads.length >= 2 && reads.filter((r) => r.cert === certTok).length >= 2) break;
+            }
           }
+          voted = voteOcrReads(reads);
         }
 
-        const voted = voteOcrReads(reads);
         if (voted) {
           const parsed = window.SlabDecoder.parseBarcode(voted.cert, settings.graders);
           if (parsed) {
@@ -1174,6 +1196,7 @@
             }
           }
         }
+        await sleep(0);
       }
 
       unreadLabels = findUnreadLabels(unreadLabels, currentCards);
