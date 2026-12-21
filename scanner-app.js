@@ -1,6 +1,6 @@
 /**
  * Standalone Phone Camera & Video Slab Scanner.
- * Uses SlabDecoder (zxing-wasm) and SlabStitcher (256-bit Color-BRIEF real-time 2D stitcher).
+ * Uses SlabDecoder (zxing-wasm), SlabVideo (WebCodecs), and SlabOcr (PP-OCRv4 ONNX).
  */
 (() => {
   'use strict';
@@ -28,7 +28,6 @@
   const inputPhoto = $('input-photo');
   const inputVideo = $('input-video');
   const inputFile = $('input-file');
-  const optStitch = $('opt-stitch');
   const dropZone = $('drop-zone');
 
   const viewCapture = $('view-capture');
@@ -39,9 +38,7 @@
   const liveVideo = $('live-video');
   const liveOverlay = $('live-overlay');
   const liveHud = $('live-hud');
-  const livePanoPip = $('live-pano-pip');
-  const livePanoCanvas = $('live-pano-canvas');
-  const livePanoCount = $('live-pano-count');
+  const liveCountPill = $('live-count-pill');
   const btnLiveRec = $('btn-live-rec');
   const liveRecLabel = $('live-rec-label');
 
@@ -56,7 +53,11 @@
   const resultCanvas = $('result-canvas');
   const highlightSvg = $('highlight-svg');
   const highlightBadges = $('highlight-badges');
-  const stitchMeta = $('stitch-meta');
+  const scanMeta = $('scan-meta');
+  const frameNav = $('frame-nav');
+  const frameNavLabel = $('frame-nav-label');
+  const btnFramePrev = $('btn-frame-prev');
+  const btnFrameNext = $('btn-frame-next');
   const ocrBanner = $('ocr-banner');
   const ocrBannerText = $('ocr-banner-text');
   const btnRunOcr = $('btn-run-ocr');
@@ -75,8 +76,9 @@
   let overlayMode = 'all'; // 'all' | 'match' | 'none'
   let listFilter = 'all'; // 'all' | 'match' | 'nomatch'
   let selectedId = null;
+  let resultFrames = []; // [{ id, label, timeSec, width, height, hSharp, canvas, blob, unreadLabels }]
+  let activeFrameIdx = 0;
   let currentCards = [];
-  let unreadLabels = [];
   let currentModeMeta = '';
   let lastRecordedVideo = null; // { blob, filename, mimeType }
 
@@ -227,13 +229,23 @@
   }
 
   // ---------------------------------------------------------------------------
-  // View & SVG helpers
+  // View, Frame & SVG helpers
   // ---------------------------------------------------------------------------
   function showView(which) {
     viewCapture.hidden = which !== 'capture';
     viewLive.hidden = which !== 'live';
     viewProgress.hidden = which !== 'progress';
     viewResult.hidden = which !== 'result';
+  }
+
+  function releaseResultFrames() {
+    for (const f of resultFrames) {
+      if (f.canvas) { f.canvas.width = 0; f.canvas.height = 0; f.canvas = null; }
+      f.blob = null;
+      f.unreadLabels = [];
+    }
+    resultFrames = [];
+    activeFrameIdx = 0;
   }
 
   function svgEl(tag, attrs = {}) {
@@ -280,14 +292,6 @@
     return scratch.toDataURL('image/jpeg', 0.8);
   }
 
-  function clampRect(r, W, H) {
-    const x = Math.max(0, Math.min(W - 1, Math.round(r.x)));
-    const y = Math.max(0, Math.min(H - 1, Math.round(r.y)));
-    const w = Math.max(10, Math.min(W - x, Math.round(r.w)));
-    const h = Math.max(10, Math.min(H - y, Math.round(r.h)));
-    return { x, y, w, h };
-  }
-
   function findUnreadLabels(labels, cards) {
     return labels.filter((lbl) => {
       const lcx = lbl.x + lbl.w * 0.5;
@@ -306,7 +310,6 @@
     const rawRoi = lbl.grader === 'CGC'
       ? { x: lbl.x + lbl.w * 0.48, y: lbl.y + lbl.h * 0.62, w: lbl.w * 0.54, h: lbl.h * 0.38 }
       : aspect < 2.2
-        // Partial/narrow PSA label box: keep wider horizontal span so leading digits aren't clipped
         ? { x: lbl.x + lbl.w * 0.12, y: lbl.y + lbl.h * 0.52, w: lbl.w * 0.90, h: lbl.h * 0.48 }
         : { x: lbl.x + lbl.w * 0.46, y: lbl.y + lbl.h * 0.52, w: lbl.w * 0.56, h: lbl.h * 0.48 };
     const x = Math.max(0, Math.min(W - 4, Math.floor(rawRoi.x)));
@@ -320,27 +323,63 @@
     };
   }
 
-  function dedupeLabels(labels) {
-    const out = [];
-    for (const lbl of labels) {
-      const cx = lbl.x + lbl.w * 0.5;
-      const cy = lbl.y + lbl.h * 0.5;
-      const incoming = lbl.ocrCrops ? [...lbl.ocrCrops] : (lbl.ocrCrop ? [lbl.ocrCrop] : []);
-      const dup = out.find((o) => {
-        const ocx = o.x + o.w * 0.5;
-        const ocy = o.y + o.h * 0.5;
-        return Math.abs(cx - ocx) < Math.max(o.w, lbl.w) * 0.55 && Math.abs(cy - ocy) < Math.max(o.h, lbl.h) * 0.7;
-      });
-      if (!dup) {
-        const entry = { x: lbl.x, y: lbl.y, w: lbl.w, h: lbl.h, grader: lbl.grader, ocrCrops: incoming.slice(0, 3) };
-        out.push(entry);
-      } else if (incoming.length) {
-        dup.ocrCrops.push(...incoming);
-        dup.ocrCrops.sort((a, b) => (b.sharp || 0) - (a.sharp || 0));
-        if (dup.ocrCrops.length > 3) dup.ocrCrops.length = 3;
+  async function drawFrameToCanvas(frame, targetCanvas) {
+    if (!frame) return;
+    if (frame.canvas) {
+      targetCanvas.width = frame.canvas.width;
+      targetCanvas.height = frame.canvas.height;
+      targetCanvas.getContext('2d').drawImage(frame.canvas, 0, 0);
+      return;
+    }
+    if (frame.blob) {
+      if (typeof createImageBitmap === 'function') {
+        const bmp = await createImageBitmap(frame.blob);
+        targetCanvas.width = bmp.width;
+        targetCanvas.height = bmp.height;
+        targetCanvas.getContext('2d').drawImage(bmp, 0, 0);
+        bmp.close();
+      } else {
+        const u = URL.createObjectURL(frame.blob);
+        await new Promise((res, rej) => {
+          const im = new Image();
+          im.onload = () => {
+            targetCanvas.width = im.naturalWidth;
+            targetCanvas.height = im.naturalHeight;
+            targetCanvas.getContext('2d').drawImage(im, 0, 0);
+            URL.revokeObjectURL(u);
+            res();
+          };
+          im.onerror = (err) => { URL.revokeObjectURL(u); rej(err); };
+          im.src = u;
+        });
       }
     }
-    return out;
+  }
+
+  let frameRenderToken = 0;
+  async function showResultFrame(idx, doFit = true) {
+    if (!resultFrames.length) return;
+    const token = ++frameRenderToken;
+    activeFrameIdx = Math.max(0, Math.min(resultFrames.length - 1, idx));
+    const frame = resultFrames[activeFrameIdx];
+    await drawFrameToCanvas(frame, resultCanvas);
+    if (token !== frameRenderToken) return;
+    if (doFit) fitViewport();
+    renderResults();
+  }
+
+  async function presentResultView(startIdx) {
+    if (resultFrames.length) {
+      activeFrameIdx = Math.max(0, Math.min(resultFrames.length - 1, startIdx));
+      await drawFrameToCanvas(resultFrames[activeFrameIdx], resultCanvas);
+    }
+    showView('result');
+    fitViewport();
+    renderResults();
+  }
+
+  function getTotalUnreadCount() {
+    return resultFrames.reduce((sum, f) => sum + (f.unreadLabels ? f.unreadLabels.length : 0), 0);
   }
 
   // ---------------------------------------------------------------------------
@@ -349,6 +388,7 @@
   async function processImageFile(fileOrCanvas, labelName = 'Photo') {
     cancelRequested = false;
     setRecordedVideo(null);
+    releaseResultFrames();
     showView('progress');
     progressTitle.textContent = `Scanning ${labelName}…`;
     progressDetail.textContent = 'Preparing image…';
@@ -394,6 +434,7 @@
       allowed: settings.graders,
       thorough: true,
       scanLabels: true,
+      detectLabels: true,
       isCancelled: () => cancelRequested,
     });
     if (cancelRequested) { showView('capture'); return; }
@@ -401,27 +442,41 @@
     progressBarFill.style.width = '100%';
     progressFound.textContent = `${detections.length} card${detections.length === 1 ? '' : 's'} found`;
 
-    resultCanvas.width = srcCanvas.width;
-    resultCanvas.height = srcCanvas.height;
-    resultCanvas.getContext('2d').drawImage(srcCanvas, 0, 0);
-
+    const frameId = 'photo_0';
     currentCards = detections.map((d, idx) => ({
       id: `card_${idx}_${d.grader}_${d.cert}`,
       ...d,
+      frameId,
+      timeSec: 0,
       framesCount: 1,
-      thumbUrl: makeCardThumb(resultCanvas, d),
+      thumbUrl: makeCardThumb(srcCanvas, d),
     }));
-    unreadLabels = findUnreadLabels(candidateLabels, currentCards);
-    currentModeMeta = `Single image · ${resultCanvas.width}×${resultCanvas.height}px · ${currentCards.length} scanned`;
+
+    const unread = findUnreadLabels(candidateLabels, currentCards).map((lbl) => ({
+      ...lbl,
+      ocrCrop: extractCertOcrCrop(srcCanvas, lbl),
+    }));
+
+    resultFrames = [{
+      id: frameId,
+      label: labelName,
+      timeSec: 0,
+      width: srcCanvas.width,
+      height: srcCanvas.height,
+      hSharp: 999,
+      canvas: srcCanvas,
+      blob: null,
+      unreadLabels: unread,
+    }];
+    activeFrameIdx = 0;
+    currentModeMeta = `Single image · ${srcCanvas.width}×${srcCanvas.height}px · ${currentCards.length} scanned`;
     selectedId = null;
 
-    showView('result');
-    fitViewport();
-    renderResults();
+    await presentResultView(0);
   }
 
   // ---------------------------------------------------------------------------
-  // Video Scanning + Real-Time Streaming Stitcher
+  // Video Scanning (Zero-Drop WebCodecs Lucky-Frame Scanner — No Stitching)
   // ---------------------------------------------------------------------------
   function seekVideo(video, timeSec) {
     return new Promise((resolve, reject) => {
@@ -451,7 +506,7 @@
   async function processVideoFile(file) {
     cancelRequested = false;
     setRecordedVideo(null);
-    const doStitch = optStitch.checked;
+    releaseResultFrames();
     showView('progress');
     progressTitle.textContent = 'Loading video…';
     progressDetail.textContent = file.name || 'Recorded video';
@@ -464,10 +519,8 @@
     let origW = 0;
     let origH = 0;
     let dur = 0;
-    let tracker = null;
-    let livePreview = null;
-    let thumbCanvas = null;
-    let thumbCtx = null;
+    let winCount = 24;
+    let winSec = 0.5;
     let frameCanvas = null;
     let frameCtx = null;
     let sharpCanvas = null;
@@ -475,35 +528,23 @@
     let sharpW = 0;
     let sharpH = 0;
 
-    const cachedBlobs = new Map(); // frameIndex -> { blob, hSharp, cancelled }
+    // Best (sharpest) lucky frame per time window: winIdx -> { winIdx, timeSec, hSharp, blob, pending }
+    const windows = new Map();
     const pendingEncodes = [];
-    let bestFrameForFallback = { index: 0, timeSec: 0.05, hSharp: -1 };
-    let lastStoredPose = null;
-    let lastStoredIdx = -1;
-    let lastStoredHSharp = -1;
 
     const initVideoPipeline = (w, h, durationSec) => {
       origW = w;
       origH = h;
       dur = durationSec;
-      tracker = window.SlabStitcher.createTracker({
-        origW,
-        origH,
-        maxOutDim: MOBILE ? 2200 : 2800,
-      });
-      livePreview = window.SlabStitcher.createLivePreview(tracker.TW, tracker.TH);
-
-      thumbCanvas = document.createElement('canvas');
-      thumbCanvas.width = tracker.TW;
-      thumbCanvas.height = tracker.TH;
-      thumbCtx = thumbCanvas.getContext('2d', { willReadFrequently: true });
+      winCount = Math.max(8, Math.min(44, Math.round(dur / 0.42)));
+      winSec = dur / winCount;
 
       frameCanvas = document.createElement('canvas');
       frameCanvas.width = origW;
       frameCanvas.height = origH;
       frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
 
-      // Anisotropic sharpness probe (half-res X for full horizontal blur sensitivity, 240px Y for 4x faster GPU readback)
+      // Anisotropic half-res X, 240px Y sharpness probe (<1ms/frame)
       sharpW = Math.max(240, Math.round(origW * 0.5));
       sharpH = Math.min(240, origH);
       sharpCanvas = document.createElement('canvas');
@@ -517,12 +558,29 @@
 
     const probeHorizSharpness = (drawFn) => {
       drawFn(sharpCtx, sharpW, sharpH);
-      return window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH));
+      return window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH)).global;
     };
 
-    const snapshotFrameBlob = (frameIndex, drawFn, hSharp = 0) => {
-      const entry = { blob: null, hSharp, cancelled: false };
-      cachedBlobs.set(frameIndex, entry);
+    const drawProgressPreview = (drawFn) => {
+      const pctx = progressThumb.getContext('2d');
+      pctx.fillStyle = '#0b0e14';
+      pctx.fillRect(0, 0, progressThumb.width, progressThumb.height);
+      const s = Math.min(progressThumb.width / origW, progressThumb.height / origH);
+      pctx.save();
+      pctx.translate((progressThumb.width - origW * s) * 0.5, (progressThumb.height - origH * s) * 0.5);
+      drawFn(pctx, origW * s, origH * s);
+      pctx.restore();
+    };
+
+    const considerWindowFrame = (tSec, drawFn, hSharp) => {
+      const wIdx = Math.max(0, Math.min(winCount - 1, Math.floor(tSec / winSec)));
+      const prev = windows.get(wIdx);
+      if (prev && hSharp <= prev.hSharp * 1.05) return false;
+
+      if (prev) prev.cancelled = true;
+      const entry = { winIdx: wIdx, timeSec: tSec, hSharp, blob: null, cancelled: false };
+      windows.set(wIdx, entry);
+
       const snap = document.createElement('canvas');
       snap.width = origW;
       snap.height = origH;
@@ -530,94 +588,34 @@
       const p = new Promise((resolve) => {
         snap.toBlob((blob) => {
           if (blob && !entry.cancelled) entry.blob = blob;
-          else cachedBlobs.delete(frameIndex);
           snap.width = 0;
           snap.height = 0;
           resolve();
         }, 'image/jpeg', 0.95);
       });
       pendingEncodes.push(p);
-    };
-
-    const cancelCachedBlob = (frameIndex) => {
-      const e = cachedBlobs.get(frameIndex);
-      if (e) { e.cancelled = true; e.blob = null; }
-      cachedBlobs.delete(frameIndex);
-    };
-
-    const processStreamedFrame = (t, drawFn, hsObj = null) => {
-      const hs = hsObj || probeHorizSharpness(drawFn);
-      const hSharp = hs.global;
-      drawFn(thumbCtx, tracker.TW, tracker.TH);
-      const thumbData = thumbCtx.getImageData(0, 0, tracker.TW, tracker.TH);
-      const tr = tracker.addFrame(t, thumbData, hSharp);
-
-      if (hSharp > bestFrameForFallback.hSharp) {
-        bestFrameForFallback = { index: tr.frameIndex, timeSec: t, hSharp };
-        if (!doStitch) snapshotFrameBlob(tr.frameIndex, drawFn, hSharp);
-      }
-
-      if (tr.tracked) {
-        if (doStitch) {
-          const distFromStored = lastStoredPose
-            ? Math.hypot((tr.pose.tx - lastStoredPose.tx) / (tracker.TW * lastStoredPose.s), (tr.pose.ty - lastStoredPose.ty) / (tracker.TH * lastStoredPose.s))
-            : 1;
-          const scaleFromStored = lastStoredPose ? Math.abs(Math.log(tr.pose.s / lastStoredPose.s)) : 0;
-          if (tr.isNewRegion || distFromStored > 0.22 || scaleFromStored > 0.10) {
-            livePreview.addTile(thumbCanvas, tr.pose);
-            snapshotFrameBlob(tr.frameIndex, drawFn, hSharp);
-            lastStoredPose = { ...tr.pose };
-            lastStoredIdx = tr.frameIndex;
-            lastStoredHSharp = hSharp;
-          } else if (hSharp > lastStoredHSharp * 1.06) {
-            // Lucky-frame upgrade: replace blurrier frame in this same spatial window!
-            if (lastStoredIdx >= 0 && lastStoredHSharp < 110) cancelCachedBlob(lastStoredIdx);
-            snapshotFrameBlob(tr.frameIndex, drawFn, hSharp);
-            lastStoredIdx = tr.frameIndex;
-            lastStoredHSharp = hSharp;
-          }
-          livePreview.renderTo(progressThumb, tr.pose);
-        } else {
-          const pctx = progressThumb.getContext('2d');
-          pctx.fillStyle = '#0b0e14';
-          pctx.fillRect(0, 0, progressThumb.width, progressThumb.height);
-          const s = Math.min(progressThumb.width / origW, progressThumb.height / origH);
-          pctx.save();
-          pctx.translate((progressThumb.width - origW * s) * 0.5, (progressThumb.height - origH * s) * 0.5);
-          drawFn(pctx, origW * s, origH * s);
-          pctx.restore();
-        }
-      }
-      return tr;
+      return true;
     };
 
     try {
-      // Pass 1A: Zero-drop WebCodecs VideoDecoder (decodes 100% of frames at hardware speed!)
       let decodeBackend = '';
-      let decodedFramesTotal = 0;
+
+      // Pass 1A: Zero-drop WebCodecs VideoDecoder (scores 100% of frames at hardware speed)
       if (window.SlabVideo && typeof window.SlabVideo.decodeVideoWithWebCodecs === 'function') {
-        progressTitle.textContent = doStitch ? 'Decoding & tracking (WebCodecs)…' : 'Decoding video frames…';
-        let wcLastT = -1;
-        let wcTracked = 0;
-        let wcMinStep = 0.14;
+        progressTitle.textContent = 'Selecting sharpest frames (WebCodecs)…';
+        let lastPreviewIdx = -10;
         const wcRes = await window.SlabVideo.decodeVideoWithWebCodecs(file, {
-          onMeta: ({ width, height, durationSec }) => {
-            initVideoPipeline(width, height, durationSec);
-            wcMinStep = Math.max(0.11, Math.min(0.18, durationSec / 105));
-          },
+          onMeta: ({ width, height, durationSec }) => initVideoPipeline(width, height, durationSec),
           onFrame: (tSec, drawFn, idx, totalSamples) => {
-            decodedFramesTotal = idx + 1;
-            const hs = probeHorizSharpness(drawFn);
-            const isTimeTick = wcLastT < 0 || tSec - wcLastT >= wcMinStep || idx >= totalSamples - 2;
-            const isLuckyPeak = tSec - wcLastT >= 0.03 && hs.global > Math.max(68, lastStoredHSharp * 1.12);
-            if (isTimeTick || isLuckyPeak) {
-              wcLastT = tSec;
-              wcTracked++;
-              processStreamedFrame(tSec, drawFn, hs);
-              const pct = Math.round(5 + Math.min(1, (idx + 1) / Math.max(1, totalSamples)) * 45);
+            const hSharp = probeHorizSharpness(drawFn);
+            const upgraded = considerWindowFrame(tSec, drawFn, hSharp);
+            if (upgraded || idx - lastPreviewIdx >= 15) {
+              lastPreviewIdx = idx;
+              drawProgressPreview(drawFn);
+              const pct = Math.round(5 + Math.min(1, (idx + 1) / Math.max(1, totalSamples)) * 40);
               progressBarFill.style.width = `${pct}%`;
-              progressDetail.textContent = `WebCodecs frame ${idx + 1}/${totalSamples} (${wcTracked} tracked · ${tSec.toFixed(1)}s / ${dur.toFixed(1)}s)`;
-              progressFound.textContent = `${cachedBlobs.size} lucky tiles captured`;
+              progressDetail.textContent = `Scoring frame ${idx + 1}/${totalSamples} (${tSec.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+              progressFound.textContent = `${windows.size} lucky frames selected`;
             }
           },
           isCancelled: () => cancelRequested,
@@ -625,24 +623,12 @@
         if (wcRes && wcRes.ok) {
           decodeBackend = `WebCodecs · ${wcRes.decodedCount} frames`;
         } else {
-          // Clean partial state before falling back to <video>
-          if (livePreview) livePreview.clear();
-          cachedBlobs.clear();
+          windows.clear();
           pendingEncodes.length = 0;
-          bestFrameForFallback = { index: 0, timeSec: 0.05, hSharp: -1 };
-          lastStoredPose = null;
-          lastStoredIdx = -1;
-          lastStoredHSharp = -1;
-          tracker = null;
         }
       }
 
-      if (cancelRequested) {
-        if (livePreview) livePreview.clear();
-        cachedBlobs.clear();
-        showView('capture');
-        return;
-      }
+      if (cancelRequested) { windows.clear(); showView('capture'); return; }
 
       // Pass 1B: Fallback to <video> sequential requestVideoFrameCallback / seekVideo
       if (!decodeBackend) {
@@ -670,20 +656,17 @@
         initVideoPipeline(video.videoWidth, video.videoHeight, video.duration);
 
         const drawVideo = (ctx, w, h) => ctx.drawImage(video, 0, 0, w, h);
-        progressTitle.textContent = doStitch ? 'Streaming & tracking video…' : 'Streaming video frames…';
+        progressTitle.textContent = 'Selecting sharpest frames…';
         let usedSequential = false;
-        const minStepSec = Math.max(0.11, Math.min(0.18, dur / 100));
 
         if (typeof video.requestVideoFrameCallback === 'function') {
           try {
-            processStreamedFrame(0.05, drawVideo);
+            considerWindowFrame(0.05, drawVideo, probeHorizSharpness(drawVideo));
             try { video.playbackRate = 2.5; } catch { try { video.playbackRate = 2.0; } catch { /* default */ } }
             await video.play();
 
             const seqOk = await new Promise((resolve) => {
-              let lastT = 0.05;
-              let frameCounter = 1;
-              let probedCounter = 1;
+              let scored = 1;
               let finished = false;
               const done = (ok) => {
                 if (finished) return;
@@ -693,36 +676,28 @@
                 video.pause();
                 resolve(ok);
               };
-              video.addEventListener('ended', () => done(frameCounter >= 4), { once: true });
+              video.addEventListener('ended', () => done(scored >= 4), { once: true });
               let stallTimer = setTimeout(() => done(false), 1500);
-              const guardTimer = setTimeout(() => done(frameCounter >= 4), Math.max(15000, dur * 1200));
+              const guardTimer = setTimeout(() => done(scored >= 4), Math.max(15000, dur * 1200));
 
               const onFrame = (_now, meta) => {
                 if (finished || cancelRequested) { done(false); return; }
                 clearTimeout(stallTimer);
-                stallTimer = setTimeout(() => done(frameCounter >= 4), 2500);
+                stallTimer = setTimeout(() => done(scored >= 4), 2500);
                 try {
                   const t = meta.mediaTime;
-                  probedCounter++;
-                  const hs = probeHorizSharpness(drawVideo);
-                  const isTimeTick = lastT < 0 || t - lastT >= minStepSec || t >= dur - 0.12;
-                  const isLuckyPeak = t - lastT >= 0.04 && hs.global > Math.max(70, lastStoredHSharp * 1.15);
-                  if (isTimeTick || isLuckyPeak) {
-                    lastT = t;
-                    frameCounter++;
-                    processStreamedFrame(t, drawVideo, hs);
-                    const pct = Math.round(5 + Math.min(1, t / dur) * 45);
+                  scored++;
+                  const hSharp = probeHorizSharpness(drawVideo);
+                  if (considerWindowFrame(t, drawVideo, hSharp) || (scored & 7) === 0) {
+                    drawProgressPreview(drawVideo);
+                    const pct = Math.round(5 + Math.min(1, t / dur) * 40);
                     progressBarFill.style.width = `${pct}%`;
-                    progressDetail.textContent = `Tracking frame ${frameCounter} (${probedCounter} scored · ${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
-                    progressFound.textContent = `${cachedBlobs.size} lucky tiles captured`;
+                    progressDetail.textContent = `Scored ${scored} frames (${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+                    progressFound.textContent = `${windows.size} lucky frames selected`;
                   }
-                  if (video.ended || t >= dur - 0.04) {
-                    done(frameCounter >= 4);
-                  } else {
-                    video.requestVideoFrameCallback(onFrame);
-                  }
-                } catch (err) {
-                  console.warn('[Slab Scanner] sequential frame error', err);
+                  if (video.ended || t >= dur - 0.04) done(scored >= 4);
+                  else video.requestVideoFrameCallback(onFrame);
+                } catch {
                   done(false);
                 }
               };
@@ -736,16 +711,17 @@
         }
 
         if (!usedSequential) {
-          const targetFrames = Math.max(12, Math.min(68, Math.round(dur * 3.2)));
+          const targetFrames = Math.max(10, Math.min(40, Math.round(dur * 2.2)));
           for (let i = 0; i < targetFrames; i++) {
-            if (cancelRequested) { livePreview.clear(); showView('capture'); return; }
+            if (cancelRequested) { windows.clear(); showView('capture'); return; }
             const t = targetFrames === 1 ? 0.05 : 0.05 + ((dur - 0.1) * i) / (targetFrames - 1);
             await seekVideo(video, t);
-            processStreamedFrame(t, drawVideo);
-            const pct = Math.round(5 + ((i + 1) / targetFrames) * 45);
-            progressBarFill.style.width = `${pct}%`;
-            progressDetail.textContent = `Tracking frame ${i + 1}/${targetFrames} (${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
-            progressFound.textContent = `${cachedBlobs.size} crisp tiles captured`;
+            const hSharp = probeHorizSharpness(drawVideo);
+            considerWindowFrame(t, drawVideo, hSharp);
+            drawProgressPreview(drawVideo);
+            progressBarFill.style.width = `${Math.round(5 + ((i + 1) / targetFrames) * 40)}%`;
+            progressDetail.textContent = `Sampling frame ${i + 1}/${targetFrames} (${t.toFixed(1)}s / ${dur.toFixed(1)}s)`;
+            progressFound.textContent = `${windows.size} lucky frames selected`;
             await sleep(0);
           }
           decodeBackend = 'Seek fallback';
@@ -753,272 +729,127 @@
       }
 
       await Promise.all(pendingEncodes);
-      if (livePreview) livePreview.clear();
-      if (cancelRequested) { cachedBlobs.clear(); showView('capture'); return; }
+      if (cancelRequested) { windows.clear(); showView('capture'); return; }
 
-      const rawObservations = [];
-      const seenCerts = new Set();
-      const scannedWorldCenters = [];
-      const isRegionAlreadyScanned = (frameIdx) => (lbl) => {
-        const wr = tracker.toWorldThumbRect(frameIdx, lbl);
-        if (!wr) return false;
-        const cx = wr.x + wr.w * 0.5;
-        const cy = wr.y + wr.h * 0.5;
-        return scannedWorldCenters.some((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
-      };
+      // Filter to crisp lucky windows (always keeping at least the top 10 sharpest windows)
+      const allWins = [...windows.values()].filter((w) => w.blob);
+      const sharpRank = [...allWins].sort((a, b) => b.hSharp - a.hSharp);
+      const minKeepSharp = sharpRank[Math.min(sharpRank.length - 1, 9)] ? Math.min(35, sharpRank[Math.min(sharpRank.length - 1, 9)].hSharp) : 0;
+      const scanWins = allWins
+        .filter((w) => w.hSharp >= minKeepSharp)
+        .sort((a, b) => a.timeSec - b.timeSec);
 
-      let projectedCards = [];
-      let panoUnreadLabels = [];
+      // Pass 2: Scan every crisp lucky frame for barcodes & extract native-res OCR crops for unread labels
+      progressTitle.textContent = `Scanning ${scanWins.length} sharp frames…`;
+      const byCert = new Map();
+      const scannedFrames = [];
 
-      if (doStitch) {
-        progressTitle.textContent = 'Solving panorama alignment…';
-        progressDetail.textContent = 'Computing loop closures & global alignment…';
-        progressBarFill.style.width = '54%';
-        await sleep(0);
+      for (let i = 0; i < scanWins.length; i++) {
+        if (cancelRequested) { windows.clear(); showView('capture'); return; }
+        const w = scanWins[i];
+        await drawFrameToCanvas({ blob: w.blob }, frameCanvas);
+        drawProgressPreview((ctx, dw, dh) => ctx.drawImage(frameCanvas, 0, 0, dw, dh));
 
-        const cachedSet = cachedBlobs.size >= 2 ? new Set(cachedBlobs.keys()) : null;
-        const layout = tracker.solveLayout(cachedSet);
-        const compositor = window.SlabStitcher.createCompositor(layout);
-        const allProjectedLabels = [];
-        const attemptedWorldLabels = [];
+        const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
+          allowed: settings.graders,
+          thorough: false,
+          scanLabels: w.hSharp >= 30,
+          detectLabels: true,
+          isCancelled: () => cancelRequested,
+        });
 
-        progressTitle.textContent = `Scanning & blending ${layout.keyframes.length} keyframes…`;
-        for (let k = 0; k < layout.keyframes.length; k++) {
-          if (cancelRequested) { cachedBlobs.clear(); showView('capture'); return; }
-          const kf = layout.keyframes[k];
-          const entry = cachedBlobs.get(kf.frameIndex);
-          const blob = entry && entry.blob;
-          if (blob && typeof createImageBitmap === 'function') {
-            const bmp = await createImageBitmap(blob);
-            frameCtx.drawImage(bmp, 0, 0, origW, origH);
-            bmp.close();
-          } else if (blob) {
-            const u = URL.createObjectURL(blob);
-            await new Promise((res, rej) => {
-              const im = new Image();
-              im.onload = () => { frameCtx.drawImage(im, 0, 0, origW, origH); URL.revokeObjectURL(u); res(); };
-              im.onerror = (err) => { URL.revokeObjectURL(u); rej(err); };
-              im.src = u;
-            });
-          } else if (video) {
-            await seekVideo(video, kf.timeSec);
-            frameCtx.drawImage(video, 0, 0, origW, origH);
-          } else {
-            continue;
-          }
-
-          const kfSharp = kf.hSharp || kf.sharpness;
-          const skipFn = (lbl) => {
-            if (isRegionAlreadyScanned(kf.frameIndex)(lbl)) return true;
-            const wr = tracker.toWorldThumbRect(kf.frameIndex, lbl);
-            if (!wr) return false;
-            const cx = wr.x + wr.w * 0.5;
-            const cy = wr.y + wr.h * 0.5;
-            const lSharp = Number.isFinite(lbl.localSharp) ? lbl.localSharp : kfSharp;
-            // Skip if this physical slab was already attempted at equal or better local sharpness
-            const prev = attemptedWorldLabels.find((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
-            if (prev) {
-              if (prev.sharp >= lSharp * 0.92) return true;
-              prev.sharp = lSharp;
-              return false;
-            }
-            attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
-            return false;
-          };
-
-          const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
-            allowed: settings.graders,
-            thorough: false,
-            scanLabels: (kf.hSharp || 0) >= 35 || kf.sharpness >= 60,
-            detectLabels: true,
-            isRegionAlreadyScanned: skipFn,
-            isCancelled: () => cancelRequested,
-          });
-          for (const det of detections) {
-            const cx = (det.slabBox.x + det.slabBox.w * 0.5) / origW - 0.5;
-            const cy = (det.slabBox.y + det.slabBox.h * 0.5) / origH - 0.5;
-            rawObservations.push({ frameIndex: kf.frameIndex, sharpness: kfSharp, centerScore: 1 - Math.hypot(cx, cy), det });
-            seenCerts.add(`${det.grader}:${det.cert}`);
-            const lwr = tracker.toWorldThumbRect(kf.frameIndex, det.labelBox || det.slabBox);
-            if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
-          }
-          for (const lbl of candidateLabels) {
-            const pl = layout.projectRect(kf.frameIndex, lbl);
-            if (pl) {
-              allProjectedLabels.push({
-                ...pl,
-                grader: lbl.grader,
-                ocrCrop: extractCertOcrCrop(frameCanvas, lbl),
-              });
-            }
-          }
-
-          compositor.addKeyframe(kf, frameCanvas);
-          cachedBlobs.delete(kf.frameIndex);
-
-          const pct = Math.round(56 + ((k + 1) / layout.keyframes.length) * 36);
-          progressBarFill.style.width = `${pct}%`;
-          progressDetail.textContent = `Scanned & blended keyframe ${k + 1}/${layout.keyframes.length} (${layout.outW}×${layout.outH}px)`;
-          progressFound.textContent = `${seenCerts.size} unique card${seenCerts.size === 1 ? '' : 's'} found`;
-          await sleep(0);
-        }
-
-        // Scan top extra lucky-peak frames (sorted by highest native horizontal sharpness!) for unread slabs
-        const kfIdxSet = new Set(layout.keyframes.map((kf) => kf.frameIndex));
-        const extraLucky = [...cachedBlobs.entries()]
-          .filter(([fi, entry]) => !kfIdxSet.has(fi) && entry && entry.blob && entry.hSharp >= 75)
-          .sort((a, b) => b[1].hSharp - a[1].hSharp)
-          .slice(0, 12);
-        for (const [fi, entry] of extraLucky) {
-          if (cancelRequested) break;
-          if (typeof createImageBitmap === 'function') {
-            const bmp = await createImageBitmap(entry.blob);
-            frameCtx.drawImage(bmp, 0, 0, origW, origH);
-            bmp.close();
-            const skipExtra = (lbl) => {
-              if (isRegionAlreadyScanned(fi)(lbl)) return true;
-              const wr = tracker.toWorldThumbRect(fi, lbl);
-              if (!wr) return false;
-              const cx = wr.x + wr.w * 0.5;
-              const cy = wr.y + wr.h * 0.5;
-              const lSharp = Number.isFinite(lbl.localSharp) ? lbl.localSharp : entry.hSharp;
-              const prev = attemptedWorldLabels.find((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
-              if (prev) {
-                if (prev.sharp >= lSharp * 0.92) return true;
-                prev.sharp = lSharp;
-                return false;
-              }
-              attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
-              return false;
-            };
-            const { detections, candidateLabels: extraLabels } = await window.SlabDecoder.scanMultiSlabCanvas(frameCanvas, {
-              allowed: settings.graders,
-              thorough: false,
-              scanLabels: true,
-              detectLabels: true,
-              isRegionAlreadyScanned: skipExtra,
-              isCancelled: () => cancelRequested,
-            });
-            for (const det of detections) {
-              const cx = (det.slabBox.x + det.slabBox.w * 0.5) / origW - 0.5;
-              const cy = (det.slabBox.y + det.slabBox.h * 0.5) / origH - 0.5;
-              rawObservations.push({ frameIndex: fi, sharpness: entry.hSharp, centerScore: 1 - Math.hypot(cx, cy), det });
-              seenCerts.add(`${det.grader}:${det.cert}`);
-              const lwr = tracker.toWorldThumbRect(fi, det.labelBox || det.slabBox);
-              if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
-            }
-            for (const lbl of extraLabels) {
-              const pl = layout.projectRect(fi, lbl);
-              if (pl) {
-                allProjectedLabels.push({
-                  ...pl,
-                  grader: lbl.grader,
-                  ocrCrop: extractCertOcrCrop(frameCanvas, lbl),
-                });
-              }
-            }
-          }
-        }
-        cachedBlobs.clear();
-        sharpCanvas.width = 0;
-        sharpCanvas.height = 0;
-
-        progressTitle.textContent = 'Finalizing stitched image…';
-        progressBarFill.style.width = '96%';
-        await sleep(0);
-        compositor.finish(resultCanvas);
-
-        const byCert = new Map();
-        for (const obs of rawObservations) {
-          const pSlab = layout.projectRect(obs.frameIndex, obs.det.slabBox);
-          const pBar = layout.projectRect(obs.frameIndex, obs.det.barcodeBox);
-          const pLbl = obs.det.labelBox ? layout.projectRect(obs.frameIndex, obs.det.labelBox) : null;
-          if (!pSlab || !pBar) continue;
-          const key = `${obs.det.grader}:${obs.det.cert}`;
-          const score = obs.sharpness * (0.6 + obs.centerScore) + (pLbl ? 50 : 0);
+        const frameId = `vid_f_${w.winIdx}`;
+        for (const det of detections) {
+          const cx = (det.slabBox.x + det.slabBox.w * 0.5) / origW - 0.5;
+          const cy = (det.slabBox.y + det.slabBox.h * 0.5) / origH - 0.5;
+          const score = w.hSharp * (0.6 + (1 - Math.hypot(cx, cy))) + (det.labelBox ? 50 : 0);
+          const key = `${det.grader}:${det.cert}`;
           const prev = byCert.get(key);
           if (!prev) {
             byCert.set(key, {
-              ...obs.det,
-              slabBox: clampRect(pSlab, resultCanvas.width, resultCanvas.height),
-              barcodeBox: clampRect(pBar, resultCanvas.width, resultCanvas.height),
-              labelBox: pLbl ? clampRect(pLbl, resultCanvas.width, resultCanvas.height) : null,
+              ...det,
+              frameId,
+              timeSec: w.timeSec,
               score,
               framesCount: 1,
+              thumbUrl: makeCardThumb(frameCanvas, det),
             });
           } else {
             prev.framesCount++;
             if (score > prev.score) {
-              prev.slabBox = clampRect(pSlab, resultCanvas.width, resultCanvas.height);
-              prev.barcodeBox = clampRect(pBar, resultCanvas.width, resultCanvas.height);
-              prev.labelBox = pLbl ? clampRect(pLbl, resultCanvas.width, resultCanvas.height) : prev.labelBox;
+              prev.slabBox = det.slabBox;
+              prev.barcodeBox = det.barcodeBox;
+              prev.labelBox = det.labelBox || prev.labelBox;
+              prev.frameId = frameId;
+              prev.timeSec = w.timeSec;
               prev.score = score;
+              prev.thumbUrl = makeCardThumb(frameCanvas, det);
             }
           }
         }
 
-        const panoRes = await window.SlabDecoder.scanMultiSlabCanvas(resultCanvas, {
-          allowed: settings.graders,
-          thorough: false,
-          scanLabels: false,
-          detectLabels: true,
-        });
-        for (const det of panoRes.detections) {
-          const key = `${det.grader}:${det.cert}`;
-          if (!byCert.has(key)) byCert.set(key, { ...det, framesCount: 1 });
-        }
-
-        projectedCards = [...byCert.values()].map((c, idx) => ({
-          id: `card_${idx}_${c.grader}_${c.cert}`,
-          ...c,
-          thumbUrl: makeCardThumb(resultCanvas, c),
+        const unread = findUnreadLabels(candidateLabels, detections).map((lbl) => ({
+          ...lbl,
+          ocrCrop: extractCertOcrCrop(frameCanvas, lbl),
         }));
 
-        const mergedLabels = dedupeLabels([...allProjectedLabels, ...panoRes.candidateLabels]);
-        panoUnreadLabels = findUnreadLabels(mergedLabels, projectedCards);
-        currentModeMeta = `Stitched ${layout.keyframes.length} keyframes (${layout.trackedCount}/${layout.totalFrames} tracked, ${layout.loopClosures} loop closures · ${decodeBackend}) · ${resultCanvas.width}×${resultCanvas.height}px`;
-      } else {
-        const bestEntry = cachedBlobs.get(bestFrameForFallback.index);
-        const bestBlob = bestEntry && bestEntry.blob;
-        if (bestBlob && typeof createImageBitmap === 'function') {
-          const bmp = await createImageBitmap(bestBlob);
-          resultCanvas.width = origW;
-          resultCanvas.height = origH;
-          resultCanvas.getContext('2d').drawImage(bmp, 0, 0, origW, origH);
-          bmp.close();
-        } else if (video) {
-          await seekVideo(video, bestFrameForFallback.timeSec);
-          resultCanvas.width = origW;
-          resultCanvas.height = origH;
-          resultCanvas.getContext('2d').drawImage(video, 0, 0, origW, origH);
-        }
-        const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(resultCanvas, {
-          allowed: settings.graders,
-          thorough: true,
+        scannedFrames.push({
+          id: frameId,
+          label: `${w.timeSec.toFixed(1)}s`,
+          timeSec: w.timeSec,
+          width: origW,
+          height: origH,
+          hSharp: w.hSharp,
+          canvas: null,
+          blob: w.blob,
+          detCount: detections.length,
+          unreadLabels: unread,
         });
-        cachedBlobs.clear();
-        projectedCards = detections.map((c, idx) => ({
-          id: `card_${idx}_${c.grader}_${c.cert}`,
-          ...c,
-          framesCount: 1,
-          thumbUrl: makeCardThumb(resultCanvas, c),
-        }));
-        panoUnreadLabels = findUnreadLabels(candidateLabels, projectedCards);
-        currentModeMeta = `Video scan (unstitched · ${decodeBackend}) · ${projectedCards.length} unique cards`;
+
+        const pct = Math.round(46 + ((i + 1) / Math.max(1, scanWins.length)) * 52);
+        progressBarFill.style.width = `${pct}%`;
+        progressDetail.textContent = `Scanned frame ${i + 1}/${scanWins.length} (${w.timeSec.toFixed(1)}s)`;
+        progressFound.textContent = `${byCert.size} unique card${byCert.size === 1 ? '' : 's'} found`;
+        await sleep(0);
       }
 
+      windows.clear();
       if (frameCanvas) { frameCanvas.width = 0; frameCanvas.height = 0; }
-      if (thumbCanvas) { thumbCanvas.width = 0; thumbCanvas.height = 0; }
       if (sharpCanvas) { sharpCanvas.width = 0; sharpCanvas.height = 0; }
 
-      currentCards = projectedCards;
-      unreadLabels = panoUnreadLabels;
+      // Keep every frame that holds a decoded card's best view + up to 20 sharpest unread-label frames for OCR
+      const cardFrameIds = new Set([...byCert.values()].map((c) => c.frameId));
+      const extraUnreadFrames = scannedFrames
+        .filter((f) => !cardFrameIds.has(f.id) && f.unreadLabels.length > 0)
+        .sort((a, b) => b.hSharp - a.hSharp)
+        .slice(0, 20);
+      const keepIds = new Set([...cardFrameIds, ...extraUnreadFrames.map((f) => f.id)]);
+      if (keepIds.size === 0 && scannedFrames.length > 0) {
+        const sharpest = [...scannedFrames].sort((a, b) => b.hSharp - a.hSharp)[0];
+        keepIds.add(sharpest.id);
+      }
+      resultFrames = scannedFrames.filter((f) => keepIds.has(f.id));
+
+      currentCards = [...byCert.values()].map((c, idx) => ({
+        id: `card_${idx}_${c.grader}_${c.cert}`,
+        ...c,
+      }));
+
+      // Default active frame: frame containing the most decoded cards (or sharpest frame if 0)
+      let startIdx = 0;
+      let bestFrameScore = -1;
+      for (let i = 0; i < resultFrames.length; i++) {
+        const f = resultFrames[i];
+        const ownCards = currentCards.filter((c) => c.frameId === f.id).length;
+        const sc = ownCards * 10000 + f.hSharp;
+        if (sc > bestFrameScore) { bestFrameScore = sc; startIdx = i; }
+      }
+
+      currentModeMeta = `Scanned ${scanWins.length} sharp frames (${decodeBackend}) · ${origW}×${origH}px`;
       selectedId = null;
 
       progressBarFill.style.width = '100%';
-      showView('result');
-      fitViewport();
-      renderResults();
+      await presentResultView(startIdx);
     } finally {
       if (video) {
         video.pause();
@@ -1030,7 +861,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Optional Lazy-Loaded Multi-Frame Consensus OCR Fallback (Tesseract.js)
+  // Optional Lazy-Loaded Neural Multi-Frame Consensus OCR (PP-OCRv4 + Tesseract fallback)
   // ---------------------------------------------------------------------------
   let tesseractWorkerPromise = null;
   function loadTesseractWorker() {
@@ -1055,66 +886,13 @@
     return tesseractWorkerPromise;
   }
 
-  function voteOcrReads(reads) {
-    if (!reads.length) return null;
-    // 1. Exact agreement across >= 2 independent frames
-    const counts = new Map();
-    for (const r of reads) {
-      const prev = counts.get(r.cert) || { n: 0, confSum: 0 };
-      prev.n++;
-      prev.confSum += r.conf;
-      counts.set(r.cert, prev);
-    }
-    let bestExact = null;
-    for (const [cert, info] of counts.entries()) {
-      const avgConf = info.confSum / info.n;
-      if (info.n >= 2 && avgConf >= 40) {
-        if (!bestExact || info.n > bestExact.n || (info.n === bestExact.n && avgConf > bestExact.conf)) {
-          bestExact = { cert, conf: avgConf, n: info.n, mode: `${info.n}/${reads.length} frames` };
-        }
-      }
-    }
-    if (bestExact) return bestExact;
-
-    // 2. Per-digit majority vote across 3 same-length reads (every digit must have >=2 agreeing frames)
-    if (reads.length >= 3) {
-      const byLen = new Map();
-      for (const r of reads) {
-        const arr = byLen.get(r.cert.length) || [];
-        arr.push(r);
-        byLen.set(r.cert.length, arr);
-      }
-      for (const [len, arr] of byLen.entries()) {
-        if (arr.length < 3) continue;
-        let out = '';
-        let ok = true;
-        for (let p = 0; p < len; p++) {
-          const dCnt = {};
-          for (const r of arr) dCnt[r.cert[p]] = (dCnt[r.cert[p]] || 0) + 1;
-          const top = Object.entries(dCnt).sort((a, b) => b[1] - a[1])[0];
-          if (!top || top[1] < 2) { ok = false; break; }
-          out += top[0];
-        }
-        const avgConf = arr.reduce((a, b) => a + b.conf, 0) / arr.length;
-        if (ok && avgConf >= 46) return { cert: out, conf: avgConf, n: arr.length, mode: 'digit vote' };
-      }
-    }
-
-    // 3. Single-crop / high-confidence fallback
-    const topSingle = [...reads].sort((a, b) => b.conf - a.conf)[0];
-    if (topSingle && topSingle.conf >= 78) {
-      return { cert: topSingle.cert, conf: topSingle.conf, n: 1, mode: `${Math.round(topSingle.conf)}%` };
-    }
-    return null;
-  }
-
   async function runOcrOnUnreadLabels() {
-    if (!unreadLabels.length) return;
+    const totalUnread = getTotalUnreadCount();
+    if (!totalUnread) return;
     btnRunOcr.disabled = true;
     const origText = btnRunOcr.textContent;
     btnRunOcr.textContent = 'Loading neural OCR…';
     try {
-      // Prefer PP-OCRv4 neural scene-text ONNX (~10-20ms/crop, cached in IndexedDB), fallback to Tesseract.js
       let useNeural = false;
       let tesseractWorker = null;
       if (window.SlabOcr && typeof window.SlabOcr.getOnnxSession === 'function') {
@@ -1130,83 +908,136 @@
         tesseractWorker = await loadTesseractWorker();
       }
 
-      const existingKeys = new Set(currentCards.map((c) => `${c.grader}:${c.cert}`));
-      let added = 0;
+      // Gather unread label crops across all captured frames, sorted sharpest-first (cap at 90 crops for speed)
+      const tasks = [];
+      for (const frame of resultFrames) {
+        if (!frame.unreadLabels || !frame.unreadLabels.length) continue;
+        for (const lbl of frame.unreadLabels) {
+          if (!settings.graders[lbl.grader]) continue;
+          if (!lbl.ocrCrop || !lbl.ocrCrop.imgData) continue;
+          tasks.push({ frame, lbl, sharp: lbl.ocrCrop.sharp || frame.hSharp || 0 });
+        }
+      }
+      tasks.sort((a, b) => b.sharp - a.sharp);
+      const selectedTasks = tasks.slice(0, 90);
 
-      for (let i = 0; i < unreadLabels.length; i++) {
-        const lbl = unreadLabels[i];
-        if (!settings.graders[lbl.grader]) continue;
-        btnRunOcr.textContent = `Reading ${i + 1}/${unreadLabels.length}…`;
+      // Aggregate reads by `${grader}:${cert}` across all frames for cross-frame consensus voting!
+      const readsByKey = new Map();
 
-        // Use native-resolution multi-frame crops when available (video mode), else crop stitched/single canvas
-        const crops = (lbl.ocrCrops && lbl.ocrCrops.length)
-          ? lbl.ocrCrops.slice(0, 3)
-          : [extractCertOcrCrop(resultCanvas, lbl)];
+      for (let i = 0; i < selectedTasks.length; i++) {
+        const { frame, lbl, sharp } = selectedTasks[i];
+        if ((i & 3) === 0 || i === selectedTasks.length - 1) {
+          btnRunOcr.textContent = `Reading ${i + 1}/${selectedTasks.length}…`;
+        }
 
-        let voted = null;
+        let hit = null;
         if (useNeural) {
-          voted = await window.SlabOcr.recognizeSlabCrops(crops, lbl.grader);
+          hit = await window.SlabOcr.recognizeSingleCrop(lbl.ocrCrop.imgData, lbl.grader);
         } else {
           const re = lbl.grader === 'CGC' ? /^\d{10,12}$/ : lbl.grader === 'ACE' ? /^\d{5,9}$/ : /^\d{8,9}$/;
-          const reads = [];
-          for (const crop of crops) {
-            if (!crop || !crop.imgData) continue;
-            const iso = window.SlabOcr ? window.SlabOcr.isolateCertLine(crop.imgData, lbl.grader).primary : crop.imgData;
-            const up = window.SlabDecoder.lanczosGray(iso, iso.width * 3, iso.height * 3);
-            const sharp = window.SlabDecoder.unsharp1D(up, 1.8, 1, 1);
-            const prep = window.SlabDecoder.padWhite(window.SlabDecoder.gammaContrast(sharp, 0.80), 24, 16);
-            scratch.width = prep.width;
-            scratch.height = prep.height;
-            sctx.putImageData(prep, 0, 0);
-
-            const { data } = await tesseractWorker.recognize(scratch);
-            const lines = (data && data.text ? data.text : '')
-              .split(/[\r\n]+/)
-              .map((ln) => ln.replace(/\D+/g, ''))
-              .filter((tok) => re.test(tok));
-            const certTok = lines.length ? lines[lines.length - 1] : null;
-            const conf = data && typeof data.confidence === 'number' ? data.confidence : 0;
-            if (certTok && conf >= 38) {
-              reads.push({ cert: certTok, conf });
-              if (reads.length >= 2 && reads.filter((r) => r.cert === certTok).length >= 2) break;
-            }
+          const iso = window.SlabOcr ? window.SlabOcr.isolateCertLine(lbl.ocrCrop.imgData, lbl.grader).primary : lbl.ocrCrop.imgData;
+          const up = window.SlabDecoder.lanczosGray(iso, iso.width * 3, iso.height * 3);
+          const sh = window.SlabDecoder.unsharp1D(up, 1.8, 1, 1);
+          const prep = window.SlabDecoder.padWhite(window.SlabDecoder.gammaContrast(sh, 0.80), 24, 16);
+          scratch.width = prep.width;
+          scratch.height = prep.height;
+          sctx.putImageData(prep, 0, 0);
+          const { data } = await tesseractWorker.recognize(scratch);
+          const lines = (data && data.text ? data.text : '')
+            .split(/[\r\n]+/)
+            .map((ln) => ln.replace(/\D+/g, ''))
+            .filter((tok) => re.test(tok));
+          const certTok = lines.length ? lines[lines.length - 1] : null;
+          const conf = data && typeof data.confidence === 'number' ? data.confidence : 0;
+          if (certTok && conf >= 45) {
+            hit = { cert: certTok, meanP: conf / 100, minP: conf / 100 };
           }
-          voted = voteOcrReads(reads);
         }
 
-        if (voted) {
-          const parsed = window.SlabDecoder.parseBarcode(voted.cert, settings.graders);
+        if (hit && hit.meanP >= 0.58) {
+          const parsed = window.SlabDecoder.parseBarcode(hit.cert, settings.graders);
           if (parsed) {
             const key = `${parsed.grader}:${parsed.cert}`;
-            if (!existingKeys.has(key)) {
-              existingKeys.add(key);
-              const g = GRADER_MAP[parsed.grader];
-              const slabBox = window.SlabDecoder.estimateSlabBox(parsed.grader, lbl, lbl, resultCanvas.width, resultCanvas.height);
-              const card = {
-                id: `ocr_${Date.now()}_${i}_${parsed.cert}`,
-                grader: parsed.grader,
-                cert: parsed.cert,
-                certUrl: g ? g.certUrl(parsed.cert) : '#',
-                format: `OCR · ${voted.mode}`,
-                source: 'ocr',
-                barcodeBox: lbl,
-                slabBox,
-                labelBox: lbl,
-                framesCount: voted.n,
-                thumbUrl: '',
-              };
-              card.thumbUrl = makeCardThumb(resultCanvas, card);
-              currentCards.push(card);
-              added++;
-            }
+            const arr = readsByKey.get(key) || [];
+            arr.push({ parsed, hit, frame, lbl, sharp });
+            readsByKey.set(key, arr);
           }
         }
-        await sleep(0);
+        if ((i & 3) === 3) await sleep(0);
       }
 
-      unreadLabels = findUnreadLabels(unreadLabels, currentCards);
+      // Accept cards that either (a) appeared on >= 2 distinct frames with good avg prob, OR (b) hit >= 86% calibrated confidence
+      const existingKeys = new Set(currentCards.map((c) => `${c.grader}:${c.cert}`));
+      const thumbCanvas = document.createElement('canvas');
+      let thumbFrameId = null;
+      let added = 0;
+
+      for (const [key, arr] of readsByKey.entries()) {
+        if (existingKeys.has(key)) continue;
+        const distinctFrames = new Set(arr.map((a) => a.frame.id)).size;
+        const avgP = arr.reduce((s, a) => s + a.hit.meanP, 0) / arr.length;
+        const best = [...arr].sort((a, b) => (b.hit.meanP * 1000 + b.sharp) - (a.hit.meanP * 1000 + a.sharp))[0];
+
+        let mode = null;
+        if (distinctFrames >= 2 && avgP >= 0.65) {
+          mode = `${distinctFrames} frames`;
+        } else if (best.hit.meanP >= 0.86 && best.hit.minP >= 0.54) {
+          mode = `${Math.round(best.hit.meanP * 100)}%`;
+        }
+        if (!mode) continue;
+
+        existingKeys.add(key);
+        const { parsed, frame, lbl } = best;
+        if (thumbFrameId !== frame.id) {
+          await drawFrameToCanvas(frame, thumbCanvas);
+          thumbFrameId = frame.id;
+        }
+        const g = GRADER_MAP[parsed.grader];
+        const slabBox = window.SlabDecoder.estimateSlabBox(parsed.grader, lbl, lbl, frame.width, frame.height);
+        const card = {
+          id: `ocr_${Date.now()}_${added}_${parsed.cert}`,
+          grader: parsed.grader,
+          cert: parsed.cert,
+          certUrl: g ? g.certUrl(parsed.cert) : '#',
+          format: `OCR · ${mode}`,
+          source: 'ocr',
+          frameId: frame.id,
+          timeSec: frame.timeSec,
+          barcodeBox: lbl,
+          slabBox,
+          labelBox: lbl,
+          framesCount: distinctFrames,
+          thumbUrl: '',
+        };
+        card.thumbUrl = makeCardThumb(thumbCanvas, card);
+        currentCards.push(card);
+        added++;
+      }
+
+      thumbCanvas.width = 0;
+      thumbCanvas.height = 0;
+
+      // Remove matched labels from frames' unread lists
+      for (const frame of resultFrames) {
+        const frameCards = currentCards.filter((c) => c.frameId === frame.id);
+        frame.unreadLabels = findUnreadLabels(frame.unreadLabels || [], frameCards);
+      }
+
+      // If active frame currently had 0 cards and OCR added cards, jump to the frame with the most cards!
+      const activeFrame = resultFrames[activeFrameIdx];
+      if (added > 0 && activeFrame && currentCards.filter((c) => c.frameId === activeFrame.id).length === 0) {
+        let bestIdx = activeFrameIdx;
+        let bestCnt = 0;
+        for (let i = 0; i < resultFrames.length; i++) {
+          const cnt = currentCards.filter((c) => c.frameId === resultFrames[i].id).length;
+          if (cnt > bestCnt) { bestCnt = cnt; bestIdx = i; }
+        }
+        await showResultFrame(bestIdx, true);
+      } else {
+        renderResults();
+      }
+
       btnRunOcr.textContent = added ? `Added ${added} via OCR` : 'No new certs read';
-      renderResults();
       setTimeout(() => { btnRunOcr.textContent = origText; btnRunOcr.disabled = false; }, 2200);
     } catch (e) {
       console.error('[Slab Scanner] OCR failed', e);
@@ -1222,8 +1053,12 @@
     if (viewResult.hidden) return;
     const borderPx = Math.max(1, Number(settings.borderPx) || 4);
     const badgeScale = Math.min(2.2, Math.max(0.75, Number(settings.badgeScale) || 1.25));
+    const activeFrame = resultFrames[activeFrameIdx] || null;
+    const activeFrameId = activeFrame ? activeFrame.id : null;
 
+    // Sort cards chronologically (for multi-frame scans) then top-to-bottom / left-to-right within each frame
     const sorted = [...currentCards].sort((a, b) => {
+      if (a.timeSec !== b.timeSec) return (a.timeSec || 0) - (b.timeSec || 0);
       const rowTol = Math.max(a.slabBox.h, b.slabBox.h) * 0.45;
       if (Math.abs(a.slabBox.y - b.slabBox.y) > rowTol) return a.slabBox.y - b.slabBox.y;
       return a.slabBox.x - b.slabBox.x;
@@ -1243,13 +1078,25 @@
       ? `${active.length} scanned · ${matchCount} in range · ${nomatchCount} out`
       : `${active.length} card${active.length === 1 ? '' : 's'} scanned`;
 
-    stitchMeta.textContent = currentModeMeta;
+    scanMeta.textContent = currentModeMeta;
 
-    if (unreadLabels.length > 0) {
+    // Frame switcher UI for multi-frame video / live scans
+    if (resultFrames.length > 1 && activeFrame) {
+      const cardsOnFrame = active.filter(({ card }) => card.frameId === activeFrameId).length;
+      frameNav.hidden = false;
+      frameNavLabel.textContent = `Frame ${activeFrameIdx + 1} / ${resultFrames.length} · ${activeFrame.label}${cardsOnFrame ? ` (${cardsOnFrame})` : ''}`;
+      btnFramePrev.disabled = activeFrameIdx <= 0;
+      btnFrameNext.disabled = activeFrameIdx >= resultFrames.length - 1;
+    } else {
+      frameNav.hidden = true;
+    }
+
+    const totalUnread = getTotalUnreadCount();
+    if (totalUnread > 0) {
       ocrBanner.hidden = false;
       ocrBannerText.textContent = currentCards.length === 0
-        ? `Detected ${unreadLabels.length} slab label${unreadLabels.length === 1 ? '' : 's'}, but barcodes were too small to decode in this video.`
-        : `${unreadLabels.length} additional slab label${unreadLabels.length === 1 ? '' : 's'} had unreadable barcodes.`;
+        ? `Detected unread slab labels across ${resultFrames.length} crisp frame${resultFrames.length === 1 ? '' : 's'}, but barcodes could not decode.`
+        : `Additional unread slab labels detected — run neural OCR to read printed cert numbers.`;
     } else {
       ocrBanner.hidden = true;
     }
@@ -1263,8 +1110,10 @@
     const strokeW = Math.max(3, Math.round((borderPx / 4) * (Math.max(W, H) / 360)));
     const cornerR = Math.round(Math.max(W, H) / 140);
 
-    if (overlayMode !== 'none') {
+    // Draw overlays ONLY for cards belonging to the currently displayed frame
+    if (overlayMode !== 'none' && activeFrameId) {
       for (const { card, cls } of active) {
+        if (card.frameId !== activeFrameId) continue;
         if (overlayMode === 'match' && cls === 'nomatch') continue;
         const b = card.slabBox;
         const rect = svgEl('rect', {
@@ -1317,8 +1166,8 @@
       empty.className = 'empty-state';
       empty.textContent = active.length
         ? 'No cards match this filter tab.'
-        : unreadLabels.length
-          ? `No barcodes decoded yet (${unreadLabels.length} slab labels detected). Try "Read Printed Cert # (OCR)", hold the camera closer, or use Photo mode for dense 9-digit PSA slabs.`
+        : totalUnread
+          ? 'No barcodes decoded yet. Try "Read Printed Cert # (OCR)", hold the camera closer, or shoot in 4K.'
           : 'No slab barcodes found. Try getting closer, reducing glass glare, or toggling graders above.';
       resultsList.append(empty);
       return;
@@ -1349,7 +1198,8 @@
       const metaLine = document.createElement('div');
       metaLine.className = 'card-meta-line';
       const statusLabel = cls === 'match' ? 'In range' : cls === 'nomatch' ? 'Out of range' : 'Scanned';
-      metaLine.textContent = `${statusLabel} · ${card.format}${card.framesCount > 1 ? ` · ${card.framesCount} frames` : ''}`;
+      const timeTag = resultFrames.length > 1 && Number.isFinite(card.timeSec) ? ` · ${card.timeSec.toFixed(1)}s` : '';
+      metaLine.textContent = `${statusLabel} · ${card.format}${card.framesCount > 1 ? ` · ${card.framesCount} frames` : ''}${timeTag}`;
 
       const actions = document.createElement('div');
       actions.className = 'card-actions';
@@ -1381,15 +1231,22 @@
     }
   }
 
-  function selectCard(id, zoomToCard = false) {
+  async function selectCard(id, zoomToCard = false) {
     selectedId = selectedId === id && !zoomToCard ? null : id;
-    renderResults();
+    const card = selectedId ? currentCards.find((c) => c.id === selectedId) : null;
+    if (card && card.frameId) {
+      const targetIdx = resultFrames.findIndex((f) => f.id === card.frameId);
+      if (targetIdx >= 0 && targetIdx !== activeFrameIdx) {
+        await showResultFrame(targetIdx, false);
+      } else {
+        renderResults();
+      }
+    } else {
+      renderResults();
+    }
     const row = resultsList.querySelector(`.card-row[data-id="${CSS.escape(id)}"]`);
     if (row) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    if (zoomToCard && selectedId) {
-      const card = currentCards.find((c) => c.id === selectedId);
-      if (card) focusBoxInViewport(card.slabBox);
-    }
+    if (zoomToCard && card) focusBoxInViewport(card.slabBox);
   }
 
   // ---------------------------------------------------------------------------
@@ -1482,43 +1339,47 @@
       }
     });
 
-    const endPtr = (e) => {
+    const release = (e) => {
       pointers.delete(e.pointerId);
       if (pointers.size < 2) { lastDist = 0; lastMid = null; }
       if (pointers.size === 1) {
-        const [rem] = [...pointers.values()];
-        dragLast = { x: rem.x, y: rem.y };
-      } else {
+        const p = [...pointers.values()][0];
+        dragLast = { x: p.x, y: p.y };
+      } else if (pointers.size === 0) {
         dragLast = null;
         viewport.classList.remove('is-dragging');
       }
     };
-    viewport.addEventListener('pointerup', endPtr);
-    viewport.addEventListener('pointercancel', endPtr);
+    viewport.addEventListener('pointerup', release);
+    viewport.addEventListener('pointercancel', release);
     window.addEventListener('resize', () => { if (!viewResult.hidden) fitViewport(); });
   }
 
   // ---------------------------------------------------------------------------
-  // Annotated Export
+  // Export Annotated Frame & Recorded Live Video
   // ---------------------------------------------------------------------------
   async function exportAnnotatedImage() {
     const W = resultCanvas.width;
     const H = resultCanvas.height;
     if (!W || !H) return;
+    const activeFrame = resultFrames[activeFrameIdx];
+    const activeFrameId = activeFrame ? activeFrame.id : null;
+
     const out = document.createElement('canvas');
     out.width = W;
     out.height = H;
     const ctx = out.getContext('2d');
     ctx.drawImage(resultCanvas, 0, 0);
 
-    const borderPx = Math.max(1, Number(settings.borderPx) || 4);
-    const badgeScale = Math.min(2.2, Math.max(0.75, Number(settings.badgeScale) || 1.25));
-    const strokeW = Math.max(3, Math.round((borderPx / 4) * (Math.max(W, H) / 360)));
-    const cornerR = Math.round(Math.max(W, H) / 140);
-    const fontSize = Math.max(14, Math.round((Math.max(W, H) / 90) * (badgeScale / 1.3)));
+    if (overlayMode !== 'none' && activeFrameId) {
+      const borderPx = Math.max(1, Number(settings.borderPx) || 4);
+      const badgeScale = Math.min(2.2, Math.max(0.75, Number(settings.badgeScale) || 1.25));
+      const strokeW = Math.max(3, Math.round((borderPx / 4) * (Math.max(W, H) / 360)));
+      const cornerR = Math.round(Math.max(W, H) / 140);
+      const fontSize = Math.max(16, Math.round((Math.max(W, H) / 72) * (badgeScale / 1.3)));
 
-    if (overlayMode !== 'none') {
       for (const card of currentCards) {
+        if (card.frameId !== activeFrameId) continue;
         if (!settings.graders[card.grader]) continue;
         const cls = classifyCard(card);
         if (overlayMode === 'match' && cls === 'nomatch') continue;
@@ -1579,12 +1440,7 @@
         } catch { /* fallback to download */ }
       }
     }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    downloadBlob(blob, filename);
   }
 
   function formatBytesMB(bytes) {
@@ -1683,72 +1539,11 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Real-Time Live Camera Stitch & Scan Mode (getUserMedia)
+  // Real-Time 4K Live Camera Scanner (Off-Thread Web Worker + Video Recording)
   // ---------------------------------------------------------------------------
   let liveStream = null;
   let liveLoopActive = false;
-  let liveStitchSession = null;
-
-  async function openLiveCamera() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      alert('Live camera requires HTTPS (or localhost). Use "Take Photo" or "Record Video" instead!');
-      return;
-    }
-    try {
-      const constraintTiers = [
-        { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
-        { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        { facingMode: { ideal: 'environment' } },
-      ];
-      let stream = null;
-      let lastErr = null;
-      for (const videoConstraints of constraintTiers) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
-          break;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      if (!stream) throw lastErr || new Error('Camera access denied');
-      liveStream = stream;
-
-      // Enable continuous autofocus where the camera supports it
-      const track = liveStream.getVideoTracks()[0];
-      if (track && typeof track.getCapabilities === 'function') {
-        try {
-          const caps = track.getCapabilities();
-          if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
-            await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
-          }
-        } catch { /* optional */ }
-      }
-
-      liveVideo.srcObject = liveStream;
-      await liveVideo.play();
-      showView('live');
-      livePanoPip.hidden = true;
-      const vw = liveVideo.videoWidth;
-      const vh = liveVideo.videoHeight;
-      const resTag = Math.max(vw, vh) >= 3000 ? '4K' : `${vw}×${vh}`;
-      liveHud.textContent = `Rear camera (${resTag}) · tap Live Stitch & Scan or Snap Photo`;
-      liveLoopActive = true;
-      runLiveCameraLoop();
-    } catch (e) {
-      alert(`Could not open live camera: ${e.message}. Try "Take Photo" or "Record Video".`);
-    }
-  }
-
-  function releaseLiveSession(sess) {
-    if (!sess) return;
-    if (sess.preview) sess.preview.clear();
-    if (sess.capturedFrames) {
-      for (const c of sess.capturedFrames.values()) {
-        if (c instanceof HTMLCanvasElement) { c.width = 0; c.height = 0; }
-      }
-      sess.capturedFrames.clear();
-    }
-  }
+  let liveScanSession = null;
 
   let liveWorker = null;
   let liveWorkerFailed = false;
@@ -1828,19 +1623,7 @@
     liveHud.classList.toggle('is-good', stateClass === 'good');
   }
 
-  function worldToFrameRect(pose, tracker, origW, origH, wr) {
-    if (!pose || !wr) return null;
-    const sx = origW / tracker.TW;
-    const sy = origH / tracker.TH;
-    return {
-      x: ((wr.x - pose.tx) / pose.s) * sx,
-      y: ((wr.y - pose.ty) / pose.s) * sy,
-      w: (wr.w / pose.s) * sx,
-      h: (wr.h / pose.s) * sy,
-    };
-  }
-
-  function renderLiveOverlay(vw, vh, freshDetections, unreadLabelsInFrame, projectedKnownCards = []) {
+  function renderLiveOverlay(vw, vh, freshDetections, unreadLabelsInFrame) {
     liveOverlay.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
     liveOverlay.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     liveOverlay.replaceChildren();
@@ -1868,7 +1651,6 @@
       liveOverlay.append(txt);
     };
 
-    // 1. Amber dashed outlines for detected-but-still-unread labels (guides user to steady / dodge glare)
     for (const lbl of unreadLabelsInFrame) {
       liveOverlay.append(svgEl('rect', {
         x: lbl.x, y: lbl.y, width: lbl.w, height: lbl.h,
@@ -1878,21 +1660,6 @@
       drawPill(lbl.x, lbl.y, `${lbl.grader} · Hold steady`, 'rgba(180, 83, 9, 0.92)');
     }
 
-    // 2. Previously scanned cards still in frame (projected from world coords -> stay green/blue!)
-    const freshKeys = new Set(freshDetections.map((d) => `${d.grader}:${d.cert}`));
-    for (const known of projectedKnownCards) {
-      if (freshKeys.has(known.key)) continue;
-      const b = known.rect;
-      if (b.x + b.w < 0 || b.y + b.h < 0 || b.x > vw || b.y > vh) continue;
-      liveOverlay.append(svgEl('rect', {
-        x: b.x, y: b.y, width: b.w, height: b.h,
-        rx: 12, stroke: known.col, 'stroke-width': strokeW,
-        class: 'live-scanned-box',
-      }));
-      drawPill(b.x, b.y, `${known.label} ✓`, known.pillFill);
-    }
-
-    // 3. Freshly decoded cards on this frame
     for (const d of freshDetections) {
       const cls = classifyCard(d);
       const col = cls === 'match' ? '#2ea043' : cls === 'norange' ? '#388bfd' : '#8b949e';
@@ -1906,41 +1673,94 @@
     }
   }
 
+  async function openLiveCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      alert('Live camera requires HTTPS (or localhost). Use "Take Photo" or "Record Video" instead!');
+      return;
+    }
+    try {
+      const constraintTiers = [
+        { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
+        { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        { facingMode: { ideal: 'environment' } },
+      ];
+      let stream = null;
+      let lastErr = null;
+      for (const videoConstraints of constraintTiers) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!stream) throw lastErr || new Error('Camera access denied');
+      liveStream = stream;
+
+      const track = liveStream.getVideoTracks()[0];
+      if (track && typeof track.getCapabilities === 'function') {
+        try {
+          const caps = track.getCapabilities();
+          if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+            await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+          }
+        } catch { /* optional */ }
+      }
+
+      liveVideo.srcObject = liveStream;
+      await liveVideo.play();
+      showView('live');
+      if (liveCountPill) liveCountPill.hidden = true;
+      const vw = liveVideo.videoWidth;
+      const vh = liveVideo.videoHeight;
+      const resTag = Math.max(vw, vh) >= 3000 ? '4K' : `${vw}×${vh}`;
+      setLiveHud(`Rear camera (${resTag}) · tap Start Live Scan or Snap Photo`);
+      liveLoopActive = true;
+      runLiveCameraLoop();
+    } catch (e) {
+      alert(`Could not open live camera: ${e.message}. Try "Take Photo" or "Record Video".`);
+    }
+  }
+
+  function releaseLiveSession(sess) {
+    if (!sess) return;
+    if (sess.frames) {
+      for (const f of sess.frames.values()) {
+        if (f.canvas) { f.canvas.width = 0; f.canvas.height = 0; f.canvas = null; }
+      }
+      sess.frames.clear();
+    }
+  }
+
   function closeLiveCamera() {
     liveLoopActive = false;
     terminateLiveWorker();
-    if (liveStitchSession && liveStitchSession.recorder && liveStitchSession.recorder.state !== 'inactive') {
-      try { liveStitchSession.recorder.stop(); } catch { /* ignore */ }
-      liveStitchSession.recorder = null;
+    if (liveScanSession && liveScanSession.recorder && liveScanSession.recorder.state !== 'inactive') {
+      try { liveScanSession.recorder.stop(); } catch { /* ignore */ }
+      liveScanSession.recorder = null;
     }
-    releaseLiveSession(liveStitchSession);
-    liveStitchSession = null;
+    releaseLiveSession(liveScanSession);
+    liveScanSession = null;
     if (liveStream) {
       liveStream.getTracks().forEach((t) => t.stop());
       liveStream = null;
     }
     liveVideo.srcObject = null;
     liveOverlay.replaceChildren();
-    livePanoPip.hidden = true;
+    if (liveCountPill) liveCountPill.hidden = true;
     setLiveHud('Rear camera active');
     btnLiveRec.classList.remove('btn-danger');
     btnLiveRec.classList.add('btn-primary');
-    liveRecLabel.textContent = 'Live Stitch & Scan';
+    liveRecLabel.textContent = 'Start Live Scan';
   }
 
-  function startLiveStitchSession() {
+  function startLiveScanSession() {
     const vw = liveVideo.videoWidth;
     const vh = liveVideo.videoHeight;
     if (!vw || !vh) return;
-    const tracker = window.SlabStitcher.createTracker({
-      origW: vw,
-      origH: vh,
-      maxOutDim: MOBILE ? 2200 : 2800,
-    });
-    const preview = window.SlabStitcher.createLivePreview(tracker.TW, tracker.TH);
     setRecordedVideo(null);
 
-    // Record a copy of the live camera stream via MediaRecorder so users can keep/share debug videos
+    // Record a full-resolution copy of the live camera stream for debugging/sharing
     let recorder = null;
     let recordedMime = '';
     const recordedChunks = [];
@@ -1961,40 +1781,38 @@
       }
     }
 
-    liveStitchSession = {
+    liveScanSession = {
       origW: vw,
       origH: vh,
       startMs: Date.now(),
-      tracker,
-      preview,
       recorder,
       recordedMime,
       recordedChunks,
-      capturedFrames: new Map(),
-      rawObservations: [],
-      seenCerts: new Set(),
-      scannedWorldCards: new Map(), // key -> { worldRect, label, col, pillFill }
-      lastStoredPose: null,
-      lastStoredIdx: -1,
-      lastStoredHSharp: -1,
+      frames: new Map(), // frameId -> { id, label, timeSec, width, height, hSharp, canvas, unreadLabels }
+      byCert: new Map(),
+      frameSeq: 0,
       lastScanMs: 0,
+      lastUnreadSnapMs: 0,
       lastHudChangeMs: 0,
+      scansCompleted: 0,
     };
-    livePanoPip.hidden = false;
-    livePanoCount.textContent = '0 cards';
+    if (liveCountPill) {
+      liveCountPill.hidden = false;
+      liveCountPill.textContent = '0 cards scanned';
+    }
     btnLiveRec.classList.remove('btn-primary');
     btnLiveRec.classList.add('btn-danger');
-    liveRecLabel.textContent = 'Finish & Polish';
-    setLiveHud('Stitching live… pan slowly across the slabs');
+    liveRecLabel.textContent = 'Finish Scan';
+    setLiveHud('Scanning live… pan slowly and pause on amber labels');
   }
 
-  async function finishLiveStitchSession() {
-    const sess = liveStitchSession;
-    liveStitchSession = null;
+  async function finishLiveScanSession() {
+    const sess = liveScanSession;
+    liveScanSession = null;
     liveLoopActive = false;
     terminateLiveWorker();
 
-    // Finalize MediaRecorder BEFORE stopping MediaStream tracks so the container tail isn't truncated!
+    // Finalize MediaRecorder BEFORE stopping MediaStream tracks
     const recordedVideo = await stopLiveRecorder(sess, true);
     if (recordedVideo) {
       setRecordedVideo(recordedVideo);
@@ -2006,157 +1824,74 @@
       liveStream = null;
     }
     liveVideo.srcObject = null;
+    if (liveCountPill) liveCountPill.hidden = true;
+    btnLiveRec.classList.remove('btn-danger');
+    btnLiveRec.classList.add('btn-primary');
+    liveRecLabel.textContent = 'Start Live Scan';
 
-    if (!sess || sess.capturedFrames.size === 0) {
-      closeLiveCamera();
+    if (!sess || sess.frames.size === 0) {
+      releaseLiveSession(sess);
       showView('capture');
       return;
     }
 
-    showView('progress');
-    progressTitle.textContent = 'Polishing live stitch…';
-    progressDetail.textContent = 'Solving loop closures & blending crisp keyframes…';
-    progressBarFill.style.width = '40%';
-    progressFound.textContent = `${sess.seenCerts.size} card${sess.seenCerts.size === 1 ? '' : 's'} scanned live`;
-    await sleep(16);
-
-    try {
-      const layout = sess.tracker.solveLayout(new Set(sess.capturedFrames.keys()));
-      const compositor = window.SlabStitcher.createCompositor(layout);
-      const allProjectedLabels = [];
-      const scannedWorldCenters = [];
-      const attemptedWorldLabels = [];
-
-      // Seed already-decoded live slabs so polish pass focuses on unread slabs
-      for (const info of sess.scannedWorldCards.values()) {
-        const wr = info.worldRect;
-        scannedWorldCenters.push({ x: wr.x + wr.w * 0.5, y: wr.y + wr.h * 0.5, r: Math.max(wr.w, wr.h) * 0.45 });
-      }
-
-      for (let k = 0; k < layout.keyframes.length; k++) {
-        const kf = layout.keyframes[k];
-        const src = sess.capturedFrames.get(kf.frameIndex);
-        if (src) {
-          compositor.addKeyframe(kf, src);
-          const kfSharp = kf.hSharp || kf.sharpness;
-          const skipFn = (lbl) => {
-            const wr = sess.tracker.toWorldThumbRect(kf.frameIndex, lbl);
-            if (!wr) return false;
-            const cx = wr.x + wr.w * 0.5;
-            const cy = wr.y + wr.h * 0.5;
-            if (scannedWorldCenters.some((p) => Math.hypot(p.x - cx, p.y - cy) < p.r)) return true;
-            const lSharp = Number.isFinite(lbl.localSharp) ? lbl.localSharp : kfSharp;
-            const prev = attemptedWorldLabels.find((p) => Math.hypot(p.x - cx, p.y - cy) < p.r);
-            if (prev) {
-              if (prev.sharp >= lSharp * 0.92) return true;
-              prev.sharp = lSharp;
-              return false;
-            }
-            attemptedWorldLabels.push({ x: cx, y: cy, r: Math.max(wr.w, wr.h) * 0.45, sharp: lSharp });
-            return false;
-          };
-
-          const { detections, candidateLabels } = await window.SlabDecoder.scanMultiSlabCanvas(src, {
-            allowed: settings.graders,
-            thorough: false,
-            scanLabels: true,
-            detectLabels: true,
-            isRegionAlreadyScanned: skipFn,
-          });
-          for (const det of detections) {
-            sess.rawObservations.push({ frameIndex: kf.frameIndex, sharpness: kfSharp, centerScore: 0.7, det });
-            sess.seenCerts.add(`${det.grader}:${det.cert}`);
-            const lwr = sess.tracker.toWorldThumbRect(kf.frameIndex, det.labelBox || det.slabBox);
-            if (lwr) scannedWorldCenters.push({ x: lwr.x + lwr.w * 0.5, y: lwr.y + lwr.h * 0.5, r: Math.max(lwr.w, lwr.h) * 0.45 });
-          }
-          for (const lbl of candidateLabels) {
-            const pl = layout.projectRect(kf.frameIndex, lbl);
-            if (pl) {
-              allProjectedLabels.push({
-                ...pl,
-                grader: lbl.grader,
-                ocrCrop: extractCertOcrCrop(src, lbl),
-              });
-            }
-          }
-        }
-        progressBarFill.style.width = `${Math.round(45 + ((k + 1) / layout.keyframes.length) * 45)}%`;
-        progressFound.textContent = `${sess.seenCerts.size} unique card${sess.seenCerts.size === 1 ? '' : 's'} found`;
-        await sleep(0);
-      }
-
-      compositor.finish(resultCanvas);
-
-      const byCert = new Map();
-      for (const obs of sess.rawObservations) {
-        const pSlab = layout.projectRect(obs.frameIndex, obs.det.slabBox);
-        const pBar = layout.projectRect(obs.frameIndex, obs.det.barcodeBox);
-        const pLbl = obs.det.labelBox ? layout.projectRect(obs.frameIndex, obs.det.labelBox) : null;
-        if (!pSlab || !pBar) continue;
-        const key = `${obs.det.grader}:${obs.det.cert}`;
-        const score = obs.sharpness * (0.6 + obs.centerScore) + (pLbl ? 50 : 0);
-        const prev = byCert.get(key);
-        if (!prev) {
-          byCert.set(key, {
-            ...obs.det,
-            slabBox: clampRect(pSlab, resultCanvas.width, resultCanvas.height),
-            barcodeBox: clampRect(pBar, resultCanvas.width, resultCanvas.height),
-            labelBox: pLbl ? clampRect(pLbl, resultCanvas.width, resultCanvas.height) : null,
-            score,
-            framesCount: 1,
-          });
-        } else {
-          prev.framesCount++;
-          if (score > prev.score) {
-            prev.slabBox = clampRect(pSlab, resultCanvas.width, resultCanvas.height);
-            prev.barcodeBox = clampRect(pBar, resultCanvas.width, resultCanvas.height);
-            prev.labelBox = pLbl ? clampRect(pLbl, resultCanvas.width, resultCanvas.height) : prev.labelBox;
-            prev.score = score;
-          }
-        }
-      }
-
-      const panoRes = await window.SlabDecoder.scanMultiSlabCanvas(resultCanvas, {
-        allowed: settings.graders,
-        thorough: false,
-        scanLabels: false,
-        detectLabels: true,
-      });
-      for (const det of panoRes.detections) {
-        const key = `${det.grader}:${det.cert}`;
-        if (!byCert.has(key)) byCert.set(key, { ...det, framesCount: 1 });
-      }
-
-      currentCards = [...byCert.values()].map((c, idx) => ({
-        id: `live_${idx}_${c.grader}_${c.cert}`,
-        ...c,
-        thumbUrl: makeCardThumb(resultCanvas, c),
-      }));
-      unreadLabels = findUnreadLabels(dedupeLabels([...allProjectedLabels, ...panoRes.candidateLabels]), currentCards);
-      currentModeMeta = `Live stitched ${layout.keyframes.length} keyframes (${layout.trackedCount} frames tracked, ${layout.loopClosures} loop closures) · ${resultCanvas.width}×${resultCanvas.height}px`;
-      selectedId = null;
-
-      progressBarFill.style.width = '100%';
-      showView('result');
-      fitViewport();
-      renderResults();
-    } finally {
-      releaseLiveSession(sess);
-      btnLiveRec.classList.remove('btn-danger');
-      btnLiveRec.classList.add('btn-primary');
-      liveRecLabel.textContent = 'Live Stitch & Scan';
+    releaseResultFrames();
+    const usedFrameIds = new Set([...sess.byCert.values()].map((c) => c.frameId));
+    const allFrames = [...sess.frames.values()];
+    const unreadKeep = allFrames
+      .filter((f) => !usedFrameIds.has(f.id) && f.unreadLabels && f.unreadLabels.length > 0)
+      .sort((a, b) => b.hSharp - a.hSharp)
+      .slice(0, 12);
+    const keepSet = new Set([...usedFrameIds, ...unreadKeep.map((f) => f.id)]);
+    if (keepSet.size === 0 && allFrames.length > 0) {
+      keepSet.add([...allFrames].sort((a, b) => b.hSharp - a.hSharp)[0].id);
     }
+
+    // Transfer ownership of kept frame canvases to resultFrames; free unused canvases
+    resultFrames = [];
+    for (const f of allFrames) {
+      if (keepSet.has(f.id)) {
+        resultFrames.push({ ...f, blob: null });
+      } else if (f.canvas) {
+        f.canvas.width = 0;
+        f.canvas.height = 0;
+      }
+    }
+    resultFrames.sort((a, b) => a.timeSec - b.timeSec);
+    sess.frames.clear();
+
+    currentCards = [...sess.byCert.values()].map((c, idx) => ({
+      id: `live_${idx}_${c.grader}_${c.cert}`,
+      ...c,
+    }));
+
+    let startIdx = 0;
+    let bestScore = -1;
+    for (let i = 0; i < resultFrames.length; i++) {
+      const f = resultFrames[i];
+      const own = currentCards.filter((c) => c.frameId === f.id).length;
+      const sc = own * 10000 + f.hSharp;
+      if (sc > bestScore) { bestScore = sc; startIdx = i; }
+    }
+
+    const durSec = ((Date.now() - sess.startMs) / 1000).toFixed(1);
+    currentModeMeta = `Live scan (${durSec}s · ${sess.scansCompleted} scans · ${resultFrames.length} frame${resultFrames.length === 1 ? '' : 's'} kept) · ${sess.origW}×${sess.origH}px`;
+    selectedId = null;
+
+    await presentResultView(startIdx);
   }
 
   async function runLiveCameraLoop() {
     const frameC = document.createElement('canvas');
     const frameCtx = frameC.getContext('2d', { willReadFrequently: true });
-    const thumbC = document.createElement('canvas');
-    const thumbCtx = thumbC.getContext('2d', { willReadFrequently: true });
     const sharpC = document.createElement('canvas');
     const sharpCtx = sharpC.getContext('2d', { willReadFrequently: true });
+    const motionC = document.createElement('canvas');
+    motionC.width = 96;
+    motionC.height = 96;
+    const motionCtx = motionC.getContext('2d', { willReadFrequently: true });
+    let prevMotionLuma = null;
 
-    // Pre-warm off-thread live scan worker
     getLiveScanWorker();
 
     let scanInFlight = false;
@@ -2165,16 +1900,18 @@
     let latestUnreadLabels = [];
     let latestScanTimeMs = 0;
 
-    const captureLiveTile = (sess, frameIdx, vw, vh, hSharp) => {
-      const kfCanvas = document.createElement('canvas');
+    const cloneFrameCanvas = (src, vw, vh) => {
+      const c = document.createElement('canvas');
       const capScale = Math.min(1, (MOBILE ? 2400 : 3200) / Math.max(vw, vh));
-      kfCanvas.width = Math.round(vw * capScale);
-      kfCanvas.height = Math.round(vh * capScale);
-      kfCanvas.getContext('2d').drawImage(frameC, 0, 0, kfCanvas.width, kfCanvas.height);
-      sess.capturedFrames.set(frameIdx, kfCanvas);
-      sess.lastStoredIdx = frameIdx;
-      sess.lastStoredHSharp = hSharp;
+      c.width = Math.round(vw * capScale);
+      c.height = Math.round(vh * capScale);
+      c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+      return { canvas: c, scale: capScale };
     };
+
+    const scaleRect = (r, s) => (r && s !== 1
+      ? { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }
+      : r);
 
     while (liveLoopActive) {
       const t0 = performance.now();
@@ -2187,7 +1924,7 @@
         }
         frameCtx.drawImage(liveVideo, 0, 0, vw, vh);
 
-        // Anisotropic half-res horizontal sharpness probe (~0.8ms)
+        // Anisotropic horizontal sharpness probe (~0.8ms)
         const sW = Math.max(240, Math.round(vw * 0.5));
         const sH = Math.min(240, vh);
         if (sharpC.width !== sW || sharpC.height !== sH) {
@@ -2197,119 +1934,134 @@
         sharpCtx.drawImage(frameC, 0, 0, sW, sH);
         const hSharp = window.SlabDecoder.measureHorizSharpness(sharpCtx.getImageData(0, 0, sW, sH)).global;
 
+        // Cheap 96x96 luma frame-difference motion meter (~0.1ms, no stitcher needed!)
+        motionCtx.drawImage(frameC, 0, 0, 96, 96);
+        const md = motionCtx.getImageData(0, 0, 96, 96).data;
+        const curLuma = new Uint8Array(96 * 96);
+        let diffSum = 0;
+        for (let i = 0, j = 0; i < curLuma.length; i++, j += 4) {
+          const l = (md[j] * 77 + md[j + 1] * 150 + md[j + 2] * 29) >> 8;
+          curLuma[i] = l;
+          if (prevMotionLuma) diffSum += Math.abs(l - prevMotionLuma[i]);
+        }
+        const motionScore = prevMotionLuma ? diffSum / curLuma.length : 0;
+        prevMotionLuma = curLuma;
+
         const now = Date.now();
-        const sess = liveStitchSession;
+        const sess = liveScanSession;
 
         if (sess) {
-          if (thumbC.width !== sess.tracker.TW || thumbC.height !== sess.tracker.TH) {
-            thumbC.width = sess.tracker.TW;
-            thumbC.height = sess.tracker.TH;
-          }
-          thumbCtx.drawImage(frameC, 0, 0, thumbC.width, thumbC.height);
-          const thumbData = thumbCtx.getImageData(0, 0, thumbC.width, thumbC.height);
-          const tr = sess.tracker.addFrame((now - sess.startMs) / 1000, thumbData, hSharp);
+          const isSteady = motionScore < 14 && hSharp >= 45;
+          if (!scanInFlight && now - sess.lastScanMs >= (isSteady ? 140 : 220)) {
+            scanInFlight = true;
+            sess.lastScanMs = now;
+            const jobSess = sess;
+            const jobTimeSec = (now - sess.startMs) / 1000;
+            const jobHSharp = hSharp;
+            const jobSnap = cloneFrameCanvas(frameC, vw, vh);
 
-          // Project previously scanned cards into the current frame so confirmed slabs stay green
-          const projectedKnown = [];
-          if (tr.tracked && tr.pose) {
-            for (const [key, info] of sess.scannedWorldCards.entries()) {
-              const rect = worldToFrameRect(tr.pose, sess.tracker, vw, vh, info.worldRect);
-              if (rect) projectedKnown.push({ key, rect, label: info.label, col: info.col, pillFill: info.pillFill });
-            }
-
-            // Lucky-frame capture & upgrade for the current spatial region
-            const distFromStored = sess.lastStoredPose
-              ? Math.hypot((tr.pose.tx - sess.lastStoredPose.tx) / (sess.tracker.TW * sess.lastStoredPose.s), (tr.pose.ty - sess.lastStoredPose.ty) / (sess.tracker.TH * sess.lastStoredPose.s))
-              : 1;
-            const scaleFromStored = sess.lastStoredPose ? Math.abs(Math.log(tr.pose.s / sess.lastStoredPose.s)) : 0;
-
-            if (tr.isNewRegion || distFromStored > 0.22 || scaleFromStored > 0.10) {
-              sess.preview.addTile(thumbC, tr.pose);
-              if (sess.capturedFrames.size < 40) {
-                captureLiveTile(sess, tr.frameIndex, vw, vh, hSharp);
-                sess.lastStoredPose = { ...tr.pose };
+            scanLiveFrameOffThread(frameC, {
+              allowed: { ...settings.graders },
+              thorough: false,
+              scanLabels: isSteady,
+              detectLabels: true,
+            }).then(({ detections, candidateLabels }) => {
+              if (!liveLoopActive || liveScanSession !== jobSess) {
+                jobSnap.canvas.width = 0;
+                jobSnap.canvas.height = 0;
+                return;
               }
-            } else if (hSharp > sess.lastStoredHSharp * 1.08) {
-              // Swap in a crisper paused frame for this same spatial window!
-              if (sess.lastStoredIdx >= 0 && sess.lastStoredHSharp < 120) {
-                const oldC = sess.capturedFrames.get(sess.lastStoredIdx);
-                if (oldC) { oldC.width = 0; oldC.height = 0; sess.capturedFrames.delete(sess.lastStoredIdx); }
-              }
-              if (sess.capturedFrames.size < 40) {
-                captureLiveTile(sess, tr.frameIndex, vw, vh, hSharp);
-              }
-            }
-            sess.preview.renderTo(livePanoCanvas, tr.pose);
+              jobSess.scansCompleted++;
+              const unread = findUnreadLabels(candidateLabels || [], detections);
+              let keptSnap = false;
+              const frameId = `live_f_${++jobSess.frameSeq}`;
 
-            // Non-blocking off-thread barcode + unread-label scan dispatch (1 job in flight max)
-            const isSteady = tr.motion <= 0.14 && hSharp >= 45;
-            if (!scanInFlight && now - sess.lastScanMs >= (isSteady ? 140 : 220)) {
-              scanInFlight = true;
-              sess.lastScanMs = now;
-              const jobFrameIdx = tr.frameIndex;
-              const jobPose = { ...tr.pose };
-              const jobHSharp = hSharp;
-              const jobSess = sess;
-              const jobAllowed = { ...settings.graders };
-
-              scanLiveFrameOffThread(frameC, {
-                allowed: jobAllowed,
-                thorough: false,
-                scanLabels: isSteady,
-                detectLabels: true,
-              }).then(({ detections, candidateLabels }) => {
-                if (!liveLoopActive || liveStitchSession !== jobSess) return;
-                for (const d of detections) {
-                  const cls = classifyCard(d);
-                  const col = cls === 'match' ? '#2ea043' : cls === 'norange' ? '#388bfd' : '#8b949e';
-                  const pillFill = cls === 'match' ? '#1a7f37' : cls === 'norange' ? '#0969da' : 'rgba(72, 79, 88, 0.92)';
-                  const key = `${d.grader}:${d.cert}`;
-                  jobSess.seenCerts.add(key);
-                  const cx = (d.slabBox.x + d.slabBox.w * 0.5) / vw - 0.5;
-                  const cy = (d.slabBox.y + d.slabBox.h * 0.5) / vh - 0.5;
-                  jobSess.rawObservations.push({ frameIndex: jobFrameIdx, sharpness: jobHSharp, centerScore: 1 - Math.hypot(cx, cy), det: d });
-                  const wr = jobSess.tracker.toWorldThumbRect(jobFrameIdx, d.slabBox);
-                  if (wr) {
-                    jobSess.preview.addHighlight(wr, col, key);
-                    jobSess.scannedWorldCards.set(key, { worldRect: wr, label: `${d.grader} ${d.cert}`, col, pillFill });
-                  }
+              const ensureFrameSaved = () => {
+                if (!keptSnap) {
+                  keptSnap = true;
+                  const unreadScaled = unread.map((u) => {
+                    const su = { ...scaleRect(u, jobSnap.scale), grader: u.grader, localSharp: u.localSharp };
+                    return { ...su, ocrCrop: extractCertOcrCrop(jobSnap.canvas, su) };
+                  });
+                  jobSess.frames.set(frameId, {
+                    id: frameId,
+                    label: `${jobTimeSec.toFixed(1)}s`,
+                    timeSec: jobTimeSec,
+                    width: jobSnap.canvas.width,
+                    height: jobSnap.canvas.height,
+                    hSharp: jobHSharp,
+                    canvas: jobSnap.canvas,
+                    unreadLabels: unreadScaled,
+                  });
                 }
-                // Filter out candidate labels that overlap freshly decoded OR previously scanned world cards
-                const knownRects = [];
-                for (const info of jobSess.scannedWorldCards.values()) {
-                  const r = worldToFrameRect(jobPose, jobSess.tracker, vw, vh, info.worldRect);
-                  if (r) knownRects.push(r);
+              };
+
+              for (const det of detections) {
+                const key = `${det.grader}:${det.cert}`;
+                const cx = (det.slabBox.x + det.slabBox.w * 0.5) / vw - 0.5;
+                const cy = (det.slabBox.y + det.slabBox.h * 0.5) / vh - 0.5;
+                const score = jobHSharp * (0.6 + (1 - Math.hypot(cx, cy))) + (det.labelBox ? 50 : 0);
+                const prev = jobSess.byCert.get(key);
+                if (!prev || score > prev.score) {
+                  ensureFrameSaved();
+                  const sSlab = scaleRect(det.slabBox, jobSnap.scale);
+                  const sBar = scaleRect(det.barcodeBox, jobSnap.scale);
+                  const sLbl = scaleRect(det.labelBox, jobSnap.scale);
+                  const cardObj = {
+                    ...det,
+                    slabBox: sSlab,
+                    barcodeBox: sBar,
+                    labelBox: sLbl,
+                    frameId,
+                    timeSec: jobTimeSec,
+                    score,
+                    framesCount: prev ? prev.framesCount + 1 : 1,
+                    thumbUrl: makeCardThumb(jobSnap.canvas, { slabBox: sSlab, labelBox: sLbl }),
+                  };
+                  jobSess.byCert.set(key, cardObj);
+                } else {
+                  prev.framesCount++;
                 }
-                const unread = (candidateLabels || []).filter((lbl) => {
-                  const lcx = lbl.x + lbl.w * 0.5;
-                  const lcy = lbl.y + lbl.h * 0.5;
-                  if (detections.some((d) => {
-                    const b = d.labelBox || d.slabBox;
-                    return lcx >= b.x - 16 && lcx <= b.x + b.w + 16 && lcy >= b.y - 16 && lcy <= b.y + b.h + 16;
-                  })) return false;
-                  return !knownRects.some((b) => lcx >= b.x - 16 && lcx <= b.x + b.w + 16 && lcy >= b.y - 16 && lcy <= b.y + b.h + 16);
-                });
-                latestDetections = detections;
-                latestUnreadLabels = unread;
-                latestScanTimeMs = Date.now();
-                livePanoCount.textContent = `${jobSess.seenCerts.size} card${jobSess.seenCerts.size === 1 ? '' : 's'}`;
-                jobSess.preview.renderTo(livePanoCanvas, jobPose);
-              }).catch(() => { /* ignore */ }).finally(() => {
-                scanInFlight = false;
-              });
-            }
+              }
+
+              // Also save periodic sharp frames with unread labels (for optional post-scan neural OCR)
+              if (!keptSnap && unread.length > 0 && jobHSharp >= 55 && jobSess.frames.size < 32 && Date.now() - jobSess.lastUnreadSnapMs >= 900) {
+                jobSess.lastUnreadSnapMs = Date.now();
+                ensureFrameSaved();
+              }
+
+              // Always keep at least 1 frame so Finish Scan shows something even if 0 cards decoded
+              if (!keptSnap && jobSess.frames.size === 0) {
+                ensureFrameSaved();
+              }
+
+              if (!keptSnap) {
+                jobSnap.canvas.width = 0;
+                jobSnap.canvas.height = 0;
+              }
+
+              latestDetections = detections;
+              latestUnreadLabels = unread;
+              latestScanTimeMs = Date.now();
+              if (liveCountPill) {
+                const n = jobSess.byCert.size;
+                liveCountPill.textContent = `${n} card${n === 1 ? '' : 's'} scanned`;
+              }
+            }).catch(() => {
+              jobSnap.canvas.width = 0;
+              jobSnap.canvas.height = 0;
+            }).finally(() => {
+              scanInFlight = false;
+            });
           }
 
-          // Render live overlay cleanly on every frame (clear stale fresh boxes after 600ms)
-          const fresh = now - latestScanTimeMs < 600 ? latestDetections : [];
-          const unreadVis = now - latestScanTimeMs < 600 ? latestUnreadLabels : [];
-          renderLiveOverlay(vw, vh, fresh, unreadVis, projectedKnown);
+          const fresh = now - latestScanTimeMs < 650 ? latestDetections : [];
+          const unreadVis = now - latestScanTimeMs < 650 ? latestUnreadLabels : [];
+          renderLiveOverlay(vw, vh, fresh, unreadVis);
 
-          // Real-time pan-speed, focus & unread coaching HUD (with 350ms hysteresis)
           if (now - sess.lastHudChangeMs >= 350) {
-            const seen = sess.seenCerts.size;
-            const tiles = sess.capturedFrames.size;
-            if (!tr.tracked || tr.motion > 0.14) {
+            const seen = sess.byCert.size;
+            if (motionScore >= 16) {
               setLiveHud(`Move slower — panning too fast · ${seen} scanned`, 'warn');
             } else if (hSharp < 45) {
               setLiveHud(`Hold steady to focus… · ${seen} scanned`, 'warn');
@@ -2318,30 +2070,29 @@
             } else if (seen > 0) {
               setLiveHud(`All visible slabs scanned (${seen} total) — pan to next`, 'good');
             } else {
-              setLiveHud(`Live stitching · ${tiles} tile${tiles === 1 ? '' : 's'} · aim closer at labels`);
+              setLiveHud('Scanning live… aim closer at slab labels');
             }
             sess.lastHudChangeMs = now;
           }
         } else if (!scanInFlight && now - lastPreviewScanMs >= 220) {
-          // Live preview mode (before tapping Live Stitch & Scan): show amber unread + green/blue decoded boxes!
           scanInFlight = true;
           lastPreviewScanMs = now;
-          const isSteady = hSharp >= 45;
+          const isSteady = hSharp >= 45 && motionScore < 14;
           scanLiveFrameOffThread(frameC, {
             allowed: { ...settings.graders },
             thorough: false,
             scanLabels: isSteady,
             detectLabels: true,
           }).then(({ detections, candidateLabels }) => {
-            if (!liveLoopActive || liveStitchSession) return;
+            if (!liveLoopActive || liveScanSession) return;
             const unread = findUnreadLabels(candidateLabels || [], detections);
-            renderLiveOverlay(vw, vh, detections, unread, []);
+            renderLiveOverlay(vw, vh, detections, unread);
             if (detections.length && !unread.length) {
               setLiveHud(`Scanned: ${detections.map((d) => `${d.grader} ${d.cert}`).join(' · ')}`, 'good');
             } else if (unread.length) {
               setLiveHud(`${detections.length} scanned · hold steady on ${unread.length} amber label${unread.length === 1 ? '' : 's'}`, 'steady');
             } else if (hSharp < 40) {
-              setLiveHud('Hold steady to focus · tap Live Stitch & Scan', 'warn');
+              setLiveHud('Hold steady to focus · tap Start Live Scan', 'warn');
             }
           }).catch(() => { /* ignore */ }).finally(() => {
             scanInFlight = false;
@@ -2349,15 +2100,15 @@
         }
       }
       const elapsed = performance.now() - t0;
-      const targetWait = liveStitchSession ? Math.max(16, 40 - elapsed) : Math.max(40, 120 - elapsed);
+      const targetWait = liveScanSession ? Math.max(16, 40 - elapsed) : Math.max(40, 120 - elapsed);
       await sleep(targetWait);
     }
     frameC.width = 0;
     frameC.height = 0;
-    thumbC.width = 0;
-    thumbC.height = 0;
     sharpC.width = 0;
     sharpC.height = 0;
+    motionC.width = 0;
+    motionC.height = 0;
   }
 
   function snapLivePhoto() {
@@ -2371,8 +2122,8 @@
   }
 
   function toggleLiveRecord() {
-    if (liveStitchSession) finishLiveStitchSession();
-    else startLiveStitchSession();
+    if (liveScanSession) finishLiveScanSession();
+    else startLiveScanSession();
   }
 
   // ---------------------------------------------------------------------------
@@ -2425,6 +2176,9 @@
 
     $('btn-cancel-scan').addEventListener('click', () => { cancelRequested = true; });
     $('btn-new-scan').addEventListener('click', () => showView('capture'));
+
+    btnFramePrev.addEventListener('click', () => { if (activeFrameIdx > 0) showResultFrame(activeFrameIdx - 1, true); });
+    btnFrameNext.addEventListener('click', () => { if (activeFrameIdx < resultFrames.length - 1) showResultFrame(activeFrameIdx + 1, true); });
 
     $('btn-zoom-in').addEventListener('click', () => {
       const r = viewport.getBoundingClientRect();
@@ -2479,7 +2233,8 @@
     runOcrOnUnreadLabels,
     getResults: () => ({
       cards: currentCards,
-      unreadLabels,
+      unreadLabelsCount: getTotalUnreadCount(),
+      framesCount: resultFrames.length,
       width: resultCanvas.width,
       height: resultCanvas.height,
       meta: currentModeMeta,

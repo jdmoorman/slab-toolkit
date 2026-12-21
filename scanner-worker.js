@@ -1,6 +1,6 @@
 /**
  * Dedicated Web Worker for off-thread live camera barcode & label scanning.
- * Keeps the 4K mobile camera viewfinder & live stitch mini-map smooth at 30-60 fps.
+ * Keeps the 4K mobile camera viewfinder smooth at 30-60 fps.
  */
 'use strict';
 

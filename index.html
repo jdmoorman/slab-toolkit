@@ -88,7 +88,7 @@
           </div>
           <h1>Scan graded slabs from camera or video</h1>
           <p class="capture-sub">
-            Capture a photo or pan a video across a showcase. Videos are stitched into a single combined image with every scanned PSA, CGC, TAG, and ACE slab highlighted.
+            Capture a photo, upload a video, or use the live viewfinder to scan every PSA, CGC, TAG, and ACE slab in a showcase.
           </p>
         </div>
 
@@ -127,30 +127,19 @@
           </button>
         </div>
 
-        <label class="option-toggle">
-          <input id="opt-stitch" type="checkbox" checked>
-          <span>Stitch video into a single combined image</span>
-        </label>
-
         <p class="capture-hint">
-          Drag &amp; drop any photo or video here. For video showcases, pan smoothly and pause briefly on each row so barcodes stay crisp.
+          Drag &amp; drop any photo or video here. For video showcases, pan smoothly and pause briefly on each row so barcodes and cert numbers stay crisp.
         </p>
       </div>
     </section>
 
-    <!-- Live Camera Viewfinder Mode (Real-Time Live Stitch & Scan) -->
+    <!-- Live Camera Viewfinder Mode -->
     <section id="view-live" class="live-view" hidden>
       <div class="live-stage">
         <video id="live-video" playsinline autoplay muted></video>
         <svg id="live-overlay" class="live-overlay"></svg>
         <div id="live-hud" class="live-hud">Rear camera active</div>
-        <div id="live-pano-pip" class="live-pano-pip" hidden>
-          <div class="live-pano-pip-head">
-            <span>Live Stitch</span>
-            <span id="live-pano-count">0 cards</span>
-          </div>
-          <canvas id="live-pano-canvas" width="420" height="320"></canvas>
-        </div>
+        <div id="live-count-pill" class="live-count-pill" hidden>0 cards scanned</div>
       </div>
       <div class="live-controls">
         <button id="btn-live-close" class="btn btn-secondary" type="button">Cancel</button>
@@ -164,7 +153,7 @@
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="8" fill="currentColor"/>
           </svg>
-          <span id="live-rec-label">Live Stitch &amp; Scan</span>
+          <span id="live-rec-label">Start Live Scan</span>
         </button>
       </div>
     </section>
@@ -248,7 +237,14 @@
           </div>
         </div>
 
-        <div id="stitch-meta" class="stitch-meta"></div>
+        <div class="result-footer">
+          <div id="frame-nav" class="frame-nav" hidden>
+            <button id="btn-frame-prev" class="btn btn-sm btn-secondary" type="button" aria-label="Previous frame">‹</button>
+            <span id="frame-nav-label" class="frame-nav-label">Frame 1 / 1</span>
+            <button id="btn-frame-next" class="btn btn-sm btn-secondary" type="button" aria-label="Next frame">›</button>
+          </div>
+          <div id="scan-meta" class="scan-meta"></div>
+        </div>
       </div>
 
       <aside class="results-sidebar">
@@ -283,7 +279,6 @@
   <script src="scanner-decoder.js"></script>
   <script src="scanner-video.js"></script>
   <script src="scanner-ocr.js"></script>
-  <script src="scanner-stitcher.js"></script>
   <script src="scanner-app.js"></script>
 </body>
 </html>

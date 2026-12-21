@@ -456,9 +456,16 @@
     return voted ? { ...voted, engine: 'ppocr' } : null;
   }
 
+  /** Recognize a single ImageData crop directly (for cross-frame consensus aggregation). */
+  async function recognizeSingleCrop(imgData, grader, onStatus) {
+    const onnx = await getOnnxSession(onStatus);
+    return recognizeCropOnnx(onnx, imgData, grader);
+  }
+
   window.SlabOcr = {
     getOnnxSession,
     isolateCertLine,
+    recognizeSingleCrop,
     recognizeSlabCrops,
   };
 })();
