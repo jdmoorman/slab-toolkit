@@ -1,10 +1,8 @@
 # Slab Toolkit
 
-Reads graded cert numbers on eBay (`PSA`, `CGC`, `TAG`, `ACE`), highlights listings in your target PSA cert range, shows on-click market insights & recent sales, and overlays draggable front/back centering guides on PSA cert pages.
+Reads slab cert numbers on eBay. Tap/click one to open the grader's page. Currently PSA, CGC, TAG, and ACE are supported.
 
 ![Slab Toolkit demo](assets/demo.svg)
-
-Tap any decoded cert number to open the grader's verification page directly (`psacard.com/cert/<cert>/psa` for PSA); `TAG`, `CGC`, and `ACE` pills can be enabled alongside `PSA`.
 
 ## Install
 
@@ -24,11 +22,6 @@ The userscript bundle lives at:
 3. In Safari, open the script link above, tap the **puzzle-piece / aA** button in the address bar → **Userscripts**, and tap **Install**.
 4. Browse eBay **in Safari** (the native eBay app cannot run userscripts).
 
-## Use
-
-1. Open an eBay search, Watchlist, or listing page (for example `pokemon psa 9`) and tap **PSA Certs** in the bottom-right corner to configure graders, filters, or sizing.
-2. Badges fill in as you scroll and are cached locally so revisiting a search doesn't re-download photos. If eBay triggers a verification check during listing-page checks, background checks pause—open any listing normally and reload.
-
 ## Features
 
 - **Multi-Grader eBay Scanning (Search, Watchlist & `/itm/*`)**
@@ -41,9 +34,9 @@ The userscript bundle lives at:
 - **Market Insights Popover (`$`)**
   - Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
   - Includes a 1-click **Card Ladder** deep link that auto-navigates Card Ladder Pro (`app.cardladder.com`) straight to the card's Population Report (or `?q=` search when no single cert is available).
-- **PSA Cert Page Centering (`psacard.com/cert/*`)**
-  - Replaces CloudFront slab thumbnails with full-resolution scans so inline and lightbox views match 1:1.
-  - Overlays axis-aligned (0°) front & back centering guides (back hidden by default, toggleable via **Show/Hide**) with draggable outer/inner lines, live `L/R` & `T/B` percentages, estimated PSA centering grade, centered zoom loupe, synced inline/lightbox coordinates, and **Reset**.
+- **PSA Cert Page (`psacard.com/cert/*`)**
+  - Full-resolution CloudFront scan swap and centered front/back hover zoom loupe (inline and lightbox) are enabled by default.
+  - Draggable axis-aligned (0°) front & back centering guides (back hidden by default, toggleable via **Show/Hide**) with live `L/R` & `T/B` percentages, estimated PSA centering grade, synced inline/lightbox coordinates, and **Reset** are opt-in via the **PSA centering guides** toggle in settings.
 
 ## Development, Building & Testing
 
