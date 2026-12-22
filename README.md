@@ -24,19 +24,8 @@ The userscript bundle lives at:
 
 ## Features
 
-- **Multi-Grader eBay Scanning (Search, Watchlist & `/itm/*`)**
-  - Runs on `www.ebay.com` search/browse (`/sch/`, `/b/`), Watchlist (`/mye/myebay/watchlist*`, `/mye/myebay/v2/watchlist*`, `/myb/WatchList*`), and listing pages (`/itm/*`).
-  - Extracts `PSA` (Code 128, ITF, QR), `CGC`, `TAG`, and `ACE` certs off-thread in a Blob Web Worker using [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (`v3.1.8`, SHA-256 verified and cached in IndexedDB), with automatic main-thread fallback.
-  - Re-verifies narrow 1D PSA barcodes at 2×/3× Lanczos resolution to eliminate Code 128-C checksum collisions, and checks listing details + up to 5 extra gallery photos when a thumbnail has no readable barcode.
-- **Filters, Links & Mobile UX**
-  - **PSA from / PSA to** range filtering (shown when `PSA` is enabled), **English Only** title filter, **Hide viewed** cross-tab dimming, and **Badge size** / optional **Border size** (`0px` off by default) sliders.
-  - Direct `psacard.com/cert/<cert>/psa` links bypass PSA's `/departments` disambiguation page; tap or long-press dimmed cards on mobile to reveal them.
-- **Market Insights Popover (`$`)**
-  - Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
-  - Includes a 1-click **Card Ladder** deep link that auto-navigates Card Ladder Pro (`app.cardladder.com`) straight to the card's Population Report (or `?q=` search when no single cert is available).
-- **PSA Cert Page (`psacard.com/cert/*`)**
-  - Full-resolution CloudFront scan swap and centered front/back hover zoom loupe (inline and lightbox) are enabled by default.
-  - Draggable axis-aligned (0°) front & back centering guides (back hidden by default, toggleable via **Show/Hide**) with live `L/R` & `T/B` percentages, estimated PSA centering grade, synced inline/lightbox coordinates, and **Reset** are opt-in via the **PSA centering guides** toggle in settings.
+- **Market Insights (`$`)**: Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
+- **PSA Cert Page (`psacard.com/cert/*`)**: Hover over slab images for a centered zoom loupe by default. Enable **PSA centering guides** in settings for draggable centering guides that calculate `L/R` & `T/B` percentages and show the approximate PSA centering grade.
 
 ## Development, Building & Testing
 
