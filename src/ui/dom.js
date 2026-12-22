@@ -199,6 +199,7 @@ export const CSS = `
 #psa-cf-panel h2{font-size:16px;margin:0 0 10px}
 #psa-cf-panel label{display:block;margin:8px 0 2px;font-weight:600}
 #psa-cf-panel .psa-cf-row{display:flex;gap:8px}
+#psa-cf-panel .psa-cf-row[hidden]{display:none}
 #psa-cf-panel .psa-cf-row > div{flex:1}
 #psa-cf-panel input[type=text]{width:100%;box-sizing:border-box;font-size:16px;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px}
 #psa-cf-panel input[type=range]{width:100%;margin:4px 0 0;cursor:pointer}

@@ -1165,6 +1165,7 @@
 #psa-cf-panel h2{font-size:16px;margin:0 0 10px}
 #psa-cf-panel label{display:block;margin:8px 0 2px;font-weight:600}
 #psa-cf-panel .psa-cf-row{display:flex;gap:8px}
+#psa-cf-panel .psa-cf-row[hidden]{display:none}
 #psa-cf-panel .psa-cf-row > div{flex:1}
 #psa-cf-panel input[type=text]{width:100%;box-sizing:border-box;font-size:16px;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px}
 #psa-cf-panel input[type=range]{width:100%;margin:4px 0 0;cursor:pointer}
@@ -3845,7 +3846,9 @@ meta {
   function updatePanel() {
     if (!ui || !panel || panel.hidden) return;
     const { settings } = appState;
-    const inverted = settings.min != null && settings.max != null && settings.min > settings.max;
+    const psaOn = !!(settings.graders && settings.graders.PSA);
+    if (ui.rangeRow) ui.rangeRow.hidden = !psaOn;
+    const inverted = psaOn && settings.min != null && settings.max != null && settings.min > settings.max;
     ui.rangeWarn.hidden = !inverted;
     if (inverted) ui.rangeWarn.textContent = 'Note: "PSA from" is greater than "PSA to", so nothing can match.';
     ui.noticeEl.textContent = status.notice;
@@ -3856,6 +3859,12 @@ meta {
     fab = el("button", { id: "psa-cf-fab", type: "button" }, "PSA Certs");
     const minInput = el("input", { id: "psa-cf-min", type: "text", inputmode: "numeric", placeholder: "no minimum", autocomplete: "off" });
     const maxInput = el("input", { id: "psa-cf-max", type: "text", inputmode: "numeric", placeholder: "no maximum", autocomplete: "off" });
+    const rangeRow = el(
+      "div",
+      { className: "psa-cf-row" },
+      el("div", null, el("label", { htmlFor: "psa-cf-min" }, "PSA from"), minInput),
+      el("div", null, el("label", { htmlFor: "psa-cf-max" }, "PSA to"), maxInput)
+    );
     const rangeWarn = el("div", { className: "psa-cf-warn", hidden: true });
     const scaleVal = el("span", { className: "psa-cf-scale-val" });
     const scaleInput = el("input", { id: "psa-cf-scale", type: "range", min: "0.75", max: "2.5", step: "0.05" });
@@ -3875,6 +3884,7 @@ meta {
         const next = !appState.settings.graders[g.id];
         appState.settings.graders[g.id] = next;
         btn.setAttribute("aria-pressed", String(next));
+        if (g.id === "PSA") rangeRow.hidden = !next;
         store.set("settings", appState.settings);
         if (next) {
           recsById.forEach((recs) => recs.forEach((rec) => {
@@ -3886,6 +3896,7 @@ meta {
           scannerHooks.scanVisibleIdle();
         }
         renderAll();
+        updatePanel();
       });
       return btn;
     });
@@ -3895,12 +3906,7 @@ meta {
       el("h2", null, "Slab Toolkit"),
       el("label", null, "Graders"),
       el("div", { className: "psa-cf-pills" }, pillButtons),
-      el(
-        "div",
-        { className: "psa-cf-row" },
-        el("div", null, el("label", { htmlFor: "psa-cf-min" }, "PSA from"), minInput),
-        el("div", null, el("label", { htmlFor: "psa-cf-max" }, "PSA to"), maxInput)
-      ),
+      rangeRow,
       rangeWarn,
       el("label", { htmlFor: "psa-cf-scale", className: "psa-cf-scale-head" }, el("span", null, "Badge size"), scaleVal),
       scaleInput,
@@ -3912,9 +3918,10 @@ meta {
       el("div", { className: "psa-cf-buttons" }, closeBtn)
     );
     document.body.append(panel, fab);
-    ui = { minInput, maxInput, rangeWarn, scaleInput, scaleVal, borderInput, borderVal, englishOnlyInput, dimViewedInput, noticeEl };
+    ui = { rangeRow, minInput, maxInput, rangeWarn, scaleInput, scaleVal, borderInput, borderVal, englishOnlyInput, dimViewedInput, noticeEl };
     minInput.value = settings.min ?? "";
     maxInput.value = settings.max ?? "";
+    rangeRow.hidden = !(settings.graders && settings.graders.PSA);
     applyAppearance();
     scaleInput.value = String(settings.badgeScale);
     borderInput.value = String(settings.borderPx);

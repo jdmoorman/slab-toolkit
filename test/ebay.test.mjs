@@ -286,4 +286,79 @@ describe('ebay/ui + scanner + item-page: badges, findCards, scanVisibleIdle, run
     assert.equal(doc.documentElement.style.getPropertyValue('--psa-cf-border'), '0px');
     assert.equal(JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`)).borderPx, 0);
   });
+
+  it('hides PSA from/to row when PSA grader is disabled and preserves min/max when toggled back on', () => {
+    const doc = env.document;
+    appState.settings.min = 90000000;
+    appState.settings.max = 50000000; // inverted to also verify rangeWarn hides when PSA is off
+    buildPanel();
+
+    const fab = doc.getElementById('psa-cf-fab');
+    const rangeRow = doc.querySelector('#psa-cf-panel .psa-cf-row');
+    const rangeWarn = doc.querySelector('#psa-cf-panel .psa-cf-warn');
+    const minInput = doc.getElementById('psa-cf-min');
+    const maxInput = doc.getElementById('psa-cf-max');
+    const pills = doc.querySelectorAll('#psa-cf-panel .psa-cf-pill');
+    const psaPill = pills.find((b) => b.textContent === 'PSA');
+    const tagPill = pills.find((b) => b.textContent === 'TAG');
+
+    // Open panel with PSA enabled
+    fab.click();
+    assert.equal(rangeRow.hidden, false);
+    assert.equal(rangeWarn.hidden, false);
+    assert.equal(String(minInput.value), '90000000');
+    assert.equal(String(maxInput.value), '50000000');
+
+    // Toggle PSA off -> row + warning hide, min/max stay intact in settings & inputs
+    psaPill.click();
+    assert.equal(appState.settings.graders.PSA, false);
+    assert.equal(rangeRow.hidden, true);
+    assert.equal(rangeWarn.hidden, true);
+    assert.equal(appState.settings.min, 90000000);
+    assert.equal(appState.settings.max, 50000000);
+    assert.equal(String(minInput.value), '90000000');
+    assert.equal(String(maxInput.value), '50000000');
+    const savedOff = JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`));
+    assert.equal(savedOff.min, 90000000);
+    assert.equal(savedOff.max, 50000000);
+
+    // Toggling another grader keeps PSA range row hidden
+    tagPill.click();
+    assert.equal(rangeRow.hidden, true);
+
+    // Toggle PSA back on -> row + warning reappear with min/max preserved
+    psaPill.click();
+    assert.equal(appState.settings.graders.PSA, true);
+    assert.equal(rangeRow.hidden, false);
+    assert.equal(rangeWarn.hidden, false);
+    assert.equal(appState.settings.min, 90000000);
+    assert.equal(appState.settings.max, 50000000);
+    assert.equal(String(minInput.value), '90000000');
+    assert.equal(String(maxInput.value), '50000000');
+  });
+
+  it('starts with PSA from/to row hidden when loaded with PSA: false and reveals it when enabled', () => {
+    const doc = env.document;
+    appState.settings.graders = { PSA: false, TAG: true, CGC: false, ACE: false };
+    appState.settings.min = 40000000;
+    appState.settings.max = 80000000;
+    buildPanel();
+
+    const fab = doc.getElementById('psa-cf-fab');
+    const rangeRow = doc.querySelector('#psa-cf-panel .psa-cf-row');
+    const minInput = doc.getElementById('psa-cf-min');
+    const maxInput = doc.getElementById('psa-cf-max');
+    const psaPill = doc.querySelectorAll('#psa-cf-panel .psa-cf-pill').find((b) => b.textContent === 'PSA');
+
+    assert.equal(rangeRow.hidden, true);
+    fab.click();
+    assert.equal(rangeRow.hidden, true);
+    assert.equal(String(minInput.value), '40000000');
+    assert.equal(String(maxInput.value), '80000000');
+
+    psaPill.click();
+    assert.equal(rangeRow.hidden, false);
+    assert.equal(String(minInput.value), '40000000');
+    assert.equal(String(maxInput.value), '80000000');
+  });
 });

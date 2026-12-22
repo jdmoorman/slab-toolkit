@@ -68,6 +68,7 @@ describe('ui/dom: Trusted-Types-safe DOM & SVG builders', () => {
     assert.equal(first.textContent, CSS);
     assert.ok(CSS.includes('var(--psa-cf-border, 0px)'));
     assert.equal(CSS.includes('var(--psa-cf-border, 4px)'), false);
+    assert.ok(CSS.includes('#psa-cf-panel .psa-cf-row[hidden]{display:none}'));
     injectCss();
     assert.equal(env.document.querySelectorAll('#psa-cf-style').length, 1);
   });
