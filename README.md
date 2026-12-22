@@ -2,18 +2,9 @@
 
 Reads graded cert numbers on eBay (`PSA`, `CGC`, `TAG`, `ACE`), highlights listings in your target PSA cert range, shows on-click market insights & recent sales, and overlays draggable front/back centering guides on PSA cert pages.
 
-Most sellers never type the cert number into the listing, but it is printed as a barcode or QR code on the slab label in the photo. This script fetches each listing's full-size photo, decodes the barcode off-thread, and puts a badge on the listing:
+![Slab Toolkit demo](assets/demo.svg)
 
-| Badge | Meaning |
-|---|---|
-| **PSA: 172444951** (green badge; optional green card border) | Cert is inside your PSA range |
-| **Out of range: 105298234** (dimmed card) | PSA cert found, but outside your range |
-| **PSA: 144635724** (blue badge; optional blue card border) | Cert found, no PSA range set |
-| **TAG: L9508027** / **CGC: …** / **ACE: …** | Cert decoded from an enabled non-PSA grader |
-| **No cert in photo · tap to check listing** (dimmed card) | Main photo had no readable barcode; tap to queue a listing-page check |
-| **No cert found** (dimmed card) | Not found in listing details or additional photos |
-
-Tap the cert number on any badge to open the grader's verification page (PSA links go straight to `/cert/<cert>/psa`).
+Tap any decoded cert number to open the grader's verification page directly (`psacard.com/cert/<cert>/psa` for PSA); `TAG`, `CGC`, and `ACE` pills can be enabled alongside `PSA`.
 
 ## Install
 
@@ -36,28 +27,24 @@ The userscript bundle lives at:
 
 ## Use
 
-1. Open an eBay search, Watchlist, or listing page (for example `pokemon psa 9`).
-2. Tap the **PSA Certs** button in the bottom-right corner to toggle graders (`PSA`, `TAG`, `CGC`, `ACE`), set **PSA from / PSA to** (leave one side open for `<` or `>`, or leave both blank to show all certs), or adjust filters, badge size, and optional card border size.
-3. Badges fill in as you scroll. Results are cached locally so revisiting a search doesn't re-download photos. If eBay ever triggers a verification check during deep listing checks, those background checks pause for that page—open any listing normally and reload.
+1. Open an eBay search, Watchlist, or listing page (for example `pokemon psa 9`) and tap **PSA Certs** in the bottom-right corner to configure graders, filters, or sizing.
+2. Badges fill in as you scroll and are cached locally so revisiting a search doesn't re-download photos. If eBay triggers a verification check during listing-page checks, background checks pause—open any listing normally and reload.
 
 ## Features
 
 - **Multi-Grader eBay Scanning (Search, Watchlist & `/itm/*`)**
   - Runs on `www.ebay.com` search/browse (`/sch/`, `/b/`), Watchlist (`/mye/myebay/watchlist*`, `/mye/myebay/v2/watchlist*`, `/myb/WatchList*`), and listing pages (`/itm/*`).
-  - Extracts `PSA` (Code 128, ITF, QR), `CGC`, `TAG`, and `ACE` certs using [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (`v3.1.8`, SHA-256 verified and cached in IndexedDB).
-  - Runs pixel preprocessing and barcode decoding in a persistent Blob Web Worker off the main thread, with automatic main-thread fallback if page CSP blocks workers.
-  - Re-verifies narrow or low-scanline 1D PSA barcodes at 2×/3× Lanczos resolution to eliminate Code 128-C checksum collisions, and politely queues listing-page checks (item specifics + up to 5 extra gallery photos) when the main thumbnail has no readable barcode.
+  - Extracts `PSA` (Code 128, ITF, QR), `CGC`, `TAG`, and `ACE` certs off-thread in a Blob Web Worker using [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (`v3.1.8`, SHA-256 verified and cached in IndexedDB), with automatic main-thread fallback.
+  - Re-verifies narrow 1D PSA barcodes at 2×/3× Lanczos resolution to eliminate Code 128-C checksum collisions, and checks listing details + up to 5 extra gallery photos when a thumbnail has no readable barcode.
 - **Filters, Links & Mobile UX**
-  - **PSA from / PSA to** cert range filtering, per-grader pill toggles, **English Only** title filter, **Hide viewed** (cross-tab synced dimming), and **Badge size** / **Border size** sliders (card border defaults to `0px` / off).
-  - Direct `psacard.com/cert/<cert>/psa` links bypass PSA's `/departments` disambiguation page.
-  - Mobile touch reveal: tap or long-press dimmed cards to temporarily reveal them.
+  - **PSA from / PSA to** range filtering (shown when `PSA` is enabled), **English Only** title filter, **Hide viewed** cross-tab dimming, and **Badge size** / optional **Border size** (`0px` off by default) sliders.
+  - Direct `psacard.com/cert/<cert>/psa` links bypass PSA's `/departments` disambiguation page; tap or long-press dimmed cards on mobile to reveal them.
 - **Market Insights Popover (`$`)**
-  - Click the `$` button on a badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
-  - Includes a 1-click **Card Ladder** deep link that auto-navigates Card Ladder Pro (`app.cardladder.com`) straight to the card's full-page Population Report, falling back to a `?q=` query search when no single cert is available.
+  - Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
+  - Includes a 1-click **Card Ladder** deep link that auto-navigates Card Ladder Pro (`app.cardladder.com`) straight to the card's Population Report (or `?q=` search when no single cert is available).
 - **PSA Cert Page Centering (`psacard.com/cert/*`)**
   - Replaces CloudFront slab thumbnails with full-resolution scans so inline and lightbox views match 1:1.
-  - Overlays axis-aligned (0°) front & back centering guides (back hidden by default, toggleable via **Show/Hide**) with draggable outer/inner lines, live `L/R` & `T/B` centering percentages, estimated PSA centering grade, and **Reset**.
-  - Centered zoom loupe on hover/drag for both front and back, synced inline/lightbox guide coordinates, and a `/departments` page guard.
+  - Overlays axis-aligned (0°) front & back centering guides (back hidden by default, toggleable via **Show/Hide**) with draggable outer/inner lines, live `L/R` & `T/B` percentages, estimated PSA centering grade, centered zoom loupe, synced inline/lightbox coordinates, and **Reset**.
 
 ## Development, Building & Testing
 
@@ -90,6 +77,7 @@ The userscript bundle lives at:
 | `src/centering/engine.js` | Pure-JS front & back slab/card border detection and centering analysis |
 | `src/psa/cert-page.js` | PSA cert page full-res upgrade, inline/lightbox centering overlays, and zoom loupe |
 | `scripts/build.mjs` | `esbuild` IIFE bundler (`src/` + `src/meta.txt` → `slab-toolkit.user.js`) and `--check` guard |
+| `scripts/generate-demo.mjs` | Reproducible generator for the [`assets/demo.svg`](assets/demo.svg) README animation |
 
 ### Workflow (Node 22+)
 
@@ -109,3 +97,9 @@ npm run verify          # runs build:check, node --check slab-toolkit.user.js, a
 - **Pure browser JS, zero runtime dependencies**: `esbuild` is a build-time `devDependency` only; the only external runtime artifact is the SHA-256-verified `zxing-wasm` decoder cached in IndexedDB.
 - **Trusted Types safe**: all UI nodes are built via `el()` and `svgEl()` without `innerHTML` or unsafe HTML sinks.
 - **`scratch/` (gitignored)**: holds local browser test harnesses and saved page fixtures.
+
+## Third-Party Attributions
+
+- Pokémon, Pokémon TCG card names, and card artwork shown in the demo animation are the property of The Pokémon Company International, Nintendo, Creatures Inc., and GAME FREAK Inc.
+- Slab Toolkit is an independent, unofficial project and is not affiliated with or endorsed by The Pokémon Company, Nintendo, Creatures Inc., GAME FREAK Inc., eBay, PSA, CGC, BGS, SGC, TAG, ACE, or Card Ladder.
+- Barcode decoding is powered by [zxing-wasm](https://github.com/Sec-ant/zxing-wasm).
