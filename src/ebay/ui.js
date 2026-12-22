@@ -309,7 +309,7 @@ export function buildPanel() {
   panel = el(
     'div',
     { id: 'psa-cf-panel', hidden: true },
-    el('h2', null, 'PSA Cert Finder'),
+    el('h2', null, 'Slab Toolkit'),
     el('label', null, 'Graders'),
     el('div', { className: 'psa-cf-pills' }, pillButtons),
     el(

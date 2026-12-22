@@ -8,7 +8,7 @@ import { buildBundle } from '../scripts/build.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
-const BUNDLE_PATH = resolve(ROOT, 'ebay-psa-cert-finder.user.js');
+const BUNDLE_PATH = resolve(ROOT, 'slab-toolkit.user.js');
 const META_PATH = resolve(ROOT, 'src/meta.txt');
 const PKG_PATH = resolve(ROOT, 'package.json');
 const SRC_DIR = resolve(ROOT, 'src');
@@ -24,13 +24,13 @@ function listJsFiles(dir) {
 }
 
 describe('bundle & static architecture invariants', () => {
-  it('committed ebay-psa-cert-finder.user.js matches deterministic scripts/build.mjs output', async () => {
+  it('committed slab-toolkit.user.js matches deterministic scripts/build.mjs output', async () => {
     const built1 = await buildBundle();
     const built2 = await buildBundle();
     assert.equal(built1, built2, 'buildBundle() must be byte-deterministic');
 
     const committed = readFileSync(BUNDLE_PATH, 'utf8').replace(/\r\n/g, '\n');
-    assert.equal(committed, built1, 'ebay-psa-cert-finder.user.js is stale; run `npm run build`');
+    assert.equal(committed, built1, 'slab-toolkit.user.js is stale; run `npm run build`');
   });
 
   it('starts at line 1 with ==UserScript== header synced to package.json version and passes `node --check`', () => {
@@ -42,6 +42,8 @@ describe('bundle & static architecture invariants', () => {
     const bundle = readFileSync(BUNDLE_PATH, 'utf8').replace(/\r\n/g, '\n');
 
     assert.ok(bundle.startsWith(`${expectedMeta}\n`), 'bundle must start with src/meta.txt header with @version synced from package.json');
+    assert.match(bundle, /^\/\/\s*@name\s+Slab Toolkit$/m);
+    assert.match(bundle, /^\/\/\s*@namespace\s+https:\/\/github\.com\/jdmoorman\/slab-toolkit$/m);
     const versionMatch = bundle.match(/^\/\/\s*@version\s+(\S+)$/m);
     assert.ok(versionMatch, 'bundle must contain a // @version header');
     assert.equal(versionMatch[1], pkg.version, '@version in bundle must match package.json version');
@@ -98,7 +100,7 @@ describe('bundle & static architecture invariants', () => {
     assert.deepEqual(cycles, [], `Circular imports detected: ${JSON.stringify(cycles)}`);
   });
 
-  it('dead-code-eliminates all scanner modules from the production ebay-psa-cert-finder.user.js bundle', () => {
+  it('dead-code-eliminates all scanner modules from the production slab-toolkit.user.js bundle', () => {
     const prod = readFileSync(BUNDLE_PATH, 'utf8');
     for (const forbidden of [
       'openSlabScannerOverlay',
@@ -126,7 +128,7 @@ describe('bundle & static architecture invariants', () => {
     const exp2 = await buildBundle({ experimental: true });
     assert.equal(exp1, exp2, 'buildBundle({ experimental: true }) must be byte-deterministic');
 
-    assert.match(exp1, /^\/\/\s*@name\s+eBay PSA Cert Finder \(Experimental\)$/m);
+    assert.match(exp1, /^\/\/\s*@name\s+Slab Toolkit \(Experimental\)$/m);
     assert.equal(/^\/\/\s*@updateURL\b/m.test(exp1), false, 'experimental build must strip @updateURL');
     assert.equal(/^\/\/\s*@downloadURL\b/m.test(exp1), false, 'experimental build must strip @downloadURL');
     assert.ok(exp1.includes('const CenteringEngine = (() => {'));

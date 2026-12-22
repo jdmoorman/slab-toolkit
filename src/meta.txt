@@ -1,6 +1,6 @@
 // ==UserScript==
-// @name         eBay PSA Cert Finder
-// @namespace    https://github.com/jdmoorman/ebay-psa-cert-userscript
+// @name         Slab Toolkit
+// @namespace    https://github.com/jdmoorman/slab-toolkit
 // @version      __VERSION__
 // @description  Reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.
 // @author       jdmoorman
@@ -27,6 +27,6 @@
 // @connect      d1htnxwo4o0jhw.cloudfront.net
 // @run-at       document-idle
 // @noframes
-// @downloadURL  https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
-// @updateURL    https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
+// @downloadURL  https://raw.githubusercontent.com/jdmoorman/slab-toolkit/main/slab-toolkit.user.js
+// @updateURL    https://raw.githubusercontent.com/jdmoorman/slab-toolkit/main/slab-toolkit.user.js
 // ==/UserScript==

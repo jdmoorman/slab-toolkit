@@ -1,4 +1,4 @@
-# eBay PSA Cert Finder (userscript)
+# Slab Toolkit
 
 Reads graded cert numbers on eBay (`PSA`, `CGC`, `TAG`, `ACE`), highlights listings in your target PSA cert range, shows on-click market insights & recent sales, and overlays draggable front/back centering guides on PSA cert pages.
 
@@ -18,7 +18,7 @@ Tap the cert number on any badge to open the grader's verification page (PSA lin
 ## Install
 
 The userscript bundle lives at:
-[ebay-psa-cert-finder.user.js](https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js)
+[slab-toolkit.user.js](https://raw.githubusercontent.com/jdmoorman/slab-toolkit/main/slab-toolkit.user.js)
 (the GitHub repository must be **public** for raw install and auto-update links to work).
 
 ### Desktop: Chrome / Firefox + Tampermonkey or Violentmonkey
@@ -61,7 +61,7 @@ The userscript bundle lives at:
 
 ## Development, Building & Testing
 
-`src/` is the source of truth. The root [`ebay-psa-cert-finder.user.js`](ebay-psa-cert-finder.user.js) file is the committed `esbuild` bundle—keep it committed in sync with `src/` so raw GitHub install and `@downloadURL` / `@updateURL` auto-update URLs keep working.
+`src/` is the source of truth. The root [`slab-toolkit.user.js`](slab-toolkit.user.js) file is the committed `esbuild` bundle—keep it committed in sync with `src/` so raw GitHub install and `@downloadURL` / `@updateURL` auto-update URLs keep working.
 
 ### Source layout
 
@@ -69,6 +69,7 @@ The userscript bundle lives at:
 |---|---|
 | `src/meta.txt` | Userscript metadata block (`@match`, `@grant`, `@connect`, `@require`, update URLs) |
 | `src/index.js` | Page router (eBay Search/Watchlist, `/itm/*`, PSA cert pages, Card Ladder) |
+| `src/features.js` | Compile-time feature flags (`__FEATURE_CL_*__`, stripped from production builds via DCE) |
 | `src/config.js` | Constants, grader definitions, cert/URL parsers, and Card Ladder URL builders |
 | `src/network.js` | `GM.xmlHttpRequest` / `fetchWithTimeout` wrappers, buffer helpers, and SHA-256 checks |
 | `src/storage.js` | `GM`/`localStorage` persistence, IndexedDB decoder cache, queues, and shared runtime state |
@@ -83,21 +84,25 @@ The userscript bundle lives at:
 | `src/market/api.js` | eBay Price Guide, population report, and per-grade recent sales API client |
 | `src/market/popover.js` | Market Insights popover, expandable recent-sale drawers, and Card Ladder links |
 | `src/cardladder/page.js` | Card Ladder Pro auto-navigation to full-page Population Report |
+| `src/cardladder/collection-scanner.js` | Experimental Card Ladder `/collection` Cert CSV batch slab scanner (feature-flagged) |
+| `src/cardladder/quick-comps-scanner.js` | Experimental Card Ladder `/sales-history` Quick Comps slab scanner (feature-flagged) |
+| `src/scanner/*` | Experimental Shadow DOM multi-slab camera/video scanner modules (feature-flagged) |
 | `src/centering/engine.js` | Pure-JS front & back slab/card border detection and centering analysis |
 | `src/psa/cert-page.js` | PSA cert page full-res upgrade, inline/lightbox centering overlays, and zoom loupe |
-| `scripts/build.mjs` | `esbuild` IIFE bundler (`src/` + `src/meta.txt` → `ebay-psa-cert-finder.user.js`) and `--check` guard |
+| `scripts/build.mjs` | `esbuild` IIFE bundler (`src/` + `src/meta.txt` → `slab-toolkit.user.js`) and `--check` guard |
 
 ### Workflow (Node 22+)
 
 ```bash
-npm install        # installs esbuild devDependency only (zero runtime dependencies)
-npm run build      # rebuilds ebay-psa-cert-finder.user.js from src/
-npm run build:check # verifies committed bundle matches src/
-npm test           # runs the built-in node:test suite under test/
-npm run verify     # runs build:check, node --check ebay-psa-cert-finder.user.js, and npm test
+npm install             # installs esbuild devDependency only (zero runtime dependencies)
+npm run build           # rebuilds slab-toolkit.user.js from src/
+npm run build:check     # verifies committed bundle matches src/
+npm run build:experimental # builds gitignored dist/slab-toolkit.experimental.user.js with scanner flags enabled
+npm test                # runs the built-in node:test suite under test/
+npm run verify          # runs build:check, node --check slab-toolkit.user.js, and npm test
 ```
 
-`@version` is synced automatically from `package.json` on build—bump the version in `package.json` and run `npm run build` so userscript managers pull auto-updates.
+`@version` is synced automatically from `package.json` on build—bump the version in `package.json` and run `npm run build` so userscript managers pull auto-updates. Experimental builds enable the Card Ladder slab scanner features into `dist/slab-toolkit.experimental.user.js` (with `@name` set to `Slab Toolkit (Experimental)` and auto-update URLs stripped), while production `slab-toolkit.user.js` dead-code-eliminates all experimental scanner modules.
 
 ### Architecture constraints
 

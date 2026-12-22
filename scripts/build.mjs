@@ -9,8 +9,8 @@ const ROOT = resolve(__dirname, '..');
 const META_PATH = resolve(ROOT, 'src/meta.txt');
 const PKG_PATH = resolve(ROOT, 'package.json');
 const ENTRY_PATH = resolve(ROOT, 'src/index.js');
-const PROD_OUT_PATH = resolve(ROOT, 'ebay-psa-cert-finder.user.js');
-const EXPERIMENTAL_OUT_PATH = resolve(ROOT, 'dist/ebay-psa-cert-finder.experimental.user.js');
+const PROD_OUT_PATH = resolve(ROOT, 'slab-toolkit.user.js');
+const EXPERIMENTAL_OUT_PATH = resolve(ROOT, 'dist/slab-toolkit.experimental.user.js');
 
 const CHECK_MODE = process.argv.includes('--check');
 const EXPERIMENTAL_MODE = process.argv.includes('--experimental');
@@ -46,7 +46,7 @@ export async function buildBundle(options = {}) {
       throw new Error('src/meta.txt must include a "// @name ..." header line');
     }
     meta = meta
-      .replace(nameRe, '$1eBay PSA Cert Finder (Experimental)')
+      .replace(nameRe, '$1Slab Toolkit (Experimental)')
       .replace(/^\/\/\s*@(?:updateURL|downloadURL)\s+.*\n?/gm, '');
   }
 

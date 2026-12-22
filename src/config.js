@@ -32,8 +32,8 @@ export const ZX_OPTIONS = {
 };
 
 export const imgUrl = (id, ext = 'webp') => `https://i.ebayimg.com/images/g/${id}/s-l1600.${ext}`;
-export const log = (...a) => console.debug('[PSA Cert Finder]', ...a);
-export const warn = (...a) => console.warn('[PSA Cert Finder]', ...a);
+export const log = (...a) => console.debug('[Slab Toolkit]', ...a);
+export const warn = (...a) => console.warn('[Slab Toolkit]', ...a);
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------------------

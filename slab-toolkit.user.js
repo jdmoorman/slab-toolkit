@@ -1,6 +1,6 @@
 // ==UserScript==
-// @name         eBay PSA Cert Finder
-// @namespace    https://github.com/jdmoorman/ebay-psa-cert-userscript
+// @name         Slab Toolkit
+// @namespace    https://github.com/jdmoorman/slab-toolkit
 // @version      0.11.0
 // @description  Reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.
 // @author       jdmoorman
@@ -27,8 +27,8 @@
 // @connect      d1htnxwo4o0jhw.cloudfront.net
 // @run-at       document-idle
 // @noframes
-// @downloadURL  https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
-// @updateURL    https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
+// @downloadURL  https://raw.githubusercontent.com/jdmoorman/slab-toolkit/main/slab-toolkit.user.js
+// @updateURL    https://raw.githubusercontent.com/jdmoorman/slab-toolkit/main/slab-toolkit.user.js
 // ==/UserScript==
 
 /* global ZXingWASM, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue */
@@ -66,8 +66,8 @@
     maxNumberOfSymbols: 8
   };
   var imgUrl = (id, ext = "webp") => `https://i.ebayimg.com/images/g/${id}/s-l1600.${ext}`;
-  var log = (...a) => console.debug("[PSA Cert Finder]", ...a);
-  var warn = (...a) => console.warn("[PSA Cert Finder]", ...a);
+  var log = (...a) => console.debug("[Slab Toolkit]", ...a);
+  var warn = (...a) => console.warn("[Slab Toolkit]", ...a);
   var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   var GRADERS = [
     {
@@ -3887,7 +3887,7 @@ meta {
     panel = el(
       "div",
       { id: "psa-cf-panel", hidden: true },
-      el("h2", null, "PSA Cert Finder"),
+      el("h2", null, "Slab Toolkit"),
       el("label", null, "Graders"),
       el("div", { className: "psa-cf-pills" }, pillButtons),
       el(
