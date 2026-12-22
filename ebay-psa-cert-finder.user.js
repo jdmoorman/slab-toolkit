@@ -2434,6 +2434,51 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     return q || String(rawTitle || '').trim();
   }
 
+  function cardLadderCertGrader(rawGrader) {
+    const g = String(rawGrader || '').trim().toUpperCase();
+    if (g === 'PSA') return 'psa';
+    if (g === 'CGC' || g === 'CSG') return 'cgc';
+    if (g === 'BGS' || g === 'BVG' || g === 'BECKETT') return 'beckett';
+    if (g === 'SGC') return 'sgc';
+    return null;
+  }
+
+  function isValidCardLadderCert(clGrader, cert) {
+    if (!clGrader || !cert) return false;
+    if (clGrader === 'psa') return /^\d{8,9}$/.test(cert);
+    if (clGrader === 'cgc') return /^\d+$/.test(cert);
+    if (clGrader === 'beckett') return /^\d+$/.test(cert);
+    if (clGrader === 'sgc') return /^[\d-]+$/.test(cert) && /\d/.test(cert);
+    return false;
+  }
+
+  function buildCardLadderTarget(ctx, ownGrader, clQuery) {
+    const certs = Array.isArray(ctx && ctx.certs) ? ctx.certs : [];
+    if (certs.length === 1) {
+      const cert = String(certs[0] == null ? '' : certs[0]).trim();
+      const slabGrader = (ctx && ctx.grader) || ownGrader || 'PSA';
+      const clCertGrader = cardLadderCertGrader(slabGrader);
+      if (isValidCardLadderCert(clCertGrader, cert)) {
+        return {
+          mode: 'cert',
+          cert,
+          grader: clCertGrader,
+          displayGrader: String(slabGrader).trim().toUpperCase(),
+          url: `https://app.cardladder.com/search?cert=${encodeURIComponent(cert)}&grader=${clCertGrader}`,
+        };
+      }
+    }
+    const q = String(clQuery || '').trim();
+    return {
+      mode: 'query',
+      cert: null,
+      grader: null,
+      displayGrader: null,
+      query: q,
+      url: q ? `https://app.cardladder.com/sales-history?q=${encodeURIComponent(q)}` : 'https://app.cardladder.com/sales-history',
+    };
+  }
+
   function parseMoneyField(field) {
     const obj = field && (field.converted || field.original || field);
     if (!obj || typeof obj !== 'object') return null;
@@ -3139,7 +3184,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       }
     }
 
-    // Footer actions: Cert verification link(s) + Card Ladder (copies clean search query to clipboard)
+    // Footer actions: Cert verification link(s) + Card Ladder (native cert lookup or ?q= fallback)
     const footItems = [];
     const certGraderId = (ctx.grader && GRADER_MAP[ctx.grader]) ? ctx.grader : 'PSA';
     const certGraderObj = GRADER_MAP[certGraderId] || GRADER_MAP.PSA;
@@ -3156,17 +3201,33 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     const clGrader = selectedSalesGrade ? selectedSalesGrade.grader : graderLabel;
     const clGrade = selectedSalesGrade ? selectedSalesGrade.grade : gradeLabel;
     const clQuery = cleanCardQuery((popData && popData.specTitle) || displayTitle, clGrader, clGrade);
-    const clBtn = el('button', { type: 'button', className: 'psa-cf-mkt-link', title: `Opens Card Ladder and copies "${clQuery}"` }, 'Card Ladder', makeExternalLinkIcon());
-    clBtn.addEventListener('click', (e) => {
+    const clTarget = buildCardLadderTarget(ctx, mkt && mkt.ownGrader, clQuery);
+    const clTitle = clTarget.mode === 'cert'
+      ? `Look up ${clTarget.displayGrader} cert ${clTarget.cert} on Card Ladder`
+      : clTarget.query
+        ? `Search Card Ladder for "${clTarget.query}" (also copies query)`
+        : 'Open Card Ladder Sales History';
+    const clLink = el(
+      'a',
+      {
+        className: 'psa-cf-mkt-link',
+        href: clTarget.url,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        title: clTitle,
+      },
+      'Card Ladder',
+      makeExternalLinkIcon(),
+    );
+    clLink.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(clQuery).catch(() => {});
-        clBtn.textContent = 'Copied query · Opening…';
-        setTimeout(() => { clBtn.replaceChildren('Card Ladder', makeExternalLinkIcon()); }, 1800);
+      if (clTarget.mode === 'query' && clTarget.query && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(clTarget.query).catch(() => {});
+        clLink.textContent = 'Copied query · Opening…';
+        setTimeout(() => { clLink.replaceChildren('Card Ladder', makeExternalLinkIcon()); }, 1800);
       }
-      window.open('https://app.cardladder.com/sales-history', '_blank', 'noopener,noreferrer');
     });
-    footItems.push(clBtn);
+    footItems.push(clLink);
     body.push(el('div', { className: 'psa-cf-mkt-foot' }, ...footItems));
 
     pop.replaceChildren(...body);
