@@ -7377,7 +7377,8 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         nodes.push('Reading cert…');
         break;
       case 'deepQueued':
-        nodes.push('No cert in photo · checking listing soon…');
+        nodes.push('Checking listing soon…');
+        title = 'No cert found in thumbnail; queued to check the listing details and additional photos.';
         break;
       case 'deep':
         nodes.push('Checking listing…');
