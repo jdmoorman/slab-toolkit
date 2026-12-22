@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eBay PSA Cert Finder
 // @namespace    https://github.com/jdmoorman/ebay-psa-cert-userscript
-// @version      0.10.0
+// @version      0.11.0
 // @description  Reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.
 // @author       jdmoorman
 // @license      MIT

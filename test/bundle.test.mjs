@@ -10,6 +10,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const BUNDLE_PATH = resolve(ROOT, 'ebay-psa-cert-finder.user.js');
 const META_PATH = resolve(ROOT, 'src/meta.txt');
+const PKG_PATH = resolve(ROOT, 'package.json');
 const SRC_DIR = resolve(ROOT, 'src');
 
 function listJsFiles(dir) {
@@ -32,10 +33,18 @@ describe('bundle & static architecture invariants', () => {
     assert.equal(committed, built1, 'ebay-psa-cert-finder.user.js is stale; run `npm run build`');
   });
 
-  it('starts at line 1 with exact ==UserScript== metadata header and passes `node --check`', () => {
-    const meta = readFileSync(META_PATH, 'utf8').replace(/\r\n/g, '\n').trimEnd();
+  it('starts at line 1 with ==UserScript== header synced to package.json version and passes `node --check`', () => {
+    const pkg = JSON.parse(readFileSync(PKG_PATH, 'utf8'));
+    assert.ok(typeof pkg.version === 'string' && pkg.version.trim().length > 0, 'package.json version must be non-empty');
+
+    const rawMeta = readFileSync(META_PATH, 'utf8').replace(/\r\n/g, '\n').trimEnd();
+    const expectedMeta = rawMeta.replace(/^(\/\/\s*@version\s+).*$/m, `$1${pkg.version}`);
     const bundle = readFileSync(BUNDLE_PATH, 'utf8').replace(/\r\n/g, '\n');
-    assert.ok(bundle.startsWith(`${meta}\n`), 'bundle must start with exact src/meta.txt header');
+
+    assert.ok(bundle.startsWith(`${expectedMeta}\n`), 'bundle must start with src/meta.txt header with @version synced from package.json');
+    const versionMatch = bundle.match(/^\/\/\s*@version\s+(\S+)$/m);
+    assert.ok(versionMatch, 'bundle must contain a // @version header');
+    assert.equal(versionMatch[1], pkg.version, '@version in bundle must match package.json version');
     assert.doesNotThrow(() => {
       execFileSync(process.execPath, ['--check', BUNDLE_PATH], { stdio: 'pipe' });
     });

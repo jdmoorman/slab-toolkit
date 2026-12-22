@@ -7,16 +7,28 @@ import * as esbuild from 'esbuild';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const META_PATH = resolve(ROOT, 'src/meta.txt');
+const PKG_PATH = resolve(ROOT, 'package.json');
 const ENTRY_PATH = resolve(ROOT, 'src/index.js');
 const OUT_PATH = resolve(ROOT, 'ebay-psa-cert-finder.user.js');
 
 const CHECK_MODE = process.argv.includes('--check');
 
 export async function buildBundle() {
-  const meta = (await readFile(META_PATH, 'utf8')).replace(/\r\n/g, '\n').trimEnd();
-  if (!meta.startsWith('// ==UserScript==') || !meta.endsWith('// ==/UserScript==')) {
+  const pkg = JSON.parse(await readFile(PKG_PATH, 'utf8'));
+  const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+  if (!version) {
+    throw new Error('package.json must define a non-empty "version" string');
+  }
+
+  const rawMeta = (await readFile(META_PATH, 'utf8')).replace(/\r\n/g, '\n').trimEnd();
+  if (!rawMeta.startsWith('// ==UserScript==') || !rawMeta.endsWith('// ==/UserScript==')) {
     throw new Error('src/meta.txt must start with "// ==UserScript==" and end with "// ==/UserScript=="');
   }
+  const versionRe = /^(\/\/\s*@version\s+).*$/m;
+  if (!versionRe.test(rawMeta)) {
+    throw new Error('src/meta.txt must include a "// @version ..." header line');
+  }
+  const meta = rawMeta.replace(versionRe, `$1${version}`);
 
   const banner = `${meta}\n\n/* global ZXingWASM, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue */\n`;
 

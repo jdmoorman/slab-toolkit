@@ -97,6 +97,8 @@ npm test           # runs the built-in node:test suite under test/
 npm run verify     # runs build:check, node --check ebay-psa-cert-finder.user.js, and npm test
 ```
 
+`@version` is synced automatically from `package.json` on build—bump the version in `package.json` and run `npm run build` so userscript managers pull auto-updates.
+
 ### Architecture constraints
 
 - **Pure browser JS, zero runtime dependencies**: `esbuild` is a build-time `devDependency` only; the only external runtime artifact is the SHA-256-verified `zxing-wasm` decoder cached in IndexedDB.

@@ -1,5 +1,5 @@
 scratch/
-node_modules/
+node_modules
 ebay-examples/
 .DS_Store
 *.mhtml
