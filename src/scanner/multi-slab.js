@@ -1,331 +1,88 @@
 /**
- * Self-contained graded card barcode decoder & multi-slab preprocessing engine.
- * Supports PSA (Code 128, ITF, QR), CGC (Code 128, QR), TAG (frosted acrylic QR),
- * and ACE (Code 39, QR) using zxing-wasm with SHA-256 verification and IndexedDB caching.
+ * Pure-JS multi-slab barcode/QR detection & enhancement engine.
+ * Reuses `createImageKernels` from `src/image/kernels.js`, grader/cert parsing from
+ * `src/scanner/graders.js` + `src/config.js`, and WASM/worker infra from `src/barcode/worker.js`.
+ *
+ * `createMultiSlabScannerRaw` is self-contained and worker-serializable via `.toString()`
+ * so main-thread fallback and off-thread Blob Web Worker paths stay bit-exact.
  */
-(() => {
-  'use strict';
+import {
+  ACE_CERT_URL_RE,
+  CGC_CERT_URL_RE,
+  PSA_CERT_URL_RE,
+  TAG_CERT_URL_RE,
+  WORKER_INIT_TIMEOUT_MS,
+  WORKER_JOB_TIMEOUT_MS,
+  log,
+  parseBarcode,
+  warn,
+} from '../config.js';
+import { createImageKernels } from '../image/kernels.js';
+import {
+  drawRegionMainThread,
+  getDecoder,
+  loadWasm,
+  loadZxingJs,
+  releaseWorkCanvas,
+  yieldDecode,
+} from '../barcode/worker.js';
+import {
+  ALL_SCANNER_GRADERS,
+  BGS_CERT_URL_RE,
+  SCANNER_GRADER_MAP,
+  SGC_CERT_URL_RE,
+  parseScannerBarcode,
+} from './graders.js';
 
-  const root = typeof window !== 'undefined' ? window : self;
-  const ZXING_VERSION = '3.1.8';
-  const WASM_URL = `https://cdn.jsdelivr.net/npm/zxing-wasm@${ZXING_VERSION}/dist/reader/zxing_reader.wasm`;
-  const WASM_SHA256 = '8451d7fe72f3d8e9ced56c7b6805e8bab88a0c218bfcd25c47c0a999e8188f3d';
-  const WASM_TIMEOUT_MS = 30000;
+export const MULTI_SLAB_ZX_OPTIONS = Object.freeze({
+  formats: ['Code128', 'ITF', 'Code39', 'QRCode'],
+  tryHarder: true,
+  tryRotate: false,
+  tryInvert: false,
+  tryDownscale: false,
+  maxNumberOfSymbols: 32,
+});
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function defaultCertUrl(grader, cert) {
+  const entry = SCANNER_GRADER_MAP[grader];
+  return entry ? entry.certUrl(cert) : '#';
+}
 
-  const GRADERS = [
-    { id: 'PSA', label: 'PSA', certUrl: (c) => `https://www.psacard.com/cert/${c}` },
-    { id: 'TAG', label: 'TAG', certUrl: (c) => `https://my.taggrading.com/card/${c}` },
-    { id: 'CGC', label: 'CGC', certUrl: (c) => `https://www.cgccards.com/certlookup/${c}/` },
-    { id: 'ACE', label: 'ACE', certUrl: (c) => `https://acegrading.com/cert/${c}` },
-  ];
-  const GRADER_MAP = Object.fromEntries(GRADERS.map((g) => [g.id, g]));
-  const ALL_GRADERS = Object.fromEntries(GRADERS.map((g) => [g.id, true]));
+/**
+ * Self-contained multi-slab scanner factory.
+ * Must contain zero references to module-scope bindings so it can be serialized
+ * directly into a Blob Web Worker alongside `createImageKernels` and `parseScannerBarcode`.
+ */
+export function createMultiSlabScannerRaw(env) {
+  const {
+    drawRegion,
+    createKernels,
+    parseBarcode: parseCode,
+    certUrl,
+    yieldDecode: yieldStep = () => Promise.resolve(),
+  } = env;
 
-  const PSA_CERT_URL_RE = /(?:^|psacard\.com\/)cert\/(\d{7,10})\b/i;
-  const TAG_CERT_URL_RE = /taggrading\.com\/card\/([A-Z]\d{7})\b/i;
-  const CGC_CERT_URL_RE = /cgc(?:cards|comics)\.com\/certlookup\/(\d{7,12})\b/i;
-  const ACE_CERT_URL_RE = /acegrading\.com\/(?:cert|verify)\/(\d{5,9})\b/i;
+  const kernels = createKernels(drawRegion);
+  const { grab, lanczosGray, redChannel, unsharp1D, invGamma } = kernels;
 
-  /** Parse a barcode payload string -> { grader, cert } or null. */
-  function parseBarcode(text, allowed = ALL_GRADERS) {
-    if (!text) return null;
-    const allowPsa = !allowed || allowed.PSA;
-    const allowTag = !allowed || allowed.TAG;
-    const allowCgc = !allowed || allowed.CGC;
-    const allowAce = !allowed || allowed.ACE;
-    if (allowTag) {
-      const m = text.match(TAG_CERT_URL_RE);
-      if (m) return { grader: 'TAG', cert: m[1].toUpperCase() };
-    }
-    if (allowCgc) {
-      const m = text.match(CGC_CERT_URL_RE);
-      if (m) return { grader: 'CGC', cert: m[1] };
-    }
-    if (allowAce) {
-      const m = text.match(ACE_CERT_URL_RE);
-      if (m) return { grader: 'ACE', cert: m[1] };
-    }
-    if (allowPsa) {
-      const m = text.match(PSA_CERT_URL_RE);
-      if (m) return { grader: 'PSA', cert: m[1] };
-    }
-    const t = text.trim();
-    if (allowCgc && /^\d{10,12}$/.test(t)) return { grader: 'CGC', cert: t };
-    if (allowAce && !allowPsa && !allowCgc && /^\d{5,9}$/.test(t)) return { grader: 'ACE', cert: t };
-    if (allowPsa && /^\d{7,9}$/.test(t)) return { grader: 'PSA', cert: t };
-    return null;
-  }
-
-  // ---------------------------------------------------------------------------
-  // IndexedDB WASM cache + verified zxing-wasm initialization
-  // ---------------------------------------------------------------------------
-  function idb(mode, fn) {
-    return new Promise((resolve, reject) => {
-      const open = indexedDB.open('slab-case-scanner', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('kv');
-      open.onerror = () => reject(open.error);
-      open.onsuccess = () => {
-        const db = open.result;
-        const tx = db.transaction('kv', mode);
-        const req = fn(tx.objectStore('kv'));
-        tx.oncomplete = () => { db.close(); resolve(req && req.result); };
-        tx.onerror = () => { db.close(); reject(tx.error); };
-        tx.onabort = () => { db.close(); reject(tx.error || new Error('idb aborted')); };
-      };
-    });
-  }
-  const idbGet = (k) => idb('readonly', (s) => s.get(k)).catch(() => null);
-  const idbPut = (k, v) => idb('readwrite', (s) => s.put(v, k)).catch(() => null);
-
-  async function sha256Hex(buf) {
-    if (!(root.crypto && root.crypto.subtle)) return null;
-    const h = await root.crypto.subtle.digest('SHA-256', buf);
-    return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  async function loadWasm() {
-    const key = `zxing_reader_${ZXING_VERSION}`;
-    const cached = await idbGet(key);
-    if (cached && cached.byteLength > 100000) {
-      const u8 = ArrayBuffer.isView(cached) ? new Uint8Array(cached.buffer, cached.byteOffset, cached.byteLength) : new Uint8Array(cached);
-      return u8.slice().buffer;
-    }
-    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), WASM_TIMEOUT_MS) : null;
-    try {
-      const res = await fetch(WASM_URL, ctrl ? { signal: ctrl.signal } : {});
-      if (!res.ok) throw new Error(`decoder download failed: HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
-      const hex = await sha256Hex(buf);
-      if (hex && hex !== WASM_SHA256) throw new Error('decoder checksum mismatch');
-      idbPut(key, buf);
-      return buf;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  const DEFAULT_ZX_OPTS = {
-    formats: ['Code128', 'ITF', 'Code39', 'QRCode'],
-    tryHarder: true,
-    tryRotate: false,
-    tryInvert: false,
-    tryDownscale: false,
-    maxNumberOfSymbols: 32,
+  const DEFAULT_ALLOWED = {
+    PSA: true,
+    TAG: true,
+    CGC: true,
+    ACE: true,
+    BGS: true,
+    SGC: true,
   };
 
-  let decoderPromise = null;
-  function getDecoder() {
-    if (decoderPromise) return decoderPromise;
-    decoderPromise = (async () => {
-      let zxErr = null;
-      if (typeof root.ZXingWASM !== 'undefined') {
-        try {
-          const wasmBinary = await loadWasm();
-          await root.ZXingWASM.prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true });
-          return {
-            engine: 'zxing',
-            readDetailed: async (imageData, extra) => {
-              const res = await root.ZXingWASM.readBarcodes(imageData, { ...DEFAULT_ZX_OPTS, ...extra });
-              return res.map((r) => ({ text: r.text, format: r.format || '', position: r.position || null }));
-            },
-          };
-        } catch (e) {
-          zxErr = e;
-          console.warn('[SlabDecoder] zxing init failed', e);
-        }
-      } else {
-        zxErr = new Error('zxing-wasm library not loaded');
-      }
-
-      if ('BarcodeDetector' in root) {
-        try {
-          const supported = await root.BarcodeDetector.getSupportedFormats();
-          const formats = ['code_128', 'itf', 'code_39', 'qr_code'].filter((f) => supported.includes(f));
-          if (formats.length) {
-            const det = new root.BarcodeDetector({ formats });
-            return {
-              engine: 'native',
-              readDetailed: async (imageData) => (await det.detect(imageData)).map((b) => {
-                const pts = b.cornerPoints;
-                const position = pts && pts.length >= 4
-                  ? { topLeft: pts[0], topRight: pts[1], bottomRight: pts[2], bottomLeft: pts[3] }
-                  : b.boundingBox
-                    ? {
-                        topLeft: { x: b.boundingBox.x, y: b.boundingBox.y },
-                        topRight: { x: b.boundingBox.x + b.boundingBox.width, y: b.boundingBox.y },
-                        bottomRight: { x: b.boundingBox.x + b.boundingBox.width, y: b.boundingBox.y + b.boundingBox.height },
-                        bottomLeft: { x: b.boundingBox.x, y: b.boundingBox.y + b.boundingBox.height },
-                      }
-                    : null;
-                return { text: b.rawValue, format: b.format || '', position };
-              }),
-            };
-          }
-        } catch (e) {
-          console.warn('[SlabDecoder] BarcodeDetector failed', e);
-        }
-      }
-      decoderPromise = null;
-      throw zxErr || new Error('No barcode decoder available');
-    })();
-    return decoderPromise;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Image preprocessing primitives
-  // ---------------------------------------------------------------------------
-  const work = typeof document !== 'undefined'
-    ? document.createElement('canvas')
-    : new OffscreenCanvas(1, 1);
-  const wctx = work.getContext('2d', { willReadFrequently: true });
-
-  /** Separable Lanczos-3 resize of RGBA ImageData to grayscale ImageData (w x h). */
-  function lanczosGray(img, w, h) {
-    const { width: sw, height: sh, data } = img;
-    const gray = new Float32Array(sw * sh);
-    for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
-      gray[i] = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
-    }
-    const kernel = (x) => {
-      if (x === 0) return 1;
-      if (x <= -3 || x >= 3) return 0;
-      const px = Math.PI * x;
-      return (3 * Math.sin(px) * Math.sin(px / 3)) / (px * px);
-    };
-    const weights = (srcLen, dstLen) => {
-      const ratio = srcLen / dstLen;
-      const support = 3 * Math.max(1, ratio);
-      const fscale = Math.max(1, ratio);
-      const idx = new Int32Array(dstLen);
-      const wts = new Array(dstLen);
-      for (let d = 0; d < dstLen; d++) {
-        const center = (d + 0.5) * ratio - 0.5;
-        const lo = Math.max(0, Math.ceil(center - support));
-        const hi = Math.min(srcLen - 1, Math.floor(center + support));
-        const len = hi - lo + 1;
-        const ws = new Float32Array(len);
-        let sum = 0;
-        for (let k = 0; k < len; k++) {
-          const v = kernel((lo + k - center) / fscale);
-          ws[k] = v;
-          sum += v;
-        }
-        const inv = 1 / (sum || 1);
-        for (let k = 0; k < len; k++) ws[k] *= inv;
-        idx[d] = lo;
-        wts[d] = ws;
-      }
-      return { idx, wts };
-    };
-    const hx = weights(sw, w);
-    const tmp = new Float32Array(w * sh);
-    for (let y = 0; y < sh; y++) {
-      const row = y * sw;
-      const dstRow = y * w;
-      for (let x = 0; x < w; x++) {
-        const lo = hx.idx[x];
-        const ws = hx.wts[x];
-        let acc = 0;
-        for (let k = 0; k < ws.length; k++) acc += gray[row + lo + k] * ws[k];
-        tmp[dstRow + x] = acc;
-      }
-    }
-    const vy = weights(sh, h);
-    const out = new ImageData(w, h);
-    const o = out.data;
-    for (let y = 0; y < h; y++) {
-      const lo = vy.idx[y];
-      const ws = vy.wts[y];
-      for (let x = 0; x < w; x++) {
-        let acc = 0;
-        for (let k = 0; k < ws.length; k++) acc += tmp[(lo + k) * w + x] * ws[k];
-        const v = acc < 0 ? 0 : acc > 255 ? 255 : acc;
-        const j = (y * w + x) * 4;
-        o[j] = o[j + 1] = o[j + 2] = v;
-        o[j + 3] = 255;
-      }
-    }
-    return out;
-  }
-
-  /** Crop region r scaled by `scale` -> ImageData (`sharp` uses Lanczos-3 grayscale). */
-  function grab(src, r, scale = 1, sharp = false) {
-    let w = Math.max(1, Math.round(r.w * scale));
-    let h = Math.max(1, Math.round(r.h * scale));
-    const maxPx = 6e6;
-    if (w * h > maxPx) {
-      const k = Math.sqrt(maxPx / (w * h));
-      w = Math.round(w * k);
-      h = Math.round(h * k);
-    }
-    if (sharp) {
-      const sx = Math.max(0, Math.floor(r.x));
-      const sy = Math.max(0, Math.floor(r.y));
-      const sw = Math.max(1, Math.min(Math.round(r.w), (src.naturalWidth || src.width) - sx));
-      const sh = Math.max(1, Math.min(Math.round(r.h), (src.naturalHeight || src.height) - sy));
-      work.width = sw;
-      work.height = sh;
-      wctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-      return lanczosGray(wctx.getImageData(0, 0, sw, sh), w, h);
-    }
-    work.width = w;
-    work.height = h;
-    wctx.imageSmoothingEnabled = true;
-    wctx.imageSmoothingQuality = 'high';
-    wctx.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, w, h);
-    return wctx.getImageData(0, 0, w, h);
-  }
-
-  /** Extract red channel as grayscale so bright red PSA borders turn white and restore barcode quiet zones. */
-  function redChannel(imgData) {
-    const { width: w, height: h, data: s } = imgData;
-    const out = new ImageData(w, h);
-    const d = out.data;
-    for (let i = 0; i < s.length; i += 4) {
-      const v = s[i];
-      d[i] = d[i + 1] = d[i + 2] = v;
-      d[i + 3] = 255;
-    }
-    return out;
-  }
-
-  /** Horizontal unsharp + vertical row-averaging for 1D vertical barcodes. */
-  function unsharp1D(imgData, amount = 2.0, vRad = 2, hRad = 2) {
-    const { width: w, height: h, data: s } = imgData;
-    const g = new Float32Array(w * h);
-    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = s[j];
-    const vs = new Float32Array(w * h);
-    for (let y = 0; y < h; y++) {
-      const y0 = Math.max(0, y - vRad);
-      const y1 = Math.min(h - 1, y + vRad);
-      const inv = 1 / (y1 - y0 + 1);
-      for (let x = 0; x < w; x++) {
-        let sum = 0;
-        for (let yy = y0; yy <= y1; yy++) sum += g[yy * w + x];
-        vs[y * w + x] = sum * inv;
-      }
-    }
-    const out = new ImageData(w, h);
-    const d = out.data;
-    for (let y = 0; y < h; y++) {
-      const row = y * w;
-      for (let x = 0; x < w; x++) {
-        const xm = x >= hRad ? x - hRad : 0;
-        const xp = x + hRad < w ? x + hRad : w - 1;
-        const cur = vs[row + x];
-        const blur = (vs[row + xm] + 2 * cur + vs[row + xp]) * 0.25;
-        let v = Math.round(cur + amount * (cur - blur));
-        if (v < 0) v = 0;
-        else if (v > 255) v = 255;
-        const j = (row + x) * 4;
-        d[j] = d[j + 1] = d[j + 2] = v;
-        d[j + 3] = 255;
-      }
-    }
-    return out;
+  function resolveCertUrl(grader, cert) {
+    if (typeof certUrl === 'function') return certUrl(grader, cert);
+    if (grader === 'PSA') return `https://www.psacard.com/cert/${cert}/psa`;
+    if (grader === 'TAG') return `https://my.taggrading.com/card/${cert}`;
+    if (grader === 'CGC') return `https://www.cgccards.com/certlookup/${cert}/`;
+    if (grader === 'ACE') return `https://acegrading.com/cert/${cert}`;
+    if (grader === 'BGS') return `https://www.beckett.com/grading/card-lookup?item_id=${encodeURIComponent(cert)}&item_type=BGS`;
+    if (grader === 'SGC') return `https://gosgc.com/cert-code-lookup?cert=${encodeURIComponent(cert)}`;
+    return '#';
   }
 
   /**
@@ -369,7 +126,7 @@
   }
 
   const GAMMA_LUTS = new Map();
-  /** Midtone gamma + contrast stretch (gamma=0.5 opens compressed white gaps in low-res 1D barcodes). */
+  /** Midtone gamma + contrast stretch (`gamma=0.5` opens compressed white gaps in low-res 1D barcodes). */
   function gammaContrast(imgData, gamma = 0.5) {
     let lut = GAMMA_LUTS.get(gamma);
     if (!lut) {
@@ -397,30 +154,11 @@
       d[i] = d[i + 1] = d[i + 2] = v;
       d[i + 3] = 255;
     }
+    out._isGray = true;
     return out;
   }
 
-  const INV_GAMMA_LUTS = new Map();
-  /** Inverted power curve for TAG frosted white QR codes etched on clear acrylic. */
-  function invGamma(imgData, exp = 2.8) {
-    let lut = INV_GAMMA_LUTS.get(exp);
-    if (!lut) {
-      lut = new Uint8Array(256);
-      for (let i = 0; i < 256; i++) lut[i] = Math.round((1 - (i / 255) ** exp) * 255);
-      INV_GAMMA_LUTS.set(exp, lut);
-    }
-    const { width: w, height: h, data: s } = imgData;
-    const out = new ImageData(w, h);
-    const d = out.data;
-    for (let i = 0; i < s.length; i += 4) {
-      const luma = (s[i] * 77 + s[i + 1] * 150 + s[i + 2] * 29) >> 8;
-      const v = lut[luma];
-      d[i] = d[i + 1] = d[i + 2] = v;
-      d[i + 3] = 255;
-    }
-    return out;
-  }
-
+  /** Pad an ImageData with clean white quiet zones on all four sides. */
   function padWhite(imgData, padX = 36, padY = 10) {
     const { width: sw, height: sh, data: s } = imgData;
     const dw = sw + padX * 2;
@@ -432,18 +170,24 @@
       const dstOff = ((y + padY) * dw + padX) * 4;
       out.data.set(s.subarray(srcOff, srcOff + sw * 4), dstOff);
     }
+    if (imgData._isGray) out._isGray = true;
     return out;
   }
 
-  // ---------------------------------------------------------------------------
-  // Multi-slab label detection & slab box estimation
-  // ---------------------------------------------------------------------------
-  function detectCandidateLabels(imgData, allowed = ALL_GRADERS) {
+  /**
+   * Detect candidate graded-card labels across a multi-slab frame:
+   * - PSA: red-border connected components with light-neutral interior & wide-label splitting
+   * - CGC / SGC / BGS: bright silver/white/gold label rectangles with dark header/tuxedo border checks
+   */
+  function detectCandidateLabels(imgData, allowed = DEFAULT_ALLOWED) {
     const { width: W, height: H, data: d } = imgData;
     const step = Math.max(2, Math.round(Math.max(W, H) / 480));
     const sw = Math.floor(W / step);
     const sh = Math.floor(H / step);
     const n = sw * sh;
+    if (n <= 0) return [];
+
+    const wantBright = Boolean(allowed.CGC || allowed.SGC || allowed.BGS);
     const redMask = new Uint8Array(n);
     const brightMask = new Uint8Array(n);
     const lum = new Uint8Array(n);
@@ -459,7 +203,7 @@
         const idx = y * sw + x;
         lum[idx] = l;
         if (allowed.PSA && r > 110 && r - g > 40 && r - b > 35) redMask[idx] = 1;
-        if (allowed.CGC) {
+        if (wantBright) {
           const sat = Math.max(r, g, b) - Math.min(r, g, b);
           if (l > 115 && (sat < 50 || (r > b && r - g < 50 && g - b < 95))) brightMask[idx] = 1;
         }
@@ -555,7 +299,7 @@
       }
     }
 
-    if (allowed.CGC) {
+    if (wantBright) {
       vis.fill(0);
       for (let y = 0; y < sh; y++) {
         for (let x = 0; x < sw; x++) {
@@ -598,8 +342,42 @@
               checkN++;
               if (lum[ay * sw + xx] < 115) darkAbove++;
             }
-            if (checkN > 0 && darkAbove / checkN >= 0.40) {
-              labels.push({ x: x0 * step, y: y0 * step, w: bw, h: bh, grader: 'CGC' });
+            const darkAboveRatio = checkN > 0 ? darkAbove / checkN : 0;
+
+            let darkSides = 0;
+            let sideN = 0;
+            const lxCheck = Math.max(0, x0 - 4);
+            const rxCheck = Math.min(sw - 1, x1 + 4);
+            for (let yy = y0; yy <= y1; yy += 2) {
+              sideN += 2;
+              if (lum[yy * sw + lxCheck] < 90) darkSides++;
+              if (lum[yy * sw + rxCheck] < 90) darkSides++;
+            }
+            const darkSidesRatio = sideN > 0 ? darkSides / sideN : 0;
+
+            if (darkAboveRatio >= 0.40) {
+              const rx = x0 * step;
+              const ry = y0 * step;
+              const overlapsPsa = labels.some((l) => (
+                l.grader === 'PSA'
+                && rx < l.x + l.w && rx + bw > l.x
+                && ry < l.y + l.h && ry + bh > l.y
+              ));
+              if (!overlapsPsa) {
+                let grader = null;
+                if (allowed.SGC && darkSidesRatio >= 0.65 && (!allowed.CGC || darkAboveRatio >= 0.65)) {
+                  grader = 'SGC';
+                } else if (allowed.CGC) {
+                  grader = 'CGC';
+                } else if (allowed.SGC) {
+                  grader = 'SGC';
+                } else if (allowed.BGS) {
+                  grader = 'BGS';
+                }
+                if (grader) {
+                  labels.push({ x: rx, y: ry, w: bw, h: bh, grader });
+                }
+              }
             }
           }
         }
@@ -608,6 +386,7 @@
     return labels;
   }
 
+  /** Estimate full slab bounding box from a decoded barcode box and optional candidate label box. */
   function estimateSlabBox(grader, barcodeBox, labelBox, W, H) {
     let x;
     let y;
@@ -642,27 +421,28 @@
   }
 
   /**
-   * Scan a multi-slab canvas for all readable barcodes across enabled graders.
+   * Scan a multi-slab frame/canvas for all readable barcodes across enabled graders.
+   * Runs Pass 1 (horizontal bands), Pass 2 (unread candidate labels with targeted enhancement),
+   * and Pass 3 (thorough TAG frosted-acrylic QR pass).
    */
-  async function scanMultiSlabCanvas(srcCanvas, opts = {}) {
-    const allowed = opts.allowed || ALL_GRADERS;
+  async function scanMultiSlabCanvas(dec, src, opts = {}) {
+    const allowed = opts.allowed || DEFAULT_ALLOWED;
     const thorough = opts.thorough !== false;
     const scanLabels = opts.scanLabels !== false;
     const isRegionAlreadyScanned = opts.isRegionAlreadyScanned || null;
     const isCancelled = opts.isCancelled || (() => false);
-    const dec = await getDecoder();
 
-    const W = srcCanvas.width;
-    const H = srcCanvas.height;
-    const fullImg = grab(srcCanvas, { x: 0, y: 0, w: W, h: H }, 1, false);
+    const W = src.naturalWidth || src.width;
+    const H = src.naturalHeight || src.height;
+    const fullImg = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
     const fw = fullImg.width;
     const fh = fullImg.height;
     const fScaleX = fw / W;
     const fScaleY = fh / H;
 
     const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
-    // Compute exact per-label horizontal sharpness on fullImg (~0.02ms per label) so
-    // multi-frame video deduplication compares each slab's own sharpness instead of whole-frame average!
+
+    // Per-label horizontal sharpness on fullImg (~0.02 ms per label) for multi-frame dedup.
     const measureLabelSharp = (l) => {
       const x0 = Math.max(1, Math.floor(l.x));
       const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
@@ -676,13 +456,14 @@
         for (let x = x0; x < x1; x += 2) {
           const p0 = row + (x - 1) * 4;
           const p1 = row + (x + 1) * 4;
-          const diff = d[p1] - d[p0]; // Red channel: crisp bars on both PSA & CGC
+          const diff = d[p1] - d[p0];
           sum += diff * diff;
           cnt++;
         }
       }
       return cnt ? sum / cnt : 0;
     };
+
     const candidateLabels = rawLabels.map((l) => {
       const localSharp = measureLabelSharp(l);
       return fw === W && fh === H
@@ -698,10 +479,10 @@
     });
 
     const formats = [];
-    if (allowed.PSA || allowed.CGC) formats.push('Code128');
-    if (allowed.PSA) formats.push('ITF');
-    if (allowed.ACE) formats.push('Code39');
-    if (allowed.PSA || allowed.CGC || allowed.TAG || allowed.ACE) formats.push('QRCode');
+    if (allowed.PSA || allowed.CGC || allowed.BGS || allowed.SGC) formats.push('Code128');
+    if (allowed.PSA || allowed.BGS) formats.push('ITF');
+    if (allowed.ACE || allowed.SGC) formats.push('Code39');
+    if (allowed.PSA || allowed.CGC || allowed.TAG || allowed.ACE || allowed.BGS || allowed.SGC) formats.push('QRCode');
     const uniqueFormats = [...new Set(formats)];
     if (!uniqueFormats.length) return { detections: [], candidateLabels };
 
@@ -715,21 +496,26 @@
       const ys = pts.map((p) => p.y);
       const bx = Math.min(...xs);
       const by = Math.min(...ys);
-      const barcodeBox = { x: bx, y: by, w: Math.max(4, Math.max(...xs) - bx), h: Math.max(4, Math.max(...ys) - by), quad: pts };
+      const barcodeBox = {
+        x: bx,
+        y: by,
+        w: Math.max(4, Math.max(...xs) - bx),
+        h: Math.max(4, Math.max(...ys) - by),
+        quad: pts,
+      };
       const cx = bx + barcodeBox.w * 0.5;
       const cy = by + barcodeBox.h * 0.5;
-      const lbl = matchedLabel || candidateLabels.find((l) =>
-        cx >= l.x - 16 && cx <= l.x + l.w + 16 && cy >= l.y - 16 && cy <= l.y + l.h + 16,
-      ) || null;
+      const lbl = matchedLabel || candidateLabels.find((l) => (
+        cx >= l.x - 16 && cx <= l.x + l.w + 16 && cy >= l.y - 16 && cy <= l.y + l.h + 16
+      )) || null;
       const slabBox = estimateSlabBox(parsed.grader, barcodeBox, lbl, W, H);
       const key = `${parsed.grader}:${parsed.cert}`;
       const existing = hitsByKey.get(key);
       if (!existing || (!existing.labelBox && lbl)) {
-        const g = GRADER_MAP[parsed.grader];
         hitsByKey.set(key, {
           grader: parsed.grader,
           cert: parsed.cert,
-          certUrl: g ? g.certUrl(parsed.cert) : '#',
+          certUrl: resolveCertUrl(parsed.grader, parsed.cert),
           format: format || 'Barcode',
           source: 'barcode',
           barcodeBox,
@@ -758,21 +544,21 @@
       const band = new ImageData(slice, fw, h);
       const res = await dec.readDetailed(band, baseOpts);
       for (const r of res) {
-        const parsed = parseBarcode(r.text, allowed);
+        const parsed = parseCode(r.text, r.format, allowed);
         if (parsed) recordHit(parsed, r.format, r.position, 0, top / fScaleY, fScaleX, fScaleY);
       }
       if (allowed.PSA) {
         const redRes = await dec.readDetailed(redChannel(band), { ...baseOpts, tryRotate: false });
         for (const r of redRes) {
-          const parsed = parseBarcode(r.text, allowed);
+          const parsed = parseCode(r.text, r.format, allowed);
           if (parsed) recordHit(parsed, r.format, r.position, 0, top / fScaleY, fScaleX, fScaleY);
         }
       }
       if (top + h >= fh) break;
-      await sleep(0);
+      await yieldStep();
     }
 
-    // Pass 2: Targeted enhancement on each unread detected label (quiet-zone pad + 3x Lanczos + dual unsharp1D & vertical row-averaging).
+    // Pass 2: Targeted enhancement on each unread detected label.
     if (scanLabels && candidateLabels.length) {
       const labelOpts = {
         formats: uniqueFormats,
@@ -794,6 +580,7 @@
         if (alreadyHit) continue;
         if (isRegionAlreadyScanned && isRegionAlreadyScanned(lbl)) continue;
 
+        const isPsa = lbl.grader === 'PSA';
         const isCgc = lbl.grader === 'CGC';
         const cropRect = isCgc
           ? {
@@ -811,13 +598,13 @@
         const scale = lbl.w < 420 ? 3 : 2;
         const padX = 36;
         const padY = 10;
-        const rawCrop = grab(srcCanvas, cropRect, 1, false);
-        const chanCrop = isCgc ? rawCrop : redChannel(rawCrop);
+        const rawCrop = grab(src, cropRect, 1, false);
+        const chanCrop = isPsa ? redChannel(rawCrop) : rawCrop;
         const padded = padWhite(chanCrop, padX, padY);
         const up = lanczosGray(padded, Math.round(padded.width * scale), Math.round(padded.height * scale));
-        const sharp1 = unsharp1D(up, 2.0, 1, 1);
+        const sharp1 = unsharp1D(up, 2.0, false, 1);
         const gamma1 = gammaContrast(sharp1, 0.5);
-        const rowAvgUp = gammaContrast(unsharp1D(up, 3.8, Math.round(scale * 1.5), 2), 0.5);
+        const rowAvgUp = gammaContrast(unsharp1D(up, 3.8, false, Math.round(scale * 1.5)), 0.5);
 
         let foundInLabel = false;
         const cands = thorough ? [gamma1, rowAvgUp, sharp1, up] : [gamma1, rowAvgUp, sharp1];
@@ -825,7 +612,7 @@
           for (const bin of ['LocalAverage', 'FixedThreshold']) {
             const res = await dec.readDetailed(cand, { ...labelOpts, binarizer: bin });
             for (const r of res) {
-              const parsed = parseBarcode(r.text, allowed);
+              const parsed = parseCode(r.text, r.format, allowed);
               if (!parsed) continue;
               recordHit(parsed, r.format, r.position, cropRect.x - padX, cropRect.y - padY, scale, scale, lbl);
               foundInLabel = true;
@@ -834,52 +621,465 @@
           }
           if (foundInLabel) break;
         }
-        await sleep(0);
+        await yieldStep();
       }
     }
 
     // Pass 3: TAG frosted acrylic QR specialist pass when thorough mode & TAG enabled.
     if (thorough && allowed.TAG) {
-      const tagOpts = { formats: ['QRCode'], tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true, maxNumberOfSymbols: 16 };
+      const tagOpts = {
+        formats: ['QRCode'],
+        tryHarder: true,
+        tryRotate: true,
+        tryInvert: false,
+        tryDownscale: true,
+        maxNumberOfSymbols: 16,
+      };
       const scale = W < 1600 ? 2 : 1;
       const qrBandH = Math.min(H, Math.round(H * 0.55));
       for (let top = 0; top < H; top += Math.max(200, Math.round(qrBandH * 0.75))) {
         if (isCancelled()) break;
         const h = Math.min(qrBandH, H - top);
-        const up = grab(srcCanvas, { x: 0, y: top, w: W, h }, scale, scale > 1);
+        const up = grab(src, { x: 0, y: top, w: W, h }, scale, scale > 1);
         for (const exp of [2.4, 3.6]) {
           const res = await dec.readDetailed(invGamma(up, exp), { ...tagOpts, binarizer: 'LocalAverage' });
           for (const r of res) {
-            const parsed = parseBarcode(r.text, { TAG: true });
+            const parsed = parseCode(r.text, r.format, { TAG: true });
             if (parsed) recordHit(parsed, r.format, r.position, 0, top, scale, scale);
           }
         }
         if (top + h >= H) break;
-        await sleep(0);
+        await yieldStep();
       }
     }
 
-    work.width = 0;
-    work.height = 0;
     return { detections: [...hitsByKey.values()], candidateLabels };
   }
 
-  root.SlabDecoder = {
-    GRADERS,
-    GRADER_MAP,
-    ALL_GRADERS,
-    parseBarcode,
-    getDecoder,
+  return {
     grab,
     lanczosGray,
     redChannel,
     unsharp1D,
+    invGamma,
     measureHorizSharpness,
     gammaContrast,
-    invGamma,
     padWhite,
     detectCandidateLabels,
     estimateSlabBox,
     scanMultiSlabCanvas,
   };
-})();
+}
+
+/** Convenience factory pre-wired with `createImageKernels` and `parseScannerBarcode`. */
+export function createMultiSlabScanner(env = {}) {
+  return createMultiSlabScannerRaw({
+    createKernels: createImageKernels,
+    parseBarcode: parseScannerBarcode,
+    certUrl: defaultCertUrl,
+    yieldDecode: () => Promise.resolve(),
+    ...env,
+  });
+}
+
+// Standalone pure pixel helpers (no canvas drawRegion required).
+const pureScanner = createMultiSlabScanner({
+  drawRegion: () => {
+    throw new Error('drawRegion is required for grab/scanMultiSlabCanvas');
+  },
+});
+
+export const {
+  measureHorizSharpness,
+  gammaContrast,
+  padWhite,
+  detectCandidateLabels,
+  estimateSlabBox,
+} = pureScanner;
+
+// ---------------------------------------------------------------------------
+// Dedicated Blob Web Worker builder & bridge (reusing src/barcode/worker.js infra)
+// ---------------------------------------------------------------------------
+export function buildMultiSlabWorkerScript(zxingJsCode) {
+  const workerMain = (createScannerFn, createKernelsFn, parseCodeFn) => {
+    let owork = null;
+    let owctx = null;
+    let hasOffscreen2d = false;
+    try {
+      if (typeof OffscreenCanvas === 'function') {
+        owork = new OffscreenCanvas(1, 1);
+        owctx = owork.getContext('2d', { willReadFrequently: true });
+        hasOffscreen2d = !!owctx;
+      }
+    } catch {
+      owork = null;
+      owctx = null;
+      hasOffscreen2d = false;
+    }
+
+    function drawFromRgba(src, sx, sy, sw, sh, dw, dh) {
+      const SW = src.width;
+      const SH = src.height;
+      const s = src.data;
+      const out = new ImageData(dw, dh);
+      const d = out.data;
+      if (sw === dw && sh === dh && sx >= 0 && sy >= 0 && sx + sw <= SW && sy + sh <= SH && (sx | 0) === sx && (sy | 0) === sy) {
+        const rowBytes = dw * 4;
+        for (let y = 0; y < dh; y++) {
+          const srcOff = ((sy + y) * SW + sx) * 4;
+          d.set(s.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+        }
+        return out;
+      }
+      const scaleX = sw / dw;
+      const scaleY = sh / dh;
+      for (let y = 0; y < dh; y++) {
+        const fy = sy + (y + 0.5) * scaleY - 0.5;
+        const y0 = Math.max(0, Math.min(SH - 1, Math.floor(fy)));
+        const y1 = Math.min(SH - 1, y0 + 1);
+        const wy = Math.max(0, Math.min(1, fy - y0));
+        const iy = 1 - wy;
+        const r0 = y0 * SW;
+        const r1 = y1 * SW;
+        let di = y * dw * 4;
+        for (let x = 0; x < dw; x++, di += 4) {
+          const fx = sx + (x + 0.5) * scaleX - 0.5;
+          const x0 = Math.max(0, Math.min(SW - 1, Math.floor(fx)));
+          const x1 = Math.min(SW - 1, x0 + 1);
+          const wx = Math.max(0, Math.min(1, fx - x0));
+          const ix = 1 - wx;
+          const i00 = (r0 + x0) * 4;
+          const i10 = (r0 + x1) * 4;
+          const i01 = (r1 + x0) * 4;
+          const i11 = (r1 + x1) * 4;
+          const w00 = ix * iy;
+          const w10 = wx * iy;
+          const w01 = ix * wy;
+          const w11 = wx * wy;
+          d[di] = Math.round(s[i00] * w00 + s[i10] * w10 + s[i01] * w01 + s[i11] * w11);
+          d[di + 1] = Math.round(s[i00 + 1] * w00 + s[i10 + 1] * w10 + s[i01 + 1] * w01 + s[i11 + 1] * w11);
+          d[di + 2] = Math.round(s[i00 + 2] * w00 + s[i10 + 2] * w10 + s[i01 + 2] * w01 + s[i11 + 2] * w11);
+          d[di + 3] = 255;
+        }
+      }
+      return out;
+    }
+
+    function drawRegionWorker(src, sx, sy, sw, sh, dw, dh, smooth) {
+      if (src && src._rgba) return drawFromRgba(src, sx, sy, sw, sh, dw, dh);
+      owork.width = dw;
+      owork.height = dh;
+      if (smooth) {
+        owctx.imageSmoothingEnabled = true;
+        owctx.imageSmoothingQuality = 'high';
+      }
+      owctx.drawImage(src, sx, sy, sw, sh, 0, 0, dw, dh);
+      return owctx.getImageData(0, 0, dw, dh);
+    }
+
+    const scanner = createScannerFn({
+      drawRegion: drawRegionWorker,
+      createKernels: createKernelsFn,
+      parseBarcode: parseCodeFn,
+      yieldDecode: () => Promise.resolve(),
+    });
+
+    let dec = null;
+    let jobChain = Promise.resolve();
+
+    self.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg) return;
+      if (msg.type === 'init') {
+        (async () => {
+          const zx = (typeof ZXingWASM !== 'undefined' && ZXingWASM) || self.ZXingWASM;
+          if (!zx || typeof zx.prepareZXingModule !== 'function') {
+            throw new Error('ZXingWASM unavailable in multi-slab worker');
+          }
+          const baseOpts = msg.zxOptions || {};
+          await zx.prepareZXingModule({ overrides: { wasmBinary: msg.wasmBinary }, fireImmediately: true });
+          dec = {
+            readDetailed: async (imageData, extra) => {
+              const res = await zx.readBarcodes(imageData, { ...baseOpts, ...extra });
+              return res.map((r) => ({
+                text: r.text,
+                format: r.format || '',
+                lineCount: r.lineCount || 0,
+                position: r.position || null,
+              }));
+            },
+          };
+          self.postMessage({ type: 'ready', offscreen2d: hasOffscreen2d });
+        })().catch((err) => {
+          self.postMessage({ type: 'initError', message: (err && err.message) || String(err) });
+        });
+        return;
+      }
+      if (msg.type === 'scan') {
+        jobChain = jobChain.then(async () => {
+          try {
+            if (!dec) throw new Error('multi-slab worker decoder not initialized');
+            const src = msg.bmp || { _rgba: true, width: msg.w, height: msg.h, data: new Uint8ClampedArray(msg.rgba) };
+            const res = await scanner.scanMultiSlabCanvas(dec, src, msg.opts || {});
+            self.postMessage({
+              type: 'result',
+              id: msg.id,
+              detections: res.detections,
+              candidateLabels: res.candidateLabels,
+            });
+          } catch (err) {
+            self.postMessage({ type: 'error', id: msg.id, message: (err && err.message) || String(err) });
+          } finally {
+            if (msg.bmp && typeof msg.bmp.close === 'function') {
+              try { msg.bmp.close(); } catch { /* ignore */ }
+            }
+            if (owork) { owork.width = 0; owork.height = 0; }
+          }
+        });
+      }
+    };
+  };
+
+  const preamble = [
+    `const PSA_CERT_URL_RE = new RegExp(${JSON.stringify(PSA_CERT_URL_RE.source)}, 'i');`,
+    `const TAG_CERT_URL_RE = new RegExp(${JSON.stringify(TAG_CERT_URL_RE.source)}, 'i');`,
+    `const CGC_CERT_URL_RE = new RegExp(${JSON.stringify(CGC_CERT_URL_RE.source)}, 'i');`,
+    `const ACE_CERT_URL_RE = new RegExp(${JSON.stringify(ACE_CERT_URL_RE.source)}, 'i');`,
+    `const BGS_CERT_URL_RE = new RegExp(${JSON.stringify(BGS_CERT_URL_RE.source)}, 'i');`,
+    `const SGC_CERT_URL_RE = new RegExp(${JSON.stringify(SGC_CERT_URL_RE.source)}, 'i');`,
+    `const parseBarcode = (${parseBarcode.toString()});`,
+    `const __parseScannerBarcode = (${parseScannerBarcode.toString()});`,
+    `const __createImageKernels = (${createImageKernels.toString()});`,
+    `const __createMultiSlabScanner = (${createMultiSlabScannerRaw.toString()});`,
+  ].join('\n');
+
+  return `${zxingJsCode}\n;(() => {\n${preamble}\n;(${workerMain.toString()})(__createMultiSlabScanner, __createImageKernels, __parseScannerBarcode);\n})();\n`;
+}
+
+function extractRgbaBuffer(src) {
+  if (src && src.data instanceof Uint8ClampedArray) {
+    const copy = new Uint8ClampedArray(src.data);
+    return { buf: copy.buffer, w: src.width, h: src.height };
+  }
+  const w = src.naturalWidth || src.width;
+  const h = src.naturalHeight || src.height;
+  const imgData = drawRegionMainThread(src, 0, 0, w, h, w, h, false);
+  releaseWorkCanvas();
+  return { buf: imgData.data.buffer, w, h };
+}
+
+/**
+ * Create a multi-slab scan bridge backed by a dedicated Blob Web Worker
+ * (reusing `loadZxingJs` / `loadWasm` from `src/barcode/worker.js`) with automatic
+ * main-thread fallback if CSP blocks `blob:` workers or the worker errors.
+ */
+export function createMultiSlabWorkerBridge(options = {}) {
+  const loadJs = options.loadZxingJs || loadZxingJs;
+  const loadBin = options.loadWasm || loadWasm;
+  const getMainDecoder = options.getDecoder || getDecoder;
+  const initTimeoutMs = options.initTimeoutMs || WORKER_INIT_TIMEOUT_MS;
+  const jobTimeoutMs = options.jobTimeoutMs || WORKER_JOB_TIMEOUT_MS;
+
+  let workerPromise = null;
+  let workerDisabled = false;
+  let activeWorker = null;
+  let nextId = 1;
+  const pending = new Map();
+
+  const mainScanner = createMultiSlabScanner({
+    drawRegion: (src, sx, sy, sw, sh, dw, dh, smooth) => {
+      if (src && src.data instanceof Uint8ClampedArray) {
+        if (sx === 0 && sy === 0 && sw === src.width && sh === src.height && dw === src.width && dh === src.height) {
+          return new ImageData(new Uint8ClampedArray(src.data), dw, dh);
+        }
+        const out = new ImageData(dw, dh);
+        const sxScale = sw / dw;
+        const syScale = sh / dh;
+        for (let y = 0; y < dh; y++) {
+          const y0 = Math.max(0, Math.min(src.height - 1, Math.floor(sy + y * syScale)));
+          for (let x = 0; x < dw; x++) {
+            const x0 = Math.max(0, Math.min(src.width - 1, Math.floor(sx + x * sxScale)));
+            const si = (y0 * src.width + x0) * 4;
+            const di = (y * dw + x) * 4;
+            out.data[di] = src.data[si];
+            out.data[di + 1] = src.data[si + 1];
+            out.data[di + 2] = src.data[si + 2];
+            out.data[di + 3] = 255;
+          }
+        }
+        return out;
+      }
+      return drawRegionMainThread(src, sx, sy, sw, sh, dw, dh, smooth);
+    },
+    yieldDecode,
+  });
+
+  function terminate(reason) {
+    if (activeWorker) {
+      try { activeWorker.terminate(); } catch { /* ignore */ }
+      activeWorker = null;
+    }
+    for (const [, entry] of pending) {
+      clearTimeout(entry.timer);
+      const err = new Error(reason || 'multi-slab worker terminated');
+      err._workerFatal = true;
+      entry.reject(err);
+    }
+    pending.clear();
+    if (reason) log('multi-slab worker disabled, using main-thread fallback:', reason);
+  }
+
+  function ensureWorker() {
+    if (workerDisabled) return Promise.resolve(null);
+    if (workerPromise) return workerPromise;
+    if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      workerDisabled = true;
+      return Promise.resolve(null);
+    }
+    workerPromise = (async () => {
+      let worker = null;
+      let blobUrl = null;
+      try {
+        const [zxingJsCode, wasmBinary] = await Promise.all([loadJs(), loadBin()]);
+        const script = buildMultiSlabWorkerScript(zxingJsCode);
+        blobUrl = URL.createObjectURL(new Blob([script], { type: 'application/javascript' }));
+        worker = new Worker(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+
+        const caps = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('multi-slab worker init timed out')), initTimeoutMs);
+          const onMsg = (ev) => {
+            const d = ev.data;
+            if (!d) return;
+            if (d.type === 'ready') {
+              clearTimeout(timer);
+              worker.removeEventListener('message', onMsg);
+              worker.removeEventListener('error', onErr);
+              resolve({ offscreen2d: !!d.offscreen2d });
+            } else if (d.type === 'initError') {
+              clearTimeout(timer);
+              worker.removeEventListener('message', onMsg);
+              worker.removeEventListener('error', onErr);
+              reject(new Error(d.message || 'multi-slab worker init error'));
+            }
+          };
+          const onErr = (ev) => {
+            clearTimeout(timer);
+            worker.removeEventListener('message', onMsg);
+            worker.removeEventListener('error', onErr);
+            reject(new Error((ev && ev.message) || 'multi-slab worker error during init'));
+          };
+          worker.addEventListener('message', onMsg);
+          worker.addEventListener('error', onErr);
+          const wasmCopy = wasmBinary.slice(0);
+          worker.postMessage({ type: 'init', wasmBinary: wasmCopy, zxOptions: MULTI_SLAB_ZX_OPTIONS }, [wasmCopy]);
+        });
+
+        activeWorker = worker;
+        const failAll = (msg) => {
+          workerDisabled = true;
+          workerPromise = Promise.resolve(null);
+          terminate(msg);
+        };
+
+        worker.addEventListener('message', (ev) => {
+          const d = ev.data;
+          if (!d || d.id == null) return;
+          const entry = pending.get(d.id);
+          if (!entry) return;
+          pending.delete(d.id);
+          clearTimeout(entry.timer);
+          if (d.type === 'result') {
+            entry.resolve({
+              detections: d.detections || [],
+              candidateLabels: d.candidateLabels || [],
+              backend: 'worker',
+            });
+          } else {
+            entry.reject(new Error(d.message || 'multi-slab worker scan error'));
+          }
+        });
+        worker.addEventListener('error', (ev) => failAll((ev && ev.message) || 'multi-slab worker crashed'));
+        worker.addEventListener('messageerror', () => failAll('multi-slab worker messageerror'));
+
+        return { worker, caps };
+      } catch (e) {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        if (worker) { try { worker.terminate(); } catch { /* ignore */ } }
+        workerDisabled = true;
+        workerPromise = Promise.resolve(null);
+        log('multi-slab worker unavailable, falling back to main thread', e);
+        return null;
+      }
+    })();
+    return workerPromise;
+  }
+
+  async function scanOnMainThread(src, scanOpts) {
+    const dec = await getMainDecoder();
+    try {
+      const res = await mainScanner.scanMultiSlabCanvas(dec, src, {
+        allowed: ALL_SCANNER_GRADERS,
+        ...scanOpts,
+      });
+      return { ...res, backend: 'main' };
+    } finally {
+      releaseWorkCanvas();
+    }
+  }
+
+  async function scan(src, scanOpts = {}) {
+    const opts = {
+      allowed: scanOpts.allowed || ALL_SCANNER_GRADERS,
+      thorough: scanOpts.thorough !== false,
+      scanLabels: scanOpts.scanLabels !== false,
+      detectLabels: Boolean(scanOpts.detectLabels),
+    };
+    const wc = await ensureWorker().catch(() => null);
+    if (wc && activeWorker && !workerDisabled) {
+      const id = nextId++;
+      const isBitmap = typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap;
+      try {
+        return await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            workerDisabled = true;
+            workerPromise = Promise.resolve(null);
+            terminate('multi-slab worker scan timed out');
+          }, jobTimeoutMs);
+          pending.set(id, { resolve, reject, timer });
+          try {
+            if (wc.caps.offscreen2d && isBitmap) {
+              activeWorker.postMessage({ type: 'scan', id, bmp: src, w: src.width, h: src.height, opts }, [src]);
+            } else {
+              const { buf, w, h } = extractRgbaBuffer(src);
+              activeWorker.postMessage({ type: 'scan', id, rgba: buf, w, h, opts }, [buf]);
+            }
+          } catch (e) {
+            pending.delete(id);
+            clearTimeout(timer);
+            const err = new Error((e && e.message) || 'multi-slab worker postMessage failed');
+            err._workerFatal = true;
+            reject(err);
+          }
+        });
+      } catch (e) {
+        if (!e || !e._workerFatal) throw e;
+        warn('multi-slab worker failed, falling back to main thread', e);
+        if (isBitmap) throw e; // transferred ImageBitmap cannot be reused
+      }
+    }
+    return scanOnMainThread(src, scanOpts);
+  }
+
+  return {
+    warm: () => ensureWorker().then((wc) => (wc ? 'worker' : getMainDecoder().then(() => 'main'))),
+    scan,
+    terminate: () => {
+      workerDisabled = true;
+      workerPromise = Promise.resolve(null);
+      terminate();
+    },
+    isWorkerActive: () => Boolean(activeWorker && !workerDisabled),
+  };
+}
