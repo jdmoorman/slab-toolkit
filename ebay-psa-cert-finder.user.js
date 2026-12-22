@@ -120,7 +120,7 @@
       label: 'PSA',
       defaultOn: true,
       titleRe: /\bPSA\b/i,
-      certUrl: (c) => `https://www.psacard.com/cert/${c}`,
+      certUrl: (c) => `https://www.psacard.com/cert/${c}/psa`,
     },
     {
       id: 'TAG',
@@ -6269,6 +6269,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     const cleanupState = (st) => {
       if (!st) return;
       st.cancelled = true;
+      if (st.imgEl && processedImgs.get(st.imgEl) === st) processedImgs.delete(st.imgEl);
       if (loupeOwnerState === st) {
         loupeDragging = false;
         hideCenteringLoupe();
@@ -6499,7 +6500,17 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       syncLightbox();
     };
 
+    const isDepartmentsPage = () => /\/departments(?:\/|$)/i.test(location.pathname);
+
     const scanDom = () => {
+      if (isDepartmentsPage()) {
+        for (const st of [...activeStates]) cleanupState(st);
+        cleanupLightbox();
+        const bar = document.getElementById('psa-cf-psa-bar');
+        if (bar) bar.remove();
+        currentRow = null;
+        return;
+      }
       for (const st of [...activeStates]) {
         if (!st.imgEl.isConnected) cleanupState(st);
       }
@@ -6524,6 +6535,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     };
 
     scanDom();
+    window.addEventListener('popstate', scanDom);
     const mo = new MutationObserver((muts) => {
       if (muts.every(isOwnPsaMutation)) return;
       scanDom();
