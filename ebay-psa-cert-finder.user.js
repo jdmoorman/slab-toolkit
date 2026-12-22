@@ -13,6 +13,7 @@
 // @match        https://www.ebay.com/myb/WatchList*
 // @match        https://www.psacard.com/cert/*
 // @match        https://www.psacard.com/*/cert/*
+// @match        https://app.cardladder.com/*
 // @require      https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js
 // @grant        GM.xmlHttpRequest
 // @grant        GM_xmlhttpRequest
@@ -2464,7 +2465,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
           cert,
           grader: clCertGrader,
           displayGrader: String(slabGrader).trim().toUpperCase(),
-          url: `https://app.cardladder.com/search?cert=${encodeURIComponent(cert)}&grader=${clCertGrader}`,
+          url: `https://app.cardladder.com/sales-history?cert=${encodeURIComponent(cert)}&grader=${clCertGrader}&psa_cf_profile=1`,
         };
       }
     }
@@ -3203,7 +3204,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     const clQuery = cleanCardQuery((popData && popData.specTitle) || displayTitle, clGrader, clGrade);
     const clTarget = buildCardLadderTarget(ctx, mkt && mkt.ownGrader, clQuery);
     const clTitle = clTarget.mode === 'cert'
-      ? `Look up ${clTarget.displayGrader} cert ${clTarget.cert} on Card Ladder`
+      ? `Open Card Ladder population report for ${clTarget.displayGrader} cert ${clTarget.cert}`
       : clTarget.query
         ? `Search Card Ladder for "${clTarget.query}" (also copies query)`
         : 'Open Card Ladder Sales History';
@@ -7168,7 +7169,187 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     await runScan();
   }
 
+  function runCardLadderPage() {
+    const CL_PENDING_KEY = 'psaCfPendingProfile';
+    const CL_PENDING_TTL_MS = 25000;
+    const isBailPath = () => /^\/(?:profiles|login|signup|forgot-password)\b/i.test(location.pathname);
+
+    const hasUrlFlag = () => {
+      const sp = new URLSearchParams(location.search);
+      return sp.get('psa_cf_profile') === '1' || location.hash === '#psa-cf-profile';
+    };
+
+    const stripUrlFlag = () => {
+      try {
+        const u = new URL(location.href);
+        let changed = false;
+        if (u.searchParams.has('psa_cf_profile')) {
+          u.searchParams.delete('psa_cf_profile');
+          changed = true;
+        }
+        if (u.hash === '#psa-cf-profile') {
+          u.hash = '';
+          changed = true;
+        }
+        if (changed && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+          history.replaceState(history.state, '', `${u.pathname}${u.search}${u.hash}`);
+        }
+      } catch (_) {}
+    };
+
+    const writePending = () => {
+      try { sessionStorage.setItem(CL_PENDING_KEY, String(Date.now())); } catch (_) {}
+    };
+
+    const clearPending = () => {
+      try { sessionStorage.removeItem(CL_PENDING_KEY); } catch (_) {}
+    };
+
+    const readPending = () => {
+      try {
+        const raw = sessionStorage.getItem(CL_PENDING_KEY);
+        if (!raw) return false;
+        const ts = Number(raw);
+        if (Number.isFinite(ts) && ts > 0 && Date.now() - ts >= 0 && Date.now() - ts < CL_PENDING_TTL_MS) {
+          return true;
+        }
+        sessionStorage.removeItem(CL_PENDING_KEY);
+      } catch (_) {}
+      return false;
+    };
+
+    if (isBailPath()) {
+      clearPending();
+      if (hasUrlFlag()) stripUrlFlag();
+      return;
+    }
+
+    if (hasUrlFlag()) {
+      writePending();
+    } else if (!readPending()) {
+      return;
+    }
+
+    const parseProfileIdFromSearch = () => {
+      const filters = new URLSearchParams(location.search).get('filters') || '';
+      for (const part of filters.split('|')) {
+        if (part.startsWith('profileId:')) {
+          const id = part.slice('profileId:'.length).trim();
+          if (id) return id;
+        }
+      }
+      return null;
+    };
+
+    const isLookupErrorVisible = () => {
+      for (const node of document.querySelectorAll('.toasted')) {
+        if (/no information with this cert|invalid cert/i.test(node.textContent || '')) return true;
+      }
+      return false;
+    };
+
+    const isBtnReady = (btn) => {
+      if (!btn || !btn.isConnected || btn.disabled) return false;
+      if (typeof btn.checkVisibility === 'function') {
+        try {
+          if (!btn.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+        } catch (_) {}
+      }
+      if (typeof getComputedStyle === 'function') {
+        const cs = getComputedStyle(btn);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return false;
+      }
+      return true;
+    };
+
+    let finished = false;
+    let mo = null;
+    let pollTimer = null;
+    let timeoutTimer = null;
+    let fallbackTimer = null;
+    let profileIdSeenAt = 0;
+
+    const consumeAndStrip = () => {
+      clearPending();
+      stripUrlFlag();
+    };
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      if (mo) { mo.disconnect(); mo = null; }
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+
+    const onPageHide = () => {
+      if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+      cleanup();
+    };
+
+    const check = () => {
+      if (finished) return;
+      if (isBailPath() || !readPending() || isLookupErrorVisible()) {
+        consumeAndStrip();
+        cleanup();
+        return;
+      }
+      const profileId = parseProfileIdFromSearch();
+      if (!profileId) return;
+
+      const popBtn = document.querySelector('button.pop-data-button, .pop-data-button');
+      if (isBtnReady(popBtn)) {
+        consumeAndStrip();
+        cleanup();
+        popBtn.click();
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null;
+          if (!/^\/profiles\//i.test(location.pathname)) {
+            location.assign(`/profiles/${encodeURIComponent(profileId)}`);
+          }
+        }, 600);
+        return;
+      }
+
+      if (!profileIdSeenAt) profileIdSeenAt = Date.now();
+      if (Date.now() - profileIdSeenAt >= 1200) {
+        consumeAndStrip();
+        cleanup();
+        location.assign(`/profiles/${encodeURIComponent(profileId)}`);
+      }
+    };
+
+    const onRouteChange = () => check();
+
+    if (typeof MutationObserver === 'function' && document.body) {
+      mo = new MutationObserver(() => check());
+      mo.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden', 'disabled'],
+      });
+    }
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('pagehide', onPageHide);
+    pollTimer = setInterval(check, 150);
+    timeoutTimer = setTimeout(() => {
+      consumeAndStrip();
+      cleanup();
+    }, CL_PENDING_TTL_MS);
+
+    check();
+  }
+
   async function main() {
+    if (/^app\.cardladder\.com$/i.test(location.hostname)) {
+      runCardLadderPage();
+      return;
+    }
     if (/(?:^|\.)psacard\.com$/i.test(location.hostname)) {
       await runPsaCertPage();
       return;
