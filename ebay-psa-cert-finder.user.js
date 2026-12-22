@@ -524,11 +524,19 @@
     });
   }
 
-  function canReadPixels(src) {
+  const readableOrigins = new Set();
+  function originOf(url) {
+    try { return new URL(url, location.href).origin; } catch { return ''; }
+  }
+
+  function canReadPixels(src, url) {
+    const origin = url ? originOf(url) : '';
+    if (origin && readableOrigins.has(origin) && (src.naturalWidth || src.width) > 0) return true;
     try {
       work.width = work.height = 1;
       wctx.drawImage(src, 0, 0, 1, 1);
       wctx.getImageData(0, 0, 1, 1);
+      if (origin) readableOrigins.add(origin);
       return true;
     } catch {
       return false;
@@ -556,7 +564,7 @@
     const webpUrl = imgUrl(imgId, 'webp');
     try {
       const img = await loadImg(webpUrl);
-      if (canReadPixels(img)) {
+      if (canReadPixels(img, webpUrl)) {
         return { src: img, w: img.naturalWidth, h: img.naturalHeight, release: () => { img.src = ''; } };
       }
       img.src = '';
@@ -609,6 +617,10 @@
     return wctx.getImageData(0, 0, w, h);
   }
 
+  const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+  const GRAY_PACK32 = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) GRAY_PACK32[i] = (0xFF000000 | (i << 16) | (i << 8) | i) >>> 0;
+
   /** Separable Lanczos-3 resize of an RGBA ImageData to a grayscale ImageData of size w x h. */
   function lanczosGray(img, w, h) {
     const { width: sw, height: sh, data } = img;
@@ -627,54 +639,105 @@
       const support = 3 * Math.max(1, ratio);
       const fscale = Math.max(1, ratio);
       const idx = new Int32Array(dstLen);
-      const wts = new Array(dstLen);
+      const off = new Int32Array(dstLen);
+      const lens = new Int32Array(dstLen);
+      const maxTaps = Math.min(srcLen, Math.ceil(2 * support) + 2);
+      const wts = new Float32Array(dstLen * maxTaps);
+      let cursor = 0;
       for (let d = 0; d < dstLen; d++) {
         const center = (d + 0.5) * ratio - 0.5;
         const lo = Math.max(0, Math.ceil(center - support));
         const hi = Math.min(srcLen - 1, Math.floor(center + support));
         const len = hi - lo + 1;
-        const ws = new Float32Array(len);
         let sum = 0;
         for (let k = 0; k < len; k++) {
           const v = kernel((lo + k - center) / fscale);
-          ws[k] = v;
+          wts[cursor + k] = v;
           sum += v;
         }
         const inv = 1 / (sum || 1);
-        for (let k = 0; k < len; k++) ws[k] *= inv;
+        for (let k = 0; k < len; k++) wts[cursor + k] *= inv;
         idx[d] = lo;
-        wts[d] = ws;
+        off[d] = cursor;
+        lens[d] = len;
+        cursor += len;
       }
-      return { idx, wts };
+      return { idx, off, lens, wts };
     };
     const hx = weights(sw, w);
+    const hIdx = hx.idx;
+    const hOff = hx.off;
+    const hLen = hx.lens;
+    const hWts = hx.wts;
     const tmp = new Float32Array(w * sh);
     for (let y = 0; y < sh; y++) {
       const row = y * sw;
       const dstRow = y * w;
       for (let x = 0; x < w; x++) {
-        const lo = hx.idx[x];
-        const ws = hx.wts[x];
-        let acc = 0;
-        for (let k = 0; k < ws.length; k++) acc += gray[row + lo + k] * ws[k];
-        tmp[dstRow + x] = acc;
+        const gi = row + hIdx[x];
+        const wo = hOff[x];
+        const count = hLen[x];
+        if (count === 6) {
+          tmp[dstRow + x] = 0
+            + gray[gi] * hWts[wo]
+            + gray[gi + 1] * hWts[wo + 1]
+            + gray[gi + 2] * hWts[wo + 2]
+            + gray[gi + 3] * hWts[wo + 3]
+            + gray[gi + 4] * hWts[wo + 4]
+            + gray[gi + 5] * hWts[wo + 5];
+        } else {
+          let acc = 0;
+          for (let k = 0; k < count; k++) acc += gray[gi + k] * hWts[wo + k];
+          tmp[dstRow + x] = acc;
+        }
       }
     }
     const vy = weights(sh, h);
+    const vIdx = vy.idx;
+    const vOff = vy.off;
+    const vLen = vy.lens;
+    const vWts = vy.wts;
     const out = new ImageData(w, h);
+    const rowAcc = new Float64Array(w);
+    const o32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
     const o = out.data;
     for (let y = 0; y < h; y++) {
-      const lo = vy.idx[y];
-      const ws = vy.wts[y];
-      for (let x = 0; x < w; x++) {
-        let acc = 0;
-        for (let k = 0; k < ws.length; k++) acc += tmp[(lo + k) * w + x] * ws[k];
-        const v = acc < 0 ? 0 : acc > 255 ? 255 : acc;
-        const j = (y * w + x) * 4;
-        o[j] = o[j + 1] = o[j + 2] = v;
-        o[j + 3] = 255;
+      const lo = vIdx[y];
+      const wo = vOff[y];
+      const count = vLen[y];
+      const wk0 = vWts[wo];
+      const s0 = lo * w;
+      for (let x = 0; x < w; x++) rowAcc[x] = 0 + tmp[s0 + x] * wk0;
+      for (let k = 1; k < count; k++) {
+        const wk = vWts[wo + k];
+        const sk = (lo + k) * w;
+        for (let x = 0; x < w; x++) rowAcc[x] += tmp[sk + x] * wk;
+      }
+      if (o32) {
+        const dstRow = y * w;
+        for (let x = 0; x < w; x++) {
+          const acc = rowAcc[x];
+          let u;
+          if (acc <= 0) u = 0;
+          else if (acc >= 255) u = 255;
+          else {
+            const f = acc | 0;
+            const frac = acc - f;
+            u = frac < 0.5 ? f : frac > 0.5 ? f + 1 : f + (f & 1);
+          }
+          o32[dstRow + x] = GRAY_PACK32[u];
+        }
+      } else {
+        let j = y * w * 4;
+        for (let x = 0; x < w; x++, j += 4) {
+          const acc = rowAcc[x];
+          const v = acc < 0 ? 0 : acc > 255 ? 255 : acc;
+          o[j] = o[j + 1] = o[j + 2] = v;
+          o[j + 3] = 255;
+        }
       }
     }
+    out._isGray = true;
     return out;
   }
 
@@ -720,48 +783,125 @@
 
   const INV_GAMMA_LUTS = new Map();
   function invGamma(imgData, exp) {
-    let lut = INV_GAMMA_LUTS.get(exp);
-    if (!lut) {
-      lut = new Uint8Array(256);
-      for (let i = 0; i < 256; i++) lut[i] = Math.round((1 - (i / 255) ** exp) * 255);
-      INV_GAMMA_LUTS.set(exp, lut);
+    let entry = INV_GAMMA_LUTS.get(exp);
+    if (!entry) {
+      const lut = new Uint8Array(256);
+      const lut32 = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        const v = Math.round((1 - (i / 255) ** exp) * 255);
+        lut[i] = v;
+        lut32[i] = GRAY_PACK32[v];
+      }
+      entry = { lut, lut32 };
+      INV_GAMMA_LUTS.set(exp, entry);
     }
+    const { lut, lut32 } = entry;
     const src = imgData.data;
     const out = new ImageData(imgData.width, imgData.height);
-    const dst = out.data;
-    for (let i = 0; i < src.length; i += 4) {
-      const luma = (src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8;
-      const v = lut[luma];
-      dst[i] = dst[i + 1] = dst[i + 2] = v;
-      dst[i + 3] = 255;
+    if (IS_LITTLE_ENDIAN && (src.byteOffset & 3) === 0 && (src.byteLength & 3) === 0) {
+      const d32 = new Uint32Array(out.data.buffer);
+      const n = d32.length;
+      if (imgData._isGray) {
+        const s32 = new Uint32Array(src.buffer, src.byteOffset, n);
+        for (let p = 0; p < n; p++) d32[p] = lut32[s32[p] & 0xFF];
+      } else {
+        for (let p = 0, i = 0; p < n; p++, i += 4) {
+          d32[p] = lut32[(src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8];
+        }
+      }
+    } else {
+      const dst = out.data;
+      for (let i = 0; i < src.length; i += 4) {
+        const luma = imgData._isGray ? src[i] : ((src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8);
+        const v = lut[luma];
+        dst[i] = dst[i + 1] = dst[i + 2] = v;
+        dst[i + 3] = 255;
+      }
     }
+    out._isGray = true;
     return out;
   }
 
   function unsharp(imgData, amount = 1.5) {
     const { width: w, height: h, data: s } = imgData;
-    const g = new Float32Array(w * h);
-    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
+    const n = w * h;
+    const g = new Uint8Array(n);
+    if (imgData._isGray) {
+      if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
+        const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
+        for (let i = 0; i < n; i++) g[i] = s32[i] & 0xFF;
+      } else {
+        for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = s[j];
+      }
+    } else {
+      for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
+    }
     const out = new ImageData(w, h);
+    const d32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
     const d = out.data;
+    const wm1 = w - 1;
+    const hm1 = h - 1;
     for (let y = 0; y < h; y++) {
-      const ym = y > 0 ? y - 1 : 0;
-      const yp = y < h - 1 ? y + 1 : h - 1;
-      for (let x = 0; x < w; x++) {
-        const xm = x > 0 ? x - 1 : 0;
-        const xp = x < w - 1 ? x + 1 : w - 1;
-        const idx = y * w + x;
-        const blur = (
-          g[ym * w + xm] + 2 * g[ym * w + x] + g[ym * w + xp] +
-          2 * g[y * w + xm] + 4 * g[idx] + 2 * g[y * w + xp] +
-          g[yp * w + xm] + 2 * g[yp * w + x] + g[yp * w + xp]
-        ) / 16;
-        const v = Math.max(0, Math.min(255, Math.round(g[idx] + amount * (g[idx] - blur))));
-        const j = idx * 4;
-        d[j] = d[j + 1] = d[j + 2] = v;
-        d[j + 3] = 255;
+      const ymW = (y > 0 ? y - 1 : 0) * w;
+      const yW = y * w;
+      const ypW = (y < hm1 ? y + 1 : hm1) * w;
+      if (d32) {
+        {
+          const xp = wm1 > 0 ? 1 : 0;
+          const cur = g[yW];
+          const blur = (
+            g[ymW] + 2 * g[ymW] + g[ymW + xp]
+            + 2 * cur + 4 * cur + 2 * g[yW + xp]
+            + g[ypW] + 2 * g[ypW] + g[ypW + xp]
+          ) * 0.0625;
+          let v = Math.round(cur + amount * (cur - blur));
+          if (v < 0) v = 0;
+          else if (v > 255) v = 255;
+          d32[yW] = GRAY_PACK32[v];
+        }
+        for (let x = 1; x < wm1; x++) {
+          const cur = g[yW + x];
+          const blur = (
+            g[ymW + x - 1] + 2 * g[ymW + x] + g[ymW + x + 1]
+            + 2 * g[yW + x - 1] + 4 * cur + 2 * g[yW + x + 1]
+            + g[ypW + x - 1] + 2 * g[ypW + x] + g[ypW + x + 1]
+          ) * 0.0625;
+          let v = Math.round(cur + amount * (cur - blur));
+          if (v < 0) v = 0;
+          else if (v > 255) v = 255;
+          d32[yW + x] = GRAY_PACK32[v];
+        }
+        if (wm1 > 0) {
+          const xm = wm1 - 1;
+          const cur = g[yW + wm1];
+          const blur = (
+            g[ymW + xm] + 2 * g[ymW + wm1] + g[ymW + wm1]
+            + 2 * g[yW + xm] + 4 * cur + 2 * cur
+            + g[ypW + xm] + 2 * g[ypW + wm1] + g[ypW + wm1]
+          ) * 0.0625;
+          let v = Math.round(cur + amount * (cur - blur));
+          if (v < 0) v = 0;
+          else if (v > 255) v = 255;
+          d32[yW + wm1] = GRAY_PACK32[v];
+        }
+      } else {
+        for (let x = 0; x < w; x++) {
+          const xm = x > 0 ? x - 1 : 0;
+          const xp = x < wm1 ? x + 1 : wm1;
+          const idx = yW + x;
+          const blur = (
+            g[ymW + xm] + 2 * g[ymW + x] + g[ymW + xp]
+            + 2 * g[yW + xm] + 4 * g[idx] + 2 * g[yW + xp]
+            + g[ypW + xm] + 2 * g[ypW + x] + g[ypW + xp]
+          ) * 0.0625;
+          const v = Math.max(0, Math.min(255, Math.round(g[idx] + amount * (g[idx] - blur))));
+          const j = idx * 4;
+          d[j] = d[j + 1] = d[j + 2] = v;
+          d[j + 3] = 255;
+        }
       }
     }
+    out._isGray = true;
     return out;
   }
 
@@ -769,61 +909,124 @@
   function redChannel(imgData) {
     const { width: w, height: h, data: s } = imgData;
     const out = new ImageData(w, h);
-    const d = out.data;
-    for (let i = 0; i < s.length; i += 4) {
-      const v = s[i];
-      d[i] = d[i + 1] = d[i + 2] = v;
-      d[i + 3] = 255;
+    if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
+      const n = w * h;
+      const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
+      const d32 = new Uint32Array(out.data.buffer);
+      for (let p = 0; p < n; p++) d32[p] = GRAY_PACK32[s32[p] & 0xFF];
+    } else {
+      const d = out.data;
+      for (let i = 0; i < s.length; i += 4) {
+        const v = s[i];
+        d[i] = d[i + 1] = d[i + 2] = v;
+        d[i + 3] = 255;
+      }
     }
+    out._isGray = true;
     return out;
   }
 
   /** Horizontal unsharp + vertical smoothing (radius `vRad`) tailored for low-res / noisy 1D vertical barcodes. */
   function unsharp1D(imgData, amount = 2, useRed = false, vRad = 1) {
     const { width: w, height: h, data: s } = imgData;
-    const g = new Float32Array(w * h);
-    if (useRed) {
-      for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = s[j];
-    } else {
-      for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
-    }
-    const vs = new Float32Array(w * h);
-    if (vRad <= 1) {
-      for (let y = 0; y < h; y++) {
-        const ym = y > 0 ? y - 1 : 0;
-        const yp = y < h - 1 ? y + 1 : h - 1;
-        for (let x = 0; x < w; x++) {
-          const idx = y * w + x;
-          vs[idx] = (g[ym * w + x] + 2 * g[idx] + g[yp * w + x]) * 0.25;
-        }
+    const n = w * h;
+    const g = new Uint8Array(n);
+    if (useRed || imgData._isGray) {
+      if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
+        const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
+        for (let i = 0; i < n; i++) g[i] = s32[i] & 0xFF;
+      } else {
+        for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = s[j];
       }
     } else {
-      for (let y = 0; y < h; y++) {
-        const y0 = Math.max(0, y - vRad);
-        const y1 = Math.min(h - 1, y + vRad);
-        const inv = 1 / (y1 - y0 + 1);
-        for (let x = 0; x < w; x++) {
-          let sum = 0;
-          for (let yy = y0; yy <= y1; yy++) sum += g[yy * w + x];
-          vs[y * w + x] = sum * inv;
-        }
-      }
+      for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
     }
     const out = new ImageData(w, h);
+    const d32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
     const d = out.data;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const xm = x > 0 ? x - 1 : 0;
-        const xp = x < w - 1 ? x + 1 : w - 1;
-        const idx = y * w + x;
-        const cur = vs[idx];
-        const blur = (vs[y * w + xm] + 2 * cur + vs[y * w + xp]) * 0.25;
-        const v = Math.max(0, Math.min(255, Math.round(cur + amount * (cur - blur))));
-        const j = idx * 4;
-        d[j] = d[j + 1] = d[j + 2] = v;
-        d[j + 3] = 255;
+    const row = new Float32Array(w);
+    const wm1 = w - 1;
+    const hm1 = h - 1;
+    const emitRow = (yW) => {
+      if (d32) {
+        {
+          const cur = row[0];
+          const xp = wm1 > 0 ? 1 : 0;
+          const blur = (cur + 2 * cur + row[xp]) * 0.25;
+          let v = Math.round(cur + amount * (cur - blur));
+          if (v < 0) v = 0;
+          else if (v > 255) v = 255;
+          d32[yW] = GRAY_PACK32[v];
+        }
+        for (let x = 1; x < wm1; x++) {
+          const cur = row[x];
+          const blur = (row[x - 1] + 2 * cur + row[x + 1]) * 0.25;
+          let v = Math.round(cur + amount * (cur - blur));
+          if (v < 0) v = 0;
+          else if (v > 255) v = 255;
+          d32[yW + x] = GRAY_PACK32[v];
+        }
+        if (wm1 > 0) {
+          const cur = row[wm1];
+          const blur = (row[wm1 - 1] + 2 * cur + cur) * 0.25;
+          let v = Math.round(cur + amount * (cur - blur));
+          if (v < 0) v = 0;
+          else if (v > 255) v = 255;
+          d32[yW + wm1] = GRAY_PACK32[v];
+        }
+      } else {
+        for (let x = 0; x < w; x++) {
+          const xm = x > 0 ? x - 1 : 0;
+          const xp = x < wm1 ? x + 1 : wm1;
+          const cur = row[x];
+          const blur = (row[xm] + 2 * cur + row[xp]) * 0.25;
+          const v = Math.max(0, Math.min(255, Math.round(cur + amount * (cur - blur))));
+          const j = (yW + x) * 4;
+          d[j] = d[j + 1] = d[j + 2] = v;
+          d[j + 3] = 255;
+        }
+      }
+    };
+
+    if (vRad <= 1) {
+      for (let y = 0; y < h; y++) {
+        const ymW = (y > 0 ? y - 1 : 0) * w;
+        const yW = y * w;
+        const ypW = (y < hm1 ? y + 1 : hm1) * w;
+        for (let x = 0; x < w; x++) {
+          row[x] = (g[ymW + x] + 2 * g[yW + x] + g[ypW + x]) * 0.25;
+        }
+        emitRow(yW);
+      }
+    } else {
+      const colSum = new Int32Array(w);
+      let y0 = 0;
+      let y1 = vRad < hm1 ? vRad : hm1;
+      for (let yy = 0; yy <= y1; yy++) {
+        const off = yy * w;
+        for (let x = 0; x < w; x++) colSum[x] += g[off + x];
+      }
+      for (let y = 0; y < h; y++) {
+        if (y > 0) {
+          const ny0 = y - vRad > 0 ? y - vRad : 0;
+          const ny1 = y + vRad < hm1 ? y + vRad : hm1;
+          if (ny0 > y0) {
+            const off = y0 * w;
+            for (let x = 0; x < w; x++) colSum[x] -= g[off + x];
+          }
+          if (ny1 > y1) {
+            const off = ny1 * w;
+            for (let x = 0; x < w; x++) colSum[x] += g[off + x];
+          }
+          y0 = ny0;
+          y1 = ny1;
+        }
+        const inv = 1 / (y1 - y0 + 1);
+        for (let x = 0; x < w; x++) row[x] = colSum[x] * inv;
+        emitRow(y * w);
       }
     }
+    out._isGray = true;
     return out;
   }
 
