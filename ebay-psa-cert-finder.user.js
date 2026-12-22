@@ -40,6 +40,7 @@
   // Config
   // ---------------------------------------------------------------------------
   const ZXING_VERSION = '3.1.8';
+  const ZXING_JS_URL = `https://cdn.jsdelivr.net/npm/zxing-wasm@${ZXING_VERSION}/dist/iife/reader/index.js`;
   const WASM_URL = `https://cdn.jsdelivr.net/npm/zxing-wasm@${ZXING_VERSION}/dist/reader/zxing_reader.wasm`;
   const WASM_SHA256 = '8451d7fe72f3d8e9ced56c7b6805e8bab88a0c218bfcd25c47c0a999e8188f3d';
   const STORE_PREFIX = 'psaCertFinder.';
@@ -55,6 +56,8 @@
   const IMG_TIMEOUT_MS = 15000;
   const ITEM_TIMEOUT_MS = 20000;
   const WASM_TIMEOUT_MS = 30000;
+  const WORKER_INIT_TIMEOUT_MS = 15000;
+  const WORKER_JOB_TIMEOUT_MS = 45000;
   const MAX_NO_IMG_TRIES = 2;
 
   const imgUrl = (id, ext = 'webp') => `https://i.ebayimg.com/images/g/${id}/s-l1600.${ext}`;
@@ -432,6 +435,26 @@
     return buf;
   }
 
+  async function loadZxingJs() {
+    const key = `zxing_reader_js_${ZXING_VERSION}`;
+    const cached = await idbGet(key);
+    if (typeof cached === 'string' && cached.length > 10000 && cached.includes('ZXingWASM')) return cached;
+    let code;
+    try {
+      code = await gmRequest(ZXING_JS_URL, 'text', WASM_TIMEOUT_MS);
+    } catch (e) {
+      log('GM download of decoder JS failed, trying fetch()', e);
+      const res = await fetchWithTimeout(ZXING_JS_URL, {}, WASM_TIMEOUT_MS);
+      if (!res.ok) throw new Error(`decoder JS download failed: HTTP ${res.status}`);
+      code = await res.text();
+    }
+    if (typeof code !== 'string' || code.length <= 10000 || !code.includes('ZXingWASM')) {
+      throw new Error('decoder JS download was invalid');
+    }
+    idbPut(key, code);
+    return code;
+  }
+
   let decoderPromise = null;
   function getDecoder() {
     if (decoderPromise) return decoderPromise;
@@ -554,12 +577,12 @@
     const blob = new Blob([buf]);
     if (typeof createImageBitmap === 'function') {
       const bmp = await createImageBitmap(blob);
-      return { src: bmp, w: bmp.width, h: bmp.height, release: () => bmp.close && bmp.close() };
+      return { src: bmp, w: bmp.width, h: bmp.height, isBitmap: true, release: () => bmp.close && bmp.close() };
     }
     const blobUrl = URL.createObjectURL(blob);
     try {
       const img = await loadImg(blobUrl);
-      return { src: img, w: img.naturalWidth, h: img.naturalHeight, release: () => { img.src = ''; URL.revokeObjectURL(blobUrl); } };
+      return { src: img, w: img.naturalWidth, h: img.naturalHeight, isBitmap: false, release: () => { img.src = ''; URL.revokeObjectURL(blobUrl); } };
     } catch (e) {
       URL.revokeObjectURL(blobUrl);
       throw e;
@@ -576,7 +599,7 @@
           const bmp = await createImageBitmap(img);
           img.src = '';
           if (canReadPixels(bmp, webpUrl)) {
-            return { src: bmp, w: bmp.width, h: bmp.height, release: () => bmp.close && bmp.close() };
+            return { src: bmp, w: bmp.width, h: bmp.height, isBitmap: true, release: () => bmp.close && bmp.close() };
           }
           if (bmp.close) bmp.close();
         } catch {
@@ -584,7 +607,7 @@
         }
       }
       if (img.src && canReadPixels(img, webpUrl)) {
-        return { src: img, w: img.naturalWidth, h: img.naturalHeight, release: () => { img.src = ''; } };
+        return { src: img, w: img.naturalWidth, h: img.naturalHeight, isBitmap: false, release: () => { img.src = ''; } };
       }
       img.src = '';
     } catch (e) {
@@ -608,504 +631,6 @@
     }
   }
 
-  /** Crop region r (source pixels) scaled by `scale` -> ImageData. `sharp` uses a Lanczos-3 resample (crisper bars). */
-  function grab(src, r, scale, sharp = false) {
-    let w = Math.max(1, Math.round(r.w * scale));
-    let h = Math.max(1, Math.round(r.h * scale));
-    const maxPx = 6e6; // stay well inside iOS canvas limits
-    if (w * h > maxPx) {
-      const k = Math.sqrt(maxPx / (w * h));
-      w = Math.round(w * k);
-      h = Math.round(h * k);
-    }
-    if (sharp) {
-      const sx = Math.max(0, Math.floor(r.x));
-      const sy = Math.max(0, Math.floor(r.y));
-      const sw = Math.max(1, Math.min(Math.round(r.w), (src.naturalWidth || src.width) - sx));
-      const sh = Math.max(1, Math.min(Math.round(r.h), (src.naturalHeight || src.height) - sy));
-      work.width = sw;
-      work.height = sh;
-      wctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-      return lanczosGray(wctx.getImageData(0, 0, sw, sh), w, h);
-    }
-    work.width = w;
-    work.height = h;
-    wctx.imageSmoothingEnabled = true;
-    wctx.imageSmoothingQuality = 'high';
-    wctx.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, w, h);
-    return wctx.getImageData(0, 0, w, h);
-  }
-
-  const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
-  const GRAY_PACK32 = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) GRAY_PACK32[i] = (0xFF000000 | (i << 16) | (i << 8) | i) >>> 0;
-
-  /** Separable Lanczos-3 resize of an RGBA ImageData to a grayscale ImageData of size w x h. */
-  function lanczosGray(img, w, h) {
-    const { width: sw, height: sh, data } = img;
-    const gray = new Float32Array(sw * sh);
-    for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
-      gray[i] = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
-    }
-    const kernel = (x) => {
-      if (x === 0) return 1;
-      if (x <= -3 || x >= 3) return 0;
-      const px = Math.PI * x;
-      return (3 * Math.sin(px) * Math.sin(px / 3)) / (px * px);
-    };
-    const weights = (srcLen, dstLen) => {
-      const ratio = srcLen / dstLen;
-      const support = 3 * Math.max(1, ratio);
-      const fscale = Math.max(1, ratio);
-      const idx = new Int32Array(dstLen);
-      const off = new Int32Array(dstLen);
-      const lens = new Int32Array(dstLen);
-      const maxTaps = Math.min(srcLen, Math.ceil(2 * support) + 2);
-      const wts = new Float32Array(dstLen * maxTaps);
-      let cursor = 0;
-      for (let d = 0; d < dstLen; d++) {
-        const center = (d + 0.5) * ratio - 0.5;
-        const lo = Math.max(0, Math.ceil(center - support));
-        const hi = Math.min(srcLen - 1, Math.floor(center + support));
-        const len = hi - lo + 1;
-        let sum = 0;
-        for (let k = 0; k < len; k++) {
-          const v = kernel((lo + k - center) / fscale);
-          wts[cursor + k] = v;
-          sum += v;
-        }
-        const inv = 1 / (sum || 1);
-        for (let k = 0; k < len; k++) wts[cursor + k] *= inv;
-        idx[d] = lo;
-        off[d] = cursor;
-        lens[d] = len;
-        cursor += len;
-      }
-      return { idx, off, lens, wts };
-    };
-    const hx = weights(sw, w);
-    const hIdx = hx.idx;
-    const hOff = hx.off;
-    const hLen = hx.lens;
-    const hWts = hx.wts;
-    const tmp = new Float32Array(w * sh);
-    for (let y = 0; y < sh; y++) {
-      const row = y * sw;
-      const dstRow = y * w;
-      for (let x = 0; x < w; x++) {
-        const gi = row + hIdx[x];
-        const wo = hOff[x];
-        const count = hLen[x];
-        if (count === 6) {
-          tmp[dstRow + x] = 0
-            + gray[gi] * hWts[wo]
-            + gray[gi + 1] * hWts[wo + 1]
-            + gray[gi + 2] * hWts[wo + 2]
-            + gray[gi + 3] * hWts[wo + 3]
-            + gray[gi + 4] * hWts[wo + 4]
-            + gray[gi + 5] * hWts[wo + 5];
-        } else {
-          let acc = 0;
-          for (let k = 0; k < count; k++) acc += gray[gi + k] * hWts[wo + k];
-          tmp[dstRow + x] = acc;
-        }
-      }
-    }
-    const vy = weights(sh, h);
-    const vIdx = vy.idx;
-    const vOff = vy.off;
-    const vLen = vy.lens;
-    const vWts = vy.wts;
-    const out = new ImageData(w, h);
-    const rowAcc = new Float64Array(w);
-    const o32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
-    const o = out.data;
-    for (let y = 0; y < h; y++) {
-      const lo = vIdx[y];
-      const wo = vOff[y];
-      const count = vLen[y];
-      const wk0 = vWts[wo];
-      const s0 = lo * w;
-      for (let x = 0; x < w; x++) rowAcc[x] = 0 + tmp[s0 + x] * wk0;
-      for (let k = 1; k < count; k++) {
-        const wk = vWts[wo + k];
-        const sk = (lo + k) * w;
-        for (let x = 0; x < w; x++) rowAcc[x] += tmp[sk + x] * wk;
-      }
-      if (o32) {
-        const dstRow = y * w;
-        for (let x = 0; x < w; x++) {
-          const acc = rowAcc[x];
-          let u;
-          if (acc <= 0) u = 0;
-          else if (acc >= 255) u = 255;
-          else {
-            const f = acc | 0;
-            const frac = acc - f;
-            u = frac < 0.5 ? f : frac > 0.5 ? f + 1 : f + (f & 1);
-          }
-          o32[dstRow + x] = GRAY_PACK32[u];
-        }
-      } else {
-        let j = y * w * 4;
-        for (let x = 0; x < w; x++, j += 4) {
-          const acc = rowAcc[x];
-          const v = acc < 0 ? 0 : acc > 255 ? 255 : acc;
-          o[j] = o[j + 1] = o[j + 2] = v;
-          o[j + 3] = 255;
-        }
-      }
-    }
-    out._isGray = true;
-    return out;
-  }
-
-  /** Locate the red PSA label border in the top 60% of the photo (on a downscaled copy). */
-  function findLabel(src, W, H) {
-    const SW = 480;
-    const k = SW / W;
-    const SH = Math.max(1, Math.round(H * 0.6 * k));
-    work.width = SW;
-    work.height = SH;
-    wctx.drawImage(src, 0, 0, W, H * 0.6, 0, 0, SW, SH);
-    const d = wctx.getImageData(0, 0, SW, SH).data;
-    const isRed = (i) => d[i] > 140 && d[i] - d[i + 1] > 70 && d[i] - d[i + 2] > 60;
-    const thr = SW * 0.12;
-    let top = -1;
-    let bottom = -1;
-    for (let y = 0; y < SH; y++) {
-      let c = 0;
-      for (let x = 0, i = y * SW * 4; x < SW; x++, i += 4) if (isRed(i)) c++;
-      if (c > thr) {
-        if (top < 0) top = y;
-        bottom = y;
-      }
-    }
-    if (top < 0 || bottom - top < SH * 0.05) return null;
-    let left = SW;
-    let right = 0;
-    for (let y = top; y <= bottom; y++) {
-      for (let x = 0, i = y * SW * 4; x < SW; x++, i += 4) {
-        if (isRed(i)) {
-          if (x < left) left = x;
-          if (x > right) right = x;
-        }
-      }
-    }
-    const pad = (bottom - top) * 0.1;
-    const x0 = Math.max(0, Math.floor((left - pad) / k));
-    const y0 = Math.max(0, Math.floor((top - pad) / k));
-    const x1 = Math.min(W, Math.ceil((right + 1 + pad) / k));
-    const y1 = Math.min(H, Math.ceil((bottom + 1 + pad) / k));
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  }
-
-  const INV_GAMMA_LUTS = new Map();
-  function invGamma(imgData, exp) {
-    let entry = INV_GAMMA_LUTS.get(exp);
-    if (!entry) {
-      const lut = new Uint8Array(256);
-      const lut32 = new Uint32Array(256);
-      for (let i = 0; i < 256; i++) {
-        const v = Math.round((1 - (i / 255) ** exp) * 255);
-        lut[i] = v;
-        lut32[i] = GRAY_PACK32[v];
-      }
-      entry = { lut, lut32 };
-      INV_GAMMA_LUTS.set(exp, entry);
-    }
-    const { lut, lut32 } = entry;
-    const src = imgData.data;
-    const out = new ImageData(imgData.width, imgData.height);
-    if (IS_LITTLE_ENDIAN && (src.byteOffset & 3) === 0 && (src.byteLength & 3) === 0) {
-      const d32 = new Uint32Array(out.data.buffer);
-      const n = d32.length;
-      if (imgData._isGray) {
-        const s32 = new Uint32Array(src.buffer, src.byteOffset, n);
-        for (let p = 0; p < n; p++) d32[p] = lut32[s32[p] & 0xFF];
-      } else {
-        for (let p = 0, i = 0; p < n; p++, i += 4) {
-          d32[p] = lut32[(src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8];
-        }
-      }
-    } else {
-      const dst = out.data;
-      for (let i = 0; i < src.length; i += 4) {
-        const luma = imgData._isGray ? src[i] : ((src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8);
-        const v = lut[luma];
-        dst[i] = dst[i + 1] = dst[i + 2] = v;
-        dst[i + 3] = 255;
-      }
-    }
-    out._isGray = true;
-    return out;
-  }
-
-  function unsharp(imgData, amount = 1.5) {
-    const { width: w, height: h, data: s } = imgData;
-    const n = w * h;
-    const g = new Uint8Array(n);
-    if (imgData._isGray) {
-      if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
-        const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
-        for (let i = 0; i < n; i++) g[i] = s32[i] & 0xFF;
-      } else {
-        for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = s[j];
-      }
-    } else {
-      for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
-    }
-    const out = new ImageData(w, h);
-    const d32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
-    const d = out.data;
-    const wm1 = w - 1;
-    const hm1 = h - 1;
-    for (let y = 0; y < h; y++) {
-      const ymW = (y > 0 ? y - 1 : 0) * w;
-      const yW = y * w;
-      const ypW = (y < hm1 ? y + 1 : hm1) * w;
-      if (d32) {
-        {
-          const xp = wm1 > 0 ? 1 : 0;
-          const cur = g[yW];
-          const blur = (
-            g[ymW] + 2 * g[ymW] + g[ymW + xp]
-            + 2 * cur + 4 * cur + 2 * g[yW + xp]
-            + g[ypW] + 2 * g[ypW] + g[ypW + xp]
-          ) * 0.0625;
-          let v = Math.round(cur + amount * (cur - blur));
-          if (v < 0) v = 0;
-          else if (v > 255) v = 255;
-          d32[yW] = GRAY_PACK32[v];
-        }
-        for (let x = 1; x < wm1; x++) {
-          const cur = g[yW + x];
-          const blur = (
-            g[ymW + x - 1] + 2 * g[ymW + x] + g[ymW + x + 1]
-            + 2 * g[yW + x - 1] + 4 * cur + 2 * g[yW + x + 1]
-            + g[ypW + x - 1] + 2 * g[ypW + x] + g[ypW + x + 1]
-          ) * 0.0625;
-          let v = Math.round(cur + amount * (cur - blur));
-          if (v < 0) v = 0;
-          else if (v > 255) v = 255;
-          d32[yW + x] = GRAY_PACK32[v];
-        }
-        if (wm1 > 0) {
-          const xm = wm1 - 1;
-          const cur = g[yW + wm1];
-          const blur = (
-            g[ymW + xm] + 2 * g[ymW + wm1] + g[ymW + wm1]
-            + 2 * g[yW + xm] + 4 * cur + 2 * cur
-            + g[ypW + xm] + 2 * g[ypW + wm1] + g[ypW + wm1]
-          ) * 0.0625;
-          let v = Math.round(cur + amount * (cur - blur));
-          if (v < 0) v = 0;
-          else if (v > 255) v = 255;
-          d32[yW + wm1] = GRAY_PACK32[v];
-        }
-      } else {
-        for (let x = 0; x < w; x++) {
-          const xm = x > 0 ? x - 1 : 0;
-          const xp = x < wm1 ? x + 1 : wm1;
-          const idx = yW + x;
-          const blur = (
-            g[ymW + xm] + 2 * g[ymW + x] + g[ymW + xp]
-            + 2 * g[yW + xm] + 4 * g[idx] + 2 * g[yW + xp]
-            + g[ypW + xm] + 2 * g[ypW + x] + g[ypW + xp]
-          ) * 0.0625;
-          const v = Math.max(0, Math.min(255, Math.round(g[idx] + amount * (g[idx] - blur))));
-          const j = idx * 4;
-          d[j] = d[j + 1] = d[j + 2] = v;
-          d[j + 3] = 255;
-        }
-      }
-    }
-    out._isGray = true;
-    return out;
-  }
-
-  /** Extract the red channel as grayscale so bright red PSA borders turn white and restore barcode quiet zones. */
-  function redChannel(imgData) {
-    const { width: w, height: h, data: s } = imgData;
-    const out = new ImageData(w, h);
-    if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
-      const n = w * h;
-      const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
-      const d32 = new Uint32Array(out.data.buffer);
-      for (let p = 0; p < n; p++) d32[p] = GRAY_PACK32[s32[p] & 0xFF];
-    } else {
-      const d = out.data;
-      for (let i = 0; i < s.length; i += 4) {
-        const v = s[i];
-        d[i] = d[i + 1] = d[i + 2] = v;
-        d[i + 3] = 255;
-      }
-    }
-    out._isGray = true;
-    return out;
-  }
-
-  /** Horizontal unsharp + vertical smoothing (radius `vRad`) tailored for low-res / noisy 1D vertical barcodes. */
-  function unsharp1D(imgData, amount = 2, useRed = false, vRad = 1) {
-    const { width: w, height: h, data: s } = imgData;
-    const n = w * h;
-    const g = new Uint8Array(n);
-    if (useRed || imgData._isGray) {
-      if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
-        const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
-        for (let i = 0; i < n; i++) g[i] = s32[i] & 0xFF;
-      } else {
-        for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = s[j];
-      }
-    } else {
-      for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
-    }
-    const out = new ImageData(w, h);
-    const d32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
-    const d = out.data;
-    const row = new Float32Array(w);
-    const wm1 = w - 1;
-    const hm1 = h - 1;
-    const emitRow = (yW) => {
-      if (d32) {
-        {
-          const cur = row[0];
-          const xp = wm1 > 0 ? 1 : 0;
-          const blur = (cur + 2 * cur + row[xp]) * 0.25;
-          let v = Math.round(cur + amount * (cur - blur));
-          if (v < 0) v = 0;
-          else if (v > 255) v = 255;
-          d32[yW] = GRAY_PACK32[v];
-        }
-        for (let x = 1; x < wm1; x++) {
-          const cur = row[x];
-          const blur = (row[x - 1] + 2 * cur + row[x + 1]) * 0.25;
-          let v = Math.round(cur + amount * (cur - blur));
-          if (v < 0) v = 0;
-          else if (v > 255) v = 255;
-          d32[yW + x] = GRAY_PACK32[v];
-        }
-        if (wm1 > 0) {
-          const cur = row[wm1];
-          const blur = (row[wm1 - 1] + 2 * cur + cur) * 0.25;
-          let v = Math.round(cur + amount * (cur - blur));
-          if (v < 0) v = 0;
-          else if (v > 255) v = 255;
-          d32[yW + wm1] = GRAY_PACK32[v];
-        }
-      } else {
-        for (let x = 0; x < w; x++) {
-          const xm = x > 0 ? x - 1 : 0;
-          const xp = x < wm1 ? x + 1 : wm1;
-          const cur = row[x];
-          const blur = (row[xm] + 2 * cur + row[xp]) * 0.25;
-          const v = Math.max(0, Math.min(255, Math.round(cur + amount * (cur - blur))));
-          const j = (yW + x) * 4;
-          d[j] = d[j + 1] = d[j + 2] = v;
-          d[j + 3] = 255;
-        }
-      }
-    };
-
-    if (vRad <= 1) {
-      for (let y = 0; y < h; y++) {
-        const ymW = (y > 0 ? y - 1 : 0) * w;
-        const yW = y * w;
-        const ypW = (y < hm1 ? y + 1 : hm1) * w;
-        for (let x = 0; x < w; x++) {
-          row[x] = (g[ymW + x] + 2 * g[yW + x] + g[ypW + x]) * 0.25;
-        }
-        emitRow(yW);
-      }
-    } else {
-      const colSum = new Int32Array(w);
-      let y0 = 0;
-      let y1 = vRad < hm1 ? vRad : hm1;
-      for (let yy = 0; yy <= y1; yy++) {
-        const off = yy * w;
-        for (let x = 0; x < w; x++) colSum[x] += g[off + x];
-      }
-      for (let y = 0; y < h; y++) {
-        if (y > 0) {
-          const ny0 = y - vRad > 0 ? y - vRad : 0;
-          const ny1 = y + vRad < hm1 ? y + vRad : hm1;
-          if (ny0 > y0) {
-            const off = y0 * w;
-            for (let x = 0; x < w; x++) colSum[x] -= g[off + x];
-          }
-          if (ny1 > y1) {
-            const off = ny1 * w;
-            for (let x = 0; x < w; x++) colSum[x] += g[off + x];
-          }
-          y0 = ny0;
-          y1 = ny1;
-        }
-        const inv = 1 / (y1 - y0 + 1);
-        for (let x = 0; x < w; x++) row[x] = colSum[x] * inv;
-        emitRow(y * w);
-      }
-    }
-    out._isGray = true;
-    return out;
-  }
-
-  /**
-   * CGC black-label slabs place their 10-digit Code 128 barcode ~5px from the solid black left frame,
-   * which violates Code 128's quiet-zone requirement. Crop just inside the bright silver/white label
-   * interior and pad clean white quiet zones on both sides.
-   */
-  function cgcQuietZoneCrop(topImg) {
-    const { width: W, height: H, data: s } = topImg;
-    let bestY0 = -1;
-    let bestY1 = -1;
-    const leftEdges = [];
-    for (let y = Math.round(H * 0.15); y < H; y += 2) {
-      let darkRun = 0;
-      let brightRun = 0;
-      let leftEdge = -1;
-      let brightCount = 0;
-      for (let x = Math.round(W * 0.04); x < Math.round(W * 0.85); x++) {
-        const i = (y * W + x) * 4;
-        const lum = (s[i] * 77 + s[i + 1] * 150 + s[i + 2] * 29) >> 8;
-        if (lum > 130) brightCount++;
-        if (leftEdge < 0) {
-          if (lum < 90) {
-            darkRun++;
-            brightRun = 0;
-          } else if (lum > 135 && darkRun >= 4) {
-            brightRun++;
-            if (brightRun >= 4) leftEdge = x - brightRun + 1;
-          } else if (brightRun === 0) {
-            darkRun = 0;
-          }
-        }
-      }
-      if (leftEdge >= 0 && brightCount > W * 0.25) {
-        if (bestY0 < 0) bestY0 = y;
-        bestY1 = y;
-        leftEdges.push(leftEdge);
-      }
-    }
-    if (leftEdges.length < 6) return null;
-    leftEdges.sort((a, b) => a - b);
-    const x0 = leftEdges[Math.floor(leftEdges.length * 0.75)] + 2;
-    const x1 = Math.min(W, Math.round(x0 + W * 0.65));
-    const y0 = Math.max(0, bestY0 - 6);
-    const y1 = Math.min(H, bestY1 + 10);
-    const sw = x1 - x0;
-    const sh = y1 - y0;
-    if (sw < 60 || sh < 20) return null;
-    const pad = 48;
-    const dw = sw + pad * 2;
-    const out = new ImageData(dw, sh);
-    out.data.fill(255);
-    for (let y = 0; y < sh; y++) {
-      const srcOff = ((y0 + y) * W + x0) * 4;
-      out.data.set(s.subarray(srcOff, srcOff + sw * 4), (y * dw + pad) * 4);
-    }
-    return out;
-  }
-
   let lastScrollAt = 0;
   const SCROLL_YIELD_WINDOW_MS = 180;
   const SCROLL_PAUSE_MS = 32;
@@ -1127,373 +652,1227 @@
     return sleep(0);
   }
 
-  async function scanCgcBarcode(dec, src, W, H) {
-    const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.42) };
-    const topLeft = { x: 0, y: 0, w: Math.round(W * 0.72), h: Math.round(H * 0.42) };
-    const base = { formats: ['Code128', 'QRCode'], tryRotate: false, tryInvert: false, tryDownscale: false };
-    const qrOpts = { formats: ['QRCode'], tryRotate: true, tryInvert: true, tryDownscale: true };
-    const extract = (texts) => [...new Set(texts.map((t) => parseBarcode(t, { CGC: true })).filter(Boolean).map((r) => r.cert))];
+  /**
+   * Self-contained pixel preprocessing & barcode/QR scanning pipeline factory.
+   * Serialized into the persistent Blob Web Worker via `.toString()` so main-thread fallback
+   * and off-thread worker paths share one bit-exact implementation with zero code drift.
+   */
+  function createScanPipeline(env) {
+    const { drawRegion, yieldDecode: yieldStep, parseBarcode: parseCode } = env;
 
-    // 1. Fast native top-42% passes (Code 128 front barcode + crisp back-of-slab QR).
-    const topImg = grab(src, top, 1, false);
-    for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-      const certs = extract(await dec.read(topImg, extra));
-      if (certs.length) return certs;
+    const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+    const GRAY_PACK32 = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) GRAY_PACK32[i] = (0xFF000000 | (i << 16) | (i << 8) | i) >>> 0;
+
+    /** Crop region r (source pixels) scaled by `scale` -> ImageData. `sharp` uses a Lanczos-3 resample (crisper bars). */
+    function grab(src, r, scale, sharp = false) {
+      let w = Math.max(1, Math.round(r.w * scale));
+      let h = Math.max(1, Math.round(r.h * scale));
+      const maxPx = 6e6; // stay well inside iOS canvas limits
+      if (w * h > maxPx) {
+        const k = Math.sqrt(maxPx / (w * h));
+        w = Math.round(w * k);
+        h = Math.round(h * k);
+      }
+      if (sharp) {
+        const sx = Math.max(0, Math.floor(r.x));
+        const sy = Math.max(0, Math.floor(r.y));
+        const sw = Math.max(1, Math.min(Math.round(r.w), (src.naturalWidth || src.width) - sx));
+        const sh = Math.max(1, Math.min(Math.round(r.h), (src.naturalHeight || src.height) - sy));
+        return lanczosGray(drawRegion(src, sx, sy, sw, sh, sw, sh, false), w, h);
+      }
+      return drawRegion(src, r.x, r.y, r.w, r.h, w, h, true);
     }
-    await yieldDecode();
 
-    const topSharp = unsharp1D(topImg, 1.5, false, 1);
-    for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-      const certs = extract(await dec.read(topSharp, extra));
-      if (certs.length) return certs;
+    /** Separable Lanczos-3 resize of an RGBA ImageData to a grayscale ImageData of size w x h. */
+    function lanczosGray(img, w, h) {
+      const { width: sw, height: sh, data } = img;
+      const gray = new Float32Array(sw * sh);
+      for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+        gray[i] = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
+      }
+      const kernel = (x) => {
+        if (x === 0) return 1;
+        if (x <= -3 || x >= 3) return 0;
+        const px = Math.PI * x;
+        return (3 * Math.sin(px) * Math.sin(px / 3)) / (px * px);
+      };
+      const weights = (srcLen, dstLen) => {
+        const ratio = srcLen / dstLen;
+        const support = 3 * Math.max(1, ratio);
+        const fscale = Math.max(1, ratio);
+        const idx = new Int32Array(dstLen);
+        const off = new Int32Array(dstLen);
+        const lens = new Int32Array(dstLen);
+        const maxTaps = Math.min(srcLen, Math.ceil(2 * support) + 2);
+        const wts = new Float32Array(dstLen * maxTaps);
+        let cursor = 0;
+        for (let d = 0; d < dstLen; d++) {
+          const center = (d + 0.5) * ratio - 0.5;
+          const lo = Math.max(0, Math.ceil(center - support));
+          const hi = Math.min(srcLen - 1, Math.floor(center + support));
+          const len = hi - lo + 1;
+          let sum = 0;
+          for (let k = 0; k < len; k++) {
+            const v = kernel((lo + k - center) / fscale);
+            wts[cursor + k] = v;
+            sum += v;
+          }
+          const inv = 1 / (sum || 1);
+          for (let k = 0; k < len; k++) wts[cursor + k] *= inv;
+          idx[d] = lo;
+          off[d] = cursor;
+          lens[d] = len;
+          cursor += len;
+        }
+        return { idx, off, lens, wts };
+      };
+      const hx = weights(sw, w);
+      const hIdx = hx.idx;
+      const hOff = hx.off;
+      const hLen = hx.lens;
+      const hWts = hx.wts;
+      const tmp = new Float32Array(w * sh);
+      for (let y = 0; y < sh; y++) {
+        const row = y * sw;
+        const dstRow = y * w;
+        for (let x = 0; x < w; x++) {
+          const gi = row + hIdx[x];
+          const wo = hOff[x];
+          const count = hLen[x];
+          if (count === 6) {
+            tmp[dstRow + x] = 0
+              + gray[gi] * hWts[wo]
+              + gray[gi + 1] * hWts[wo + 1]
+              + gray[gi + 2] * hWts[wo + 2]
+              + gray[gi + 3] * hWts[wo + 3]
+              + gray[gi + 4] * hWts[wo + 4]
+              + gray[gi + 5] * hWts[wo + 5];
+          } else {
+            let acc = 0;
+            for (let k = 0; k < count; k++) acc += gray[gi + k] * hWts[wo + k];
+            tmp[dstRow + x] = acc;
+          }
+        }
+      }
+      const vy = weights(sh, h);
+      const vIdx = vy.idx;
+      const vOff = vy.off;
+      const vLen = vy.lens;
+      const vWts = vy.wts;
+      const out = new ImageData(w, h);
+      const rowAcc = new Float64Array(w);
+      const o32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
+      const o = out.data;
+      for (let y = 0; y < h; y++) {
+        const lo = vIdx[y];
+        const wo = vOff[y];
+        const count = vLen[y];
+        const wk0 = vWts[wo];
+        const s0 = lo * w;
+        for (let x = 0; x < w; x++) rowAcc[x] = 0 + tmp[s0 + x] * wk0;
+        for (let k = 1; k < count; k++) {
+          const wk = vWts[wo + k];
+          const sk = (lo + k) * w;
+          for (let x = 0; x < w; x++) rowAcc[x] += tmp[sk + x] * wk;
+        }
+        if (o32) {
+          const dstRow = y * w;
+          for (let x = 0; x < w; x++) {
+            const acc = rowAcc[x];
+            let u;
+            if (acc <= 0) u = 0;
+            else if (acc >= 255) u = 255;
+            else {
+              const f = acc | 0;
+              const frac = acc - f;
+              u = frac < 0.5 ? f : frac > 0.5 ? f + 1 : f + (f & 1);
+            }
+            o32[dstRow + x] = GRAY_PACK32[u];
+          }
+        } else {
+          let j = y * w * 4;
+          for (let x = 0; x < w; x++, j += 4) {
+            const acc = rowAcc[x];
+            const v = acc < 0 ? 0 : acc > 255 ? 255 : acc;
+            o[j] = o[j + 1] = o[j + 2] = v;
+            o[j + 3] = 255;
+          }
+        }
+      }
+      out._isGray = true;
+      return out;
     }
-    await yieldDecode();
 
-    // 2. Back-of-slab QR pass at native 1x (~5ms; CGC QRs sit top-center or top-right on the back).
-    for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-      const certs = extract(await dec.read(topImg, { ...qrOpts, binarizer }));
-      if (certs.length) return certs;
+    /** Locate the red PSA label border in the top 60% of the photo (on a downscaled copy). */
+    function findLabel(src, W, H) {
+      const SW = 480;
+      const k = SW / W;
+      const SH = Math.max(1, Math.round(H * 0.6 * k));
+      const d = drawRegion(src, 0, 0, W, H * 0.6, SW, SH, false).data;
+      const isRed = (i) => d[i] > 140 && d[i] - d[i + 1] > 70 && d[i] - d[i + 2] > 60;
+      const thr = SW * 0.12;
+      let top = -1;
+      let bottom = -1;
+      for (let y = 0; y < SH; y++) {
+        let c = 0;
+        for (let x = 0, i = y * SW * 4; x < SW; x++, i += 4) if (isRed(i)) c++;
+        if (c > thr) {
+          if (top < 0) top = y;
+          bottom = y;
+        }
+      }
+      if (top < 0 || bottom - top < SH * 0.05) return null;
+      let left = SW;
+      let right = 0;
+      for (let y = top; y <= bottom; y++) {
+        for (let x = 0, i = y * SW * 4; x < SW; x++, i += 4) {
+          if (isRed(i)) {
+            if (x < left) left = x;
+            if (x > right) right = x;
+          }
+        }
+      }
+      const pad = (bottom - top) * 0.1;
+      const x0 = Math.max(0, Math.floor((left - pad) / k));
+      const y0 = Math.max(0, Math.floor((top - pad) / k));
+      const x1 = Math.min(W, Math.ceil((right + 1 + pad) / k));
+      const y1 = Math.min(H, Math.ceil((bottom + 1 + pad) / k));
+      return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
     }
-    await yieldDecode();
 
-    // 3. CGC black-label quiet-zone crop (strips tight black left border and adds clean white quiet zone).
-    const qz = cgcQuietZoneCrop(topImg);
-    if (qz) {
+    const INV_GAMMA_LUTS = new Map();
+    function invGamma(imgData, exp) {
+      let entry = INV_GAMMA_LUTS.get(exp);
+      if (!entry) {
+        const lut = new Uint8Array(256);
+        const lut32 = new Uint32Array(256);
+        for (let i = 0; i < 256; i++) {
+          const v = Math.round((1 - (i / 255) ** exp) * 255);
+          lut[i] = v;
+          lut32[i] = GRAY_PACK32[v];
+        }
+        entry = { lut, lut32 };
+        INV_GAMMA_LUTS.set(exp, entry);
+      }
+      const { lut, lut32 } = entry;
+      const src = imgData.data;
+      const out = new ImageData(imgData.width, imgData.height);
+      if (IS_LITTLE_ENDIAN && (src.byteOffset & 3) === 0 && (src.byteLength & 3) === 0) {
+        const d32 = new Uint32Array(out.data.buffer);
+        const n = d32.length;
+        if (imgData._isGray) {
+          const s32 = new Uint32Array(src.buffer, src.byteOffset, n);
+          for (let p = 0; p < n; p++) d32[p] = lut32[s32[p] & 0xFF];
+        } else {
+          for (let p = 0, i = 0; p < n; p++, i += 4) {
+            d32[p] = lut32[(src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8];
+          }
+        }
+      } else {
+        const dst = out.data;
+        for (let i = 0; i < src.length; i += 4) {
+          const luma = imgData._isGray ? src[i] : ((src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8);
+          const v = lut[luma];
+          dst[i] = dst[i + 1] = dst[i + 2] = v;
+          dst[i + 3] = 255;
+        }
+      }
+      out._isGray = true;
+      return out;
+    }
+
+    function unsharp(imgData, amount = 1.5) {
+      const { width: w, height: h, data: s } = imgData;
+      const n = w * h;
+      const g = new Uint8Array(n);
+      if (imgData._isGray) {
+        if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
+          const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
+          for (let i = 0; i < n; i++) g[i] = s32[i] & 0xFF;
+        } else {
+          for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = s[j];
+        }
+      } else {
+        for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
+      }
+      const out = new ImageData(w, h);
+      const d32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
+      const d = out.data;
+      const wm1 = w - 1;
+      const hm1 = h - 1;
+      for (let y = 0; y < h; y++) {
+        const ymW = (y > 0 ? y - 1 : 0) * w;
+        const yW = y * w;
+        const ypW = (y < hm1 ? y + 1 : hm1) * w;
+        if (d32) {
+          {
+            const xp = wm1 > 0 ? 1 : 0;
+            const cur = g[yW];
+            const blur = (
+              g[ymW] + 2 * g[ymW] + g[ymW + xp]
+              + 2 * cur + 4 * cur + 2 * g[yW + xp]
+              + g[ypW] + 2 * g[ypW] + g[ypW + xp]
+            ) * 0.0625;
+            let v = Math.round(cur + amount * (cur - blur));
+            if (v < 0) v = 0;
+            else if (v > 255) v = 255;
+            d32[yW] = GRAY_PACK32[v];
+          }
+          for (let x = 1; x < wm1; x++) {
+            const cur = g[yW + x];
+            const blur = (
+              g[ymW + x - 1] + 2 * g[ymW + x] + g[ymW + x + 1]
+              + 2 * g[yW + x - 1] + 4 * cur + 2 * g[yW + x + 1]
+              + g[ypW + x - 1] + 2 * g[ypW + x] + g[ypW + x + 1]
+            ) * 0.0625;
+            let v = Math.round(cur + amount * (cur - blur));
+            if (v < 0) v = 0;
+            else if (v > 255) v = 255;
+            d32[yW + x] = GRAY_PACK32[v];
+          }
+          if (wm1 > 0) {
+            const xm = wm1 - 1;
+            const cur = g[yW + wm1];
+            const blur = (
+              g[ymW + xm] + 2 * g[ymW + wm1] + g[ymW + wm1]
+              + 2 * g[yW + xm] + 4 * cur + 2 * cur
+              + g[ypW + xm] + 2 * g[ypW + wm1] + g[ypW + wm1]
+            ) * 0.0625;
+            let v = Math.round(cur + amount * (cur - blur));
+            if (v < 0) v = 0;
+            else if (v > 255) v = 255;
+            d32[yW + wm1] = GRAY_PACK32[v];
+          }
+        } else {
+          for (let x = 0; x < w; x++) {
+            const xm = x > 0 ? x - 1 : 0;
+            const xp = x < wm1 ? x + 1 : wm1;
+            const idx = yW + x;
+            const blur = (
+              g[ymW + xm] + 2 * g[ymW + x] + g[ymW + xp]
+              + 2 * g[yW + xm] + 4 * g[idx] + 2 * g[yW + xp]
+              + g[ypW + xm] + 2 * g[ypW + x] + g[ypW + xp]
+            ) * 0.0625;
+            const v = Math.max(0, Math.min(255, Math.round(g[idx] + amount * (g[idx] - blur))));
+            const j = idx * 4;
+            d[j] = d[j + 1] = d[j + 2] = v;
+            d[j + 3] = 255;
+          }
+        }
+      }
+      out._isGray = true;
+      return out;
+    }
+
+    /** Extract the red channel as grayscale so bright red PSA borders turn white and restore barcode quiet zones. */
+    function redChannel(imgData) {
+      const { width: w, height: h, data: s } = imgData;
+      const out = new ImageData(w, h);
+      if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
+        const n = w * h;
+        const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
+        const d32 = new Uint32Array(out.data.buffer);
+        for (let p = 0; p < n; p++) d32[p] = GRAY_PACK32[s32[p] & 0xFF];
+      } else {
+        const d = out.data;
+        for (let i = 0; i < s.length; i += 4) {
+          const v = s[i];
+          d[i] = d[i + 1] = d[i + 2] = v;
+          d[i + 3] = 255;
+        }
+      }
+      out._isGray = true;
+      return out;
+    }
+
+    /** Horizontal unsharp + vertical smoothing (radius `vRad`) tailored for low-res / noisy 1D vertical barcodes. */
+    function unsharp1D(imgData, amount = 2, useRed = false, vRad = 1) {
+      const { width: w, height: h, data: s } = imgData;
+      const n = w * h;
+      const g = new Uint8Array(n);
+      if (useRed || imgData._isGray) {
+        if (IS_LITTLE_ENDIAN && (s.byteOffset & 3) === 0 && (s.byteLength & 3) === 0) {
+          const s32 = new Uint32Array(s.buffer, s.byteOffset, n);
+          for (let i = 0; i < n; i++) g[i] = s32[i] & 0xFF;
+        } else {
+          for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = s[j];
+        }
+      } else {
+        for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (s[j] * 77 + s[j + 1] * 150 + s[j + 2] * 29) >> 8;
+      }
+      const out = new ImageData(w, h);
+      const d32 = IS_LITTLE_ENDIAN ? new Uint32Array(out.data.buffer) : null;
+      const d = out.data;
+      const row = new Float32Array(w);
+      const wm1 = w - 1;
+      const hm1 = h - 1;
+      const emitRow = (yW) => {
+        if (d32) {
+          {
+            const cur = row[0];
+            const xp = wm1 > 0 ? 1 : 0;
+            const blur = (cur + 2 * cur + row[xp]) * 0.25;
+            let v = Math.round(cur + amount * (cur - blur));
+            if (v < 0) v = 0;
+            else if (v > 255) v = 255;
+            d32[yW] = GRAY_PACK32[v];
+          }
+          for (let x = 1; x < wm1; x++) {
+            const cur = row[x];
+            const blur = (row[x - 1] + 2 * cur + row[x + 1]) * 0.25;
+            let v = Math.round(cur + amount * (cur - blur));
+            if (v < 0) v = 0;
+            else if (v > 255) v = 255;
+            d32[yW + x] = GRAY_PACK32[v];
+          }
+          if (wm1 > 0) {
+            const cur = row[wm1];
+            const blur = (row[wm1 - 1] + 2 * cur + cur) * 0.25;
+            let v = Math.round(cur + amount * (cur - blur));
+            if (v < 0) v = 0;
+            else if (v > 255) v = 255;
+            d32[yW + wm1] = GRAY_PACK32[v];
+          }
+        } else {
+          for (let x = 0; x < w; x++) {
+            const xm = x > 0 ? x - 1 : 0;
+            const xp = x < wm1 ? x + 1 : wm1;
+            const cur = row[x];
+            const blur = (row[xm] + 2 * cur + row[xp]) * 0.25;
+            const v = Math.max(0, Math.min(255, Math.round(cur + amount * (cur - blur))));
+            const j = (yW + x) * 4;
+            d[j] = d[j + 1] = d[j + 2] = v;
+            d[j + 3] = 255;
+          }
+        }
+      };
+
+      if (vRad <= 1) {
+        for (let y = 0; y < h; y++) {
+          const ymW = (y > 0 ? y - 1 : 0) * w;
+          const yW = y * w;
+          const ypW = (y < hm1 ? y + 1 : hm1) * w;
+          for (let x = 0; x < w; x++) {
+            row[x] = (g[ymW + x] + 2 * g[yW + x] + g[ypW + x]) * 0.25;
+          }
+          emitRow(yW);
+        }
+      } else {
+        const colSum = new Int32Array(w);
+        let y0 = 0;
+        let y1 = vRad < hm1 ? vRad : hm1;
+        for (let yy = 0; yy <= y1; yy++) {
+          const off = yy * w;
+          for (let x = 0; x < w; x++) colSum[x] += g[off + x];
+        }
+        for (let y = 0; y < h; y++) {
+          if (y > 0) {
+            const ny0 = y - vRad > 0 ? y - vRad : 0;
+            const ny1 = y + vRad < hm1 ? y + vRad : hm1;
+            if (ny0 > y0) {
+              const off = y0 * w;
+              for (let x = 0; x < w; x++) colSum[x] -= g[off + x];
+            }
+            if (ny1 > y1) {
+              const off = ny1 * w;
+              for (let x = 0; x < w; x++) colSum[x] += g[off + x];
+            }
+            y0 = ny0;
+            y1 = ny1;
+          }
+          const inv = 1 / (y1 - y0 + 1);
+          for (let x = 0; x < w; x++) row[x] = colSum[x] * inv;
+          emitRow(y * w);
+        }
+      }
+      out._isGray = true;
+      return out;
+    }
+
+    /**
+     * CGC black-label slabs place their 10-digit Code 128 barcode ~5px from the solid black left frame,
+     * which violates Code 128's quiet-zone requirement. Crop just inside the bright silver/white label
+     * interior and pad clean white quiet zones on both sides.
+     */
+    function cgcQuietZoneCrop(topImg) {
+      const { width: W, height: H, data: s } = topImg;
+      let bestY0 = -1;
+      let bestY1 = -1;
+      const leftEdges = [];
+      for (let y = Math.round(H * 0.15); y < H; y += 2) {
+        let darkRun = 0;
+        let brightRun = 0;
+        let leftEdge = -1;
+        let brightCount = 0;
+        for (let x = Math.round(W * 0.04); x < Math.round(W * 0.85); x++) {
+          const i = (y * W + x) * 4;
+          const lum = (s[i] * 77 + s[i + 1] * 150 + s[i + 2] * 29) >> 8;
+          if (lum > 130) brightCount++;
+          if (leftEdge < 0) {
+            if (lum < 90) {
+              darkRun++;
+              brightRun = 0;
+            } else if (lum > 135 && darkRun >= 4) {
+              brightRun++;
+              if (brightRun >= 4) leftEdge = x - brightRun + 1;
+            } else if (brightRun === 0) {
+              darkRun = 0;
+            }
+          }
+        }
+        if (leftEdge >= 0 && brightCount > W * 0.25) {
+          if (bestY0 < 0) bestY0 = y;
+          bestY1 = y;
+          leftEdges.push(leftEdge);
+        }
+      }
+      if (leftEdges.length < 6) return null;
+      leftEdges.sort((a, b) => a - b);
+      const x0 = leftEdges[Math.floor(leftEdges.length * 0.75)] + 2;
+      const x1 = Math.min(W, Math.round(x0 + W * 0.65));
+      const y0 = Math.max(0, bestY0 - 6);
+      const y1 = Math.min(H, bestY1 + 10);
+      const sw = x1 - x0;
+      const sh = y1 - y0;
+      if (sw < 60 || sh < 20) return null;
+      const pad = 48;
+      const dw = sw + pad * 2;
+      const out = new ImageData(dw, sh);
+      out.data.fill(255);
+      for (let y = 0; y < sh; y++) {
+        const srcOff = ((y0 + y) * W + x0) * 4;
+        out.data.set(s.subarray(srcOff, srcOff + sw * 4), (y * dw + pad) * 4);
+      }
+      return out;
+    }
+
+    async function scanCgcBarcode(dec, src, W, H) {
+      const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.42) };
+      const topLeft = { x: 0, y: 0, w: Math.round(W * 0.72), h: Math.round(H * 0.42) };
+      const base = { formats: ['Code128', 'QRCode'], tryRotate: false, tryInvert: false, tryDownscale: false };
+      const qrOpts = { formats: ['QRCode'], tryRotate: true, tryInvert: true, tryDownscale: true };
+      const extract = (texts) => [...new Set(texts.map((t) => parseCode(t, { CGC: true })).filter(Boolean).map((r) => r.cert))];
+
+      // 1. Fast native top-42% passes (Code 128 front barcode + crisp back-of-slab QR).
+      const topImg = grab(src, top, 1, false);
       for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-        const certs = extract(await dec.read(qz, extra));
+        const certs = extract(await dec.read(topImg, extra));
         if (certs.length) return certs;
       }
-      await yieldDecode();
+      await yieldStep();
 
-      let dw = qz.width * 2;
-      let dh = qz.height * 2;
-      if (dw * dh > 6e6) { const k = Math.sqrt(6e6 / (dw * dh)); dw = Math.round(dw * k); dh = Math.round(dh * k); }
-      const qz2x = lanczosGray(qz, dw, dh);
-      for (const getImg of [() => qz2x, () => unsharp1D(qz2x, 2, false, 3)]) {
+      const topSharp = unsharp1D(topImg, 1.5, false, 1);
+      for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
+        const certs = extract(await dec.read(topSharp, extra));
+        if (certs.length) return certs;
+      }
+      await yieldStep();
+
+      // 2. Back-of-slab QR pass at native 1x (~5ms; CGC QRs sit top-center or top-right on the back).
+      for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+        const certs = extract(await dec.read(topImg, { ...qrOpts, binarizer }));
+        if (certs.length) return certs;
+      }
+      await yieldStep();
+
+      // 3. CGC black-label quiet-zone crop (strips tight black left border and adds clean white quiet zone).
+      const qz = cgcQuietZoneCrop(topImg);
+      if (qz) {
+        for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
+          const certs = extract(await dec.read(qz, extra));
+          if (certs.length) return certs;
+        }
+        await yieldStep();
+
+        let dw = qz.width * 2;
+        let dh = qz.height * 2;
+        if (dw * dh > 6e6) { const k = Math.sqrt(6e6 / (dw * dh)); dw = Math.round(dw * k); dh = Math.round(dh * k); }
+        const qz2x = lanczosGray(qz, dw, dh);
+        for (const getImg of [() => qz2x, () => unsharp1D(qz2x, 2, false, 3)]) {
+          const imgData = getImg();
+          for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
+            const certs = extract(await dec.read(imgData, extra));
+            if (certs.length) return certs;
+          }
+          await yieldStep();
+        }
+      }
+
+      // 4. Upscaled top-left Code 128 + back-of-slab top QR fallback.
+      const tl2x = grab(src, topLeft, 2, true);
+      for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
+        const certs = extract(await dec.read(tl2x, extra));
+        if (certs.length) return certs;
+      }
+      await yieldStep();
+
+      const top2x = grab(src, top, 2, true);
+      for (const getImg of [() => top2x, () => unsharp(top2x, 1.5)]) {
+        const imgData = getImg();
+        for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+          const certs = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
+          if (certs.length) return certs;
+        }
+        await yieldStep();
+      }
+
+      const fullData = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
+      return extract(await dec.read(fullData, { ...base, tryRotate: true, tryInvert: true, tryDownscale: true }));
+    }
+
+    async function scanAceBarcode(dec, src, W, H) {
+      const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.42) };
+      const topLeft = { x: 0, y: 0, w: Math.round(W * 0.72), h: Math.round(H * 0.45) };
+      const base = { formats: ['Code39', 'QRCode'], tryRotate: false, tryInvert: false, tryDownscale: false };
+      const qrOpts = { formats: ['QRCode'], tryRotate: true, tryInvert: true, tryDownscale: true };
+      const extract = (texts) => [...new Set(texts.map((t) => parseCode(t, { ACE: true })).filter(Boolean).map((r) => r.cert))];
+
+      // 1. Fast native top-42% passes (front Code 39 barcode + crisp back-of-slab QR).
+      const topImg = grab(src, top, 1, false);
+      for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
+        const certs = extract(await dec.read(topImg, extra));
+        if (certs.length) return certs;
+      }
+      await yieldStep();
+
+      const topSharp = unsharp1D(topImg, 1.5, false, 1);
+      for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
+        const certs = extract(await dec.read(topSharp, extra));
+        if (certs.length) return certs;
+      }
+      await yieldStep();
+
+      // 2. Back-of-slab QR pass at native 1x (~5ms; ACE QRs sit top-left on the back).
+      const tl1x = grab(src, topLeft, 1, false);
+      for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+        const certs = extract(await dec.read(tl1x, { ...qrOpts, binarizer }));
+        if (certs.length) return certs;
+      }
+      await yieldStep();
+
+      // 3. Upscaled top-left 2x Lanczos + strong 1D unsharp (restores narrow 1.1px/module Code 39 gaps) + back QR.
+      const tl2x = grab(src, topLeft, 2, true);
+      for (const getImg of [() => tl2x, () => unsharp1D(tl2x, 2, false, 1), () => unsharp1D(tl2x, 5, false, 1), () => unsharp1D(tl2x, 2, false, 3)]) {
         const imgData = getImg();
         for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
           const certs = extract(await dec.read(imgData, extra));
           if (certs.length) return certs;
         }
-        await yieldDecode();
+        await yieldStep();
       }
-    }
 
-    // 4. Upscaled top-left Code 128 + back-of-slab top QR fallback.
-    const tl2x = grab(src, topLeft, 2, true);
-    for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-      const certs = extract(await dec.read(tl2x, extra));
-      if (certs.length) return certs;
-    }
-    await yieldDecode();
-
-    const top2x = grab(src, top, 2, true);
-    for (const getImg of [() => top2x, () => unsharp(top2x, 1.5)]) {
-      const imgData = getImg();
-      for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-        const certs = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
-        if (certs.length) return certs;
-      }
-      await yieldDecode();
-    }
-
-    const fullData = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
-    return extract(await dec.read(fullData, { ...base, tryRotate: true, tryInvert: true, tryDownscale: true }));
-  }
-
-  async function scanAceBarcode(dec, src, W, H) {
-    const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.42) };
-    const topLeft = { x: 0, y: 0, w: Math.round(W * 0.72), h: Math.round(H * 0.45) };
-    const base = { formats: ['Code39', 'QRCode'], tryRotate: false, tryInvert: false, tryDownscale: false };
-    const qrOpts = { formats: ['QRCode'], tryRotate: true, tryInvert: true, tryDownscale: true };
-    const extract = (texts) => [...new Set(texts.map((t) => parseBarcode(t, { ACE: true })).filter(Boolean).map((r) => r.cert))];
-
-    // 1. Fast native top-42% passes (front Code 39 barcode + crisp back-of-slab QR).
-    const topImg = grab(src, top, 1, false);
-    for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-      const certs = extract(await dec.read(topImg, extra));
-      if (certs.length) return certs;
-    }
-    await yieldDecode();
-
-    const topSharp = unsharp1D(topImg, 1.5, false, 1);
-    for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-      const certs = extract(await dec.read(topSharp, extra));
-      if (certs.length) return certs;
-    }
-    await yieldDecode();
-
-    // 2. Back-of-slab QR pass at native 1x (~5ms; ACE QRs sit top-left on the back).
-    const tl1x = grab(src, topLeft, 1, false);
-    for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-      const certs = extract(await dec.read(tl1x, { ...qrOpts, binarizer }));
-      if (certs.length) return certs;
-    }
-    await yieldDecode();
-
-    // 3. Upscaled top-left 2x Lanczos + strong 1D unsharp (restores narrow 1.1px/module Code 39 gaps) + back QR.
-    const tl2x = grab(src, topLeft, 2, true);
-    for (const getImg of [() => tl2x, () => unsharp1D(tl2x, 2, false, 1), () => unsharp1D(tl2x, 5, false, 1), () => unsharp1D(tl2x, 2, false, 3)]) {
-      const imgData = getImg();
-      for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
-        const certs = extract(await dec.read(imgData, extra));
-        if (certs.length) return certs;
-      }
-      await yieldDecode();
-    }
-
-    for (const getImg of [() => tl2x, () => unsharp(tl2x, 1.5)]) {
-      const imgData = getImg();
-      for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-        const certs = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
-        if (certs.length) return certs;
-      }
-      await yieldDecode();
-    }
-
-    const fullData = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
-    return extract(await dec.read(fullData, { ...base, tryRotate: true, tryInvert: true, tryDownscale: true }));
-  }
-
-  async function scanTagQr(dec, src, W, H) {
-    const topRight = { x: Math.round(W * 0.38), y: 0, w: W - Math.round(W * 0.38), h: Math.round(H * 0.45) };
-    const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.45) };
-    const base = { formats: ['QRCode'], tryRotate: true, tryDownscale: true };
-    const extract = (texts) => [...new Set(texts.map((t) => parseBarcode(t, { TAG: true })).filter(Boolean).map((r) => r.cert))];
-
-    // Fast native pass first (handles crisp direct photos in ~10ms).
-    const nativeData = grab(src, topRight, 1, false);
-    for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-      const certs = extract(await dec.read(nativeData, { ...base, tryInvert: true, binarizer }));
-      if (certs.length) return certs;
-    }
-    await yieldDecode();
-
-    // TAG slabs etch frosted white QR codes on clear acrylic, so bright modules bloom wider than dark gaps.
-    // Inverted power curves (1 - (L/255)^exp) shrink white bloom back to 1:1 module width and invert to black-on-white.
-    // Try upper-right first (fast for centered slabs), then full top 45% for left-shifted slabs (e.g. timestamp notes on right).
-    for (const [region, scales] of [[topRight, [2, 3]], [top, [2, 3]]]) {
-      for (const scale of scales) {
-        const imgData = grab(src, region, scale, true);
-        for (const exp of [2.2, 3.2, 4.5]) {
-          const certs = extract(await dec.read(invGamma(imgData, exp), { ...base, tryInvert: false, binarizer: 'LocalAverage' }));
+      for (const getImg of [() => tl2x, () => unsharp(tl2x, 1.5)]) {
+        const imgData = getImg();
+        for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+          const certs = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
           if (certs.length) return certs;
         }
-        if (scale === 2) {
-          for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-            const certs = extract(await dec.read(imgData, { ...base, tryInvert: true, binarizer }));
-            if (certs.length) return certs;
-          }
-        }
-        await yieldDecode();
+        await yieldStep();
       }
+
+      const fullData = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
+      return extract(await dec.read(fullData, { ...base, tryRotate: true, tryInvert: true, tryDownscale: true }));
     }
 
-    // Last resort for soft-focus or low-seated slabs: 3x3 unsharp mask on upper-right 55%.
-    const topRightTall = { x: Math.round(W * 0.38), y: 0, w: W - Math.round(W * 0.38), h: Math.round(H * 0.55) };
-    for (const scale of [2, 3]) {
-      const sharpData = unsharp(grab(src, topRightTall, scale, true), 1.5);
-      for (const exp of [2.2, 3.2]) {
-        const certs = extract(await dec.read(invGamma(sharpData, exp), { ...base, tryInvert: false, binarizer: 'LocalAverage' }));
+    async function scanTagQr(dec, src, W, H) {
+      const topRight = { x: Math.round(W * 0.38), y: 0, w: W - Math.round(W * 0.38), h: Math.round(H * 0.45) };
+      const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.45) };
+      const base = { formats: ['QRCode'], tryRotate: true, tryDownscale: true };
+      const extract = (texts) => [...new Set(texts.map((t) => parseCode(t, { TAG: true })).filter(Boolean).map((r) => r.cert))];
+
+      // Fast native pass first (handles crisp direct photos in ~10ms).
+      const nativeData = grab(src, topRight, 1, false);
+      for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+        const certs = extract(await dec.read(nativeData, { ...base, tryInvert: true, binarizer }));
         if (certs.length) return certs;
       }
-      await yieldDecode();
+      await yieldStep();
+
+      // TAG slabs etch frosted white QR codes on clear acrylic, so bright modules bloom wider than dark gaps.
+      // Inverted power curves (1 - (L/255)^exp) shrink white bloom back to 1:1 module width and invert to black-on-white.
+      // Try upper-right first (fast for centered slabs), then full top 45% for left-shifted slabs (e.g. timestamp notes on right).
+      for (const [region, scales] of [[topRight, [2, 3]], [top, [2, 3]]]) {
+        for (const scale of scales) {
+          const imgData = grab(src, region, scale, true);
+          for (const exp of [2.2, 3.2, 4.5]) {
+            const certs = extract(await dec.read(invGamma(imgData, exp), { ...base, tryInvert: false, binarizer: 'LocalAverage' }));
+            if (certs.length) return certs;
+          }
+          if (scale === 2) {
+            for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+              const certs = extract(await dec.read(imgData, { ...base, tryInvert: true, binarizer }));
+              if (certs.length) return certs;
+            }
+          }
+          await yieldStep();
+        }
+      }
+
+      // Last resort for soft-focus or low-seated slabs: 3x3 unsharp mask on upper-right 55%.
+      const topRightTall = { x: Math.round(W * 0.38), y: 0, w: W - Math.round(W * 0.38), h: Math.round(H * 0.55) };
+      for (const scale of [2, 3]) {
+        const sharpData = unsharp(grab(src, topRightTall, scale, true), 1.5);
+        for (const exp of [2.2, 3.2]) {
+          const certs = extract(await dec.read(invGamma(sharpData, exp), { ...base, tryInvert: false, binarizer: 'LocalAverage' }));
+          if (certs.length) return certs;
+        }
+        await yieldStep();
+      }
+      return [];
     }
-    return [];
-  }
 
-  async function scanPsaBarcode(dec, src, W, H) {
-    const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.4) };
-    const full = { x: 0, y: 0, w: W, h: H };
-    let labelChecked = false;
-    let labelCache = null;
-    const getLabel = () => {
-      if (!labelChecked) {
-        labelChecked = true;
-        labelCache = findLabel(src, W, H);
-      }
-      return labelCache;
-    };
-    const extract = (texts) => {
-      const psa = [...new Set(texts.map((t) => parseBarcode(t, { PSA: true })).filter(Boolean).map((r) => r.cert))];
-      if (psa.length) return { g: 'PSA', c: psa };
-      // If a non-PSA slab (e.g. CGC 10-digit black label without "CGC" in the title) decoded here,
-      // classify it accurately right away instead of mislabeling or wasting fallback passes.
-      for (const t of texts) {
-        const other = parseBarcode(t, { TAG: true, CGC: true, ACE: true });
-        if (!other) continue;
-        if (other.grader === 'CGC' && /^\d{10,12}$/.test(t.trim()) && getLabel()) continue;
-        const allOther = [...new Set(texts.map((x) => parseBarcode(x, { [other.grader]: true })).filter(Boolean).map((r) => r.cert))];
-        if (allOther.length) return { g: other.grader, c: allOther };
-      }
-      return null;
-    };
+    async function scanPsaBarcode(dec, src, W, H) {
+      const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.4) };
+      const full = { x: 0, y: 0, w: W, h: H };
+      let labelChecked = false;
+      let labelCache = null;
+      const getLabel = () => {
+        if (!labelChecked) {
+          labelChecked = true;
+          labelCache = findLabel(src, W, H);
+        }
+        return labelCache;
+      };
+      const extract = (texts) => {
+        const psa = [...new Set(texts.map((t) => parseCode(t, { PSA: true })).filter(Boolean).map((r) => r.cert))];
+        if (psa.length) return { g: 'PSA', c: psa };
+        // If a non-PSA slab (e.g. CGC 10-digit black label without "CGC" in the title) decoded here,
+        // classify it accurately right away instead of mislabeling or wasting fallback passes.
+        for (const t of texts) {
+          const other = parseCode(t, { TAG: true, CGC: true, ACE: true });
+          if (!other) continue;
+          if (other.grader === 'CGC' && /^\d{10,12}$/.test(t.trim()) && getLabel()) continue;
+          const allOther = [...new Set(texts.map((x) => parseCode(x, { [other.grader]: true })).filter(Boolean).map((r) => r.cert))];
+          if (allOther.length) return { g: other.grader, c: allOther };
+        }
+        return null;
+      };
 
-    const readDetailed = async (imgData, extra) => (
-      typeof dec.readDetailed === 'function'
-        ? dec.readDetailed(imgData, extra)
-        : (await dec.read(imgData, extra)).map((text) => ({ text, format: '', lineCount: 10, position: null }))
-    );
+      const readDetailed = async (imgData, extra) => (
+        typeof dec.readDetailed === 'function'
+          ? dec.readDetailed(imgData, extra)
+          : (await dec.read(imgData, extra)).map((text) => ({ text, format: '', lineCount: 10, position: null }))
+      );
 
-    // Narrow or low-lineCount 1D barcodes at 1x (< ~2.5px/module) can hit Code 128-C mod-103 checksum
-    // collisions (e.g. 136185012 -> 036685012, 181783686 -> 380783686). Re-read the tight barcode box
-    // at 2x/3x Lanczos (~1-2ms) across LocalAverage + FixedThreshold to eliminate 1x quantization errors.
-    const readAndExtract = async (imgData, region, scale = 1, extra = undefined) => {
-      const syms = await readDetailed(imgData, extra);
-      if (!syms.length) return null;
+      // Narrow or low-lineCount 1D barcodes at 1x (< ~2.5px/module) can hit Code 128-C mod-103 checksum
+      // collisions (e.g. 136185012 -> 036685012, 181783686 -> 380783686). Re-read the tight barcode box
+      // at 2x/3x Lanczos (~1-2ms) across LocalAverage + FixedThreshold to eliminate 1x quantization errors.
+      const readAndExtract = async (imgData, region, scale = 1, extra = undefined) => {
+        const syms = await readDetailed(imgData, extra);
+        if (!syms.length) return null;
 
-      // QR codes carry Reed-Solomon error correction; trust immediately without 1D re-verification.
-      const qrPsa = [...new Set(
-        syms.filter((r) => r.format === 'QRCode').map((r) => parseBarcode(r.text, { PSA: true })).filter(Boolean).map((r) => r.cert),
-      )];
-      if (qrPsa.length) return { g: 'PSA', c: qrPsa };
+        // QR codes carry Reed-Solomon error correction; trust immediately without 1D re-verification.
+        const qrPsa = [...new Set(
+          syms.filter((r) => r.format === 'QRCode').map((r) => parseCode(r.text, { PSA: true })).filter(Boolean).map((r) => r.cert),
+        )];
+        if (qrPsa.length) return { g: 'PSA', c: qrPsa };
 
-      const oneD = syms.filter((r) => r.format !== 'QRCode' && /^\d{7,9}$/.test((r.text || '').trim()));
-      if (oneD.length && scale < 2 && region) {
-        const parsedValid = [...new Set(oneD.map((r) => parseBarcode(r.text, { PSA: true })).filter(Boolean).map((r) => r.cert))];
-        const minW = Math.min(...oneD.map((r) => (r.position ? Math.abs(r.position.topRight.x - r.position.topLeft.x) : 999)));
-        const maxLC = Math.max(...oneD.map((r) => r.lineCount || 0));
-        if (parsedValid.length !== 1 || minW < 260 || maxLC < 6) {
-          const pos = oneD[0].position;
-          if (pos) {
-            const xs = [pos.topLeft.x, pos.topRight.x, pos.bottomRight.x, pos.bottomLeft.x].map((v) => region.x + v / scale);
-            const ys = [pos.topLeft.y, pos.topRight.y, pos.bottomRight.y, pos.bottomLeft.y].map((v) => region.y + v / scale);
-            const bx0 = Math.max(0, Math.floor(Math.min(...xs) - 28));
-            const by0 = Math.max(0, Math.floor(Math.min(...ys) - 20));
-            const bx1 = Math.min(W, Math.ceil(Math.max(...xs) + 28));
-            const by1 = Math.min(H, Math.ceil(Math.max(...ys) + 20));
-            const bw = bx1 - bx0;
-            const bh = by1 - by0;
-            if (bw >= 20 && bh >= 10) {
-              const upScale = bw < 200 ? 3 : 2;
-              const upImg = grab(src, { x: bx0, y: by0, w: bw, h: bh }, upScale, true);
-              const votes = new Map();
-              for (const bin of ['LocalAverage', 'FixedThreshold']) {
-                const vSyms = await readDetailed(upImg, { binarizer: bin });
-                for (const vr of vSyms) {
-                  const p = parseBarcode(vr.text, { PSA: true });
-                  if (p) votes.set(p.cert, (votes.get(p.cert) || 0) + (vr.lineCount || 1));
+        const oneD = syms.filter((r) => r.format !== 'QRCode' && /^\d{7,9}$/.test((r.text || '').trim()));
+        if (oneD.length && scale < 2 && region) {
+          const parsedValid = [...new Set(oneD.map((r) => parseCode(r.text, { PSA: true })).filter(Boolean).map((r) => r.cert))];
+          const minW = Math.min(...oneD.map((r) => (r.position ? Math.abs(r.position.topRight.x - r.position.topLeft.x) : 999)));
+          const maxLC = Math.max(...oneD.map((r) => r.lineCount || 0));
+          if (parsedValid.length !== 1 || minW < 260 || maxLC < 6) {
+            const pos = oneD[0].position;
+            if (pos) {
+              const xs = [pos.topLeft.x, pos.topRight.x, pos.bottomRight.x, pos.bottomLeft.x].map((v) => region.x + v / scale);
+              const ys = [pos.topLeft.y, pos.topRight.y, pos.bottomRight.y, pos.bottomLeft.y].map((v) => region.y + v / scale);
+              const bx0 = Math.max(0, Math.floor(Math.min(...xs) - 28));
+              const by0 = Math.max(0, Math.floor(Math.min(...ys) - 20));
+              const bx1 = Math.min(W, Math.ceil(Math.max(...xs) + 28));
+              const by1 = Math.min(H, Math.ceil(Math.max(...ys) + 20));
+              const bw = bx1 - bx0;
+              const bh = by1 - by0;
+              if (bw >= 20 && bh >= 10) {
+                const upScale = bw < 200 ? 3 : 2;
+                const upImg = grab(src, { x: bx0, y: by0, w: bw, h: bh }, upScale, true);
+                const votes = new Map();
+                for (const bin of ['LocalAverage', 'FixedThreshold']) {
+                  const vSyms = await readDetailed(upImg, { binarizer: bin });
+                  for (const vr of vSyms) {
+                    const p = parseCode(vr.text, { PSA: true });
+                    if (p) votes.set(p.cert, (votes.get(p.cert) || 0) + (vr.lineCount || 1));
+                  }
                 }
+                if (votes.size) {
+                  const best = [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
+                  return { g: 'PSA', c: [best] };
+                }
+                if (maxLC < 3) return null; // drop unconfirmed 2-scanline 1x hit; let 2x/3x passes decode cleanly
               }
-              if (votes.size) {
-                const best = [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
-                return { g: 'PSA', c: [best] };
-              }
-              if (maxLC < 3) return null; // drop unconfirmed 2-scanline 1x hit; let 2x/3x passes decode cleanly
             }
           }
         }
-      }
 
-      return extract(syms.map((r) => r.text));
-    };
+        return extract(syms.map((r) => r.text));
+      };
 
-    // 1. Fast native-scale top-40% passes (4-9ms each; resolves ~84% of all slabs before any upscaling).
-    const topColor = grab(src, top, 1, false);
-    for (const getImg of [() => topColor, () => redChannel(topColor), () => unsharp1D(topColor, 1.5, true)]) {
-      const hit = await readAndExtract(getImg(), top, 1);
-      if (hit) return hit;
-      await yieldDecode(); // let the page breathe between attempts
-    }
-
-    // 2. Red-border label crop (fast ~8ms at 1x, then 2x Lanczos reused for 1D unsharp).
-    //    If no red front border is found (e.g. back-of-slab photo), try a fast ~5ms native QR pass on top-right first.
-    const topRight = { x: Math.round(W * 0.38), y: 0, w: W - Math.round(W * 0.38), h: Math.round(H * 0.45) };
-    const qrOpts = { formats: ['QRCode'], tryRotate: true, tryInvert: true, tryDownscale: true };
-    const label = getLabel();
-    if (label) {
-      const label1x = grab(src, label, 1, false);
-      for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
-        const hit = await readAndExtract(label1x, label, 1, extra);
+      // 1. Fast native-scale top-40% passes (4-9ms each; resolves ~84% of all slabs before any upscaling).
+      const topColor = grab(src, top, 1, false);
+      for (const getImg of [() => topColor, () => redChannel(topColor), () => unsharp1D(topColor, 1.5, true)]) {
+        const hit = await readAndExtract(getImg(), top, 1);
         if (hit) return hit;
+        await yieldStep(); // let the page breathe between attempts
       }
-      await yieldDecode();
 
-      const label2x = grab(src, label, 2, true);
-      for (const getImg of [() => label2x, () => unsharp1D(label2x, 1.5)]) {
-        const imgData = getImg();
+      // 2. Red-border label crop (fast ~8ms at 1x, then 2x Lanczos reused for 1D unsharp).
+      //    If no red front border is found (e.g. back-of-slab photo), try a fast ~5ms native QR pass on top-right first.
+      const topRight = { x: Math.round(W * 0.38), y: 0, w: W - Math.round(W * 0.38), h: Math.round(H * 0.45) };
+      const qrOpts = { formats: ['QRCode'], tryRotate: true, tryInvert: true, tryDownscale: true };
+      const label = getLabel();
+      if (label) {
+        const label1x = grab(src, label, 1, false);
         for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
-          const hit = await readAndExtract(imgData, label, 2, extra);
+          const hit = await readAndExtract(label1x, label, 1, extra);
           if (hit) return hit;
         }
-        await yieldDecode();
-      }
-    } else {
-      const qr1x = grab(src, topRight, 1, false);
-      for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-        const hit = extract(await dec.read(qr1x, { ...qrOpts, binarizer }));
-        if (hit) return hit;
-      }
-      await yieldDecode();
-    }
+        await yieldStep();
 
-    // 3. Medium-cost top-40% fallbacks (only reached by ~9% of listings).
-    {
-      const hit = await readAndExtract(unsharp1D(topColor, 3, true), top, 1);
-      if (hit) return hit;
-      await yieldDecode();
-    }
-    for (const scale of [1.5, 1.25]) {
-      const hit = await readAndExtract(grab(src, top, scale, true), top, scale);
-      if (hit) return hit;
-      await yieldDecode();
-    }
-
-    // 4. Heavy specialist fallbacks (tight 9-digit front barcodes, or small/soft back-of-slab QRs).
-    if (label) {
-      const sharp3x = unsharp1D(grab(src, label, 3, true), 3);
-      for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
-        const hit = await readAndExtract(sharp3x, label, 3, extra);
-        if (hit) return hit;
-      }
-      await yieldDecode();
-    } else {
-      const qr2x = grab(src, topRight, 2, true);
-      for (const getImg of [() => qr2x, () => unsharp(qr2x, 1.5)]) {
-        const imgData = getImg();
+        const label2x = grab(src, label, 2, true);
+        for (const getImg of [() => label2x, () => unsharp1D(label2x, 1.5)]) {
+          const imgData = getImg();
+          for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
+            const hit = await readAndExtract(imgData, label, 2, extra);
+            if (hit) return hit;
+          }
+          await yieldStep();
+        }
+      } else {
+        const qr1x = grab(src, topRight, 1, false);
         for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
-          const hit = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
+          const hit = extract(await dec.read(qr1x, { ...qrOpts, binarizer }));
           if (hit) return hit;
         }
-        await yieldDecode();
+        await yieldStep();
       }
+
+      // 3. Medium-cost top-40% fallbacks (only reached by ~9% of listings).
+      {
+        const hit = await readAndExtract(unsharp1D(topColor, 3, true), top, 1);
+        if (hit) return hit;
+        await yieldStep();
+      }
+      for (const scale of [1.5, 1.25]) {
+        const hit = await readAndExtract(grab(src, top, scale, true), top, scale);
+        if (hit) return hit;
+        await yieldStep();
+      }
+
+      // 4. Heavy specialist fallbacks (tight 9-digit front barcodes, or small/soft back-of-slab QRs).
+      if (label) {
+        const sharp3x = unsharp1D(grab(src, label, 3, true), 3);
+        for (const extra of [undefined, { binarizer: 'FixedThreshold' }]) {
+          const hit = await readAndExtract(sharp3x, label, 3, extra);
+          if (hit) return hit;
+        }
+        await yieldStep();
+      } else {
+        const qr2x = grab(src, topRight, 2, true);
+        for (const getImg of [() => qr2x, () => unsharp(qr2x, 1.5)]) {
+          const imgData = getImg();
+          for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
+            const hit = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
+            if (hit) return hit;
+          }
+          await yieldStep();
+        }
+      }
+
+      // 5. Full-frame rotated fallback (handles sideways slabs and QRs anywhere in the frame).
+      const fullData = grab(src, full, 1.5, false);
+      for (const extra of [
+        { tryRotate: true, tryDownscale: true, tryInvert: true },
+        { tryRotate: true, tryDownscale: true, binarizer: 'FixedThreshold' },
+      ]) {
+        const hit = await readAndExtract(fullData, full, 1.5, extra);
+        if (hit) return hit;
+      }
+      return null;
     }
 
-    // 5. Full-frame rotated fallback (handles sideways slabs and QRs anywhere in the frame).
-    const fullData = grab(src, full, 1.5, false);
-    for (const extra of [
-      { tryRotate: true, tryDownscale: true, tryInvert: true },
-      { tryRotate: true, tryDownscale: true, binarizer: 'FixedThreshold' },
-    ]) {
-      const hit = await readAndExtract(fullData, full, 1.5, extra);
-      if (hit) return hit;
-    }
-    return null;
-  }
-
-  async function decodePhotoMainThread(dec, photo, order) {
-    activeScans++;
-    try {
-      const W = photo.w;
-      const H = photo.h;
+    async function runGraderOrder(dec, src, W, H, order) {
       for (const g of order) {
         if (g === 'PSA') {
-          const hit = await scanPsaBarcode(dec, photo.src, W, H);
+          const hit = await scanPsaBarcode(dec, src, W, H);
           if (hit && hit.c.length) return hit;
           continue;
         }
         const certs = g === 'TAG'
-          ? await scanTagQr(dec, photo.src, W, H)
+          ? await scanTagQr(dec, src, W, H)
           : g === 'CGC'
-            ? await scanCgcBarcode(dec, photo.src, W, H)
-            : await scanAceBarcode(dec, photo.src, W, H);
+            ? await scanCgcBarcode(dec, src, W, H)
+            : await scanAceBarcode(dec, src, W, H);
         if (certs.length) return { g, c: certs };
       }
       return { g: null, c: [] };
+    }
+
+    return {
+      grab,
+      lanczosGray,
+      findLabel,
+      invGamma,
+      unsharp,
+      redChannel,
+      unsharp1D,
+      cgcQuietZoneCrop,
+      scanCgcBarcode,
+      scanAceBarcode,
+      scanTagQr,
+      scanPsaBarcode,
+      runGraderOrder,
+    };
+  }
+
+  function drawRegionMainThread(src, sx, sy, sw, sh, dw, dh, smooth) {
+    work.width = dw;
+    work.height = dh;
+    if (smooth) {
+      wctx.imageSmoothingEnabled = true;
+      wctx.imageSmoothingQuality = 'high';
+    }
+    wctx.drawImage(src, sx, sy, sw, sh, 0, 0, dw, dh);
+    return wctx.getImageData(0, 0, dw, dh);
+  }
+
+  const mainPipeline = createScanPipeline({
+    drawRegion: drawRegionMainThread,
+    yieldDecode,
+    parseBarcode,
+  });
+  const {
+    grab,
+    lanczosGray,
+    findLabel,
+    invGamma,
+    unsharp,
+    redChannel,
+    unsharp1D,
+    cgcQuietZoneCrop,
+    scanCgcBarcode,
+    scanAceBarcode,
+    scanTagQr,
+    scanPsaBarcode,
+  } = mainPipeline;
+
+  async function decodePhotoMainThread(dec, photo, order) {
+    activeScans++;
+    try {
+      return await mainPipeline.runGraderOrder(dec, photo.src, photo.w, photo.h, order);
     } finally {
       activeScans--;
       releaseWorkCanvas();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Persistent Blob Web Worker offload (with automatic main-thread fallback)
+  // ---------------------------------------------------------------------------
+  function buildWorkerScript(zxingJsCode) {
+    const workerMain = () => {
+      const PSA_CERT_URL_RE = new RegExp(__PSA_URL_SRC__, 'i');
+      const TAG_CERT_URL_RE = new RegExp(__TAG_URL_SRC__, 'i');
+      const CGC_CERT_URL_RE = new RegExp(__CGC_URL_SRC__, 'i');
+      const ACE_CERT_URL_RE = new RegExp(__ACE_URL_SRC__, 'i');
+      /* __PARSE_BARCODE__ */
+      /* __CREATE_PIPELINE__ */
+
+      let owork = null;
+      let owctx = null;
+      let hasOffscreen2d = false;
+      try {
+        if (typeof OffscreenCanvas === 'function') {
+          owork = new OffscreenCanvas(1, 1);
+          owctx = owork.getContext('2d', { willReadFrequently: true });
+          hasOffscreen2d = !!owctx;
+        }
+      } catch {
+        owork = null;
+        owctx = null;
+        hasOffscreen2d = false;
+      }
+
+      function drawFromRgba(src, sx, sy, sw, sh, dw, dh) {
+        const SW = src.width;
+        const SH = src.height;
+        const s = src.data;
+        const out = new ImageData(dw, dh);
+        const d = out.data;
+        if (sw === dw && sh === dh && sx >= 0 && sy >= 0 && sx + sw <= SW && sy + sh <= SH && (sx | 0) === sx && (sy | 0) === sy) {
+          const rowBytes = dw * 4;
+          for (let y = 0; y < dh; y++) {
+            const srcOff = ((sy + y) * SW + sx) * 4;
+            d.set(s.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+          }
+          return out;
+        }
+        const scaleX = sw / dw;
+        const scaleY = sh / dh;
+        for (let y = 0; y < dh; y++) {
+          const fy = sy + (y + 0.5) * scaleY - 0.5;
+          const y0 = Math.max(0, Math.min(SH - 1, Math.floor(fy)));
+          const y1 = Math.min(SH - 1, y0 + 1);
+          const wy = Math.max(0, Math.min(1, fy - y0));
+          const iy = 1 - wy;
+          const r0 = y0 * SW;
+          const r1 = y1 * SW;
+          let di = y * dw * 4;
+          for (let x = 0; x < dw; x++, di += 4) {
+            const fx = sx + (x + 0.5) * scaleX - 0.5;
+            const x0 = Math.max(0, Math.min(SW - 1, Math.floor(fx)));
+            const x1 = Math.min(SW - 1, x0 + 1);
+            const wx = Math.max(0, Math.min(1, fx - x0));
+            const ix = 1 - wx;
+            const i00 = (r0 + x0) * 4;
+            const i10 = (r0 + x1) * 4;
+            const i01 = (r1 + x0) * 4;
+            const i11 = (r1 + x1) * 4;
+            const w00 = ix * iy;
+            const w10 = wx * iy;
+            const w01 = ix * wy;
+            const w11 = wx * wy;
+            d[di] = Math.round(s[i00] * w00 + s[i10] * w10 + s[i01] * w01 + s[i11] * w11);
+            d[di + 1] = Math.round(s[i00 + 1] * w00 + s[i10 + 1] * w10 + s[i01 + 1] * w01 + s[i11 + 1] * w11);
+            d[di + 2] = Math.round(s[i00 + 2] * w00 + s[i10 + 2] * w10 + s[i01 + 2] * w01 + s[i11 + 2] * w11);
+            d[di + 3] = 255;
+          }
+        }
+        return out;
+      }
+
+      function drawRegionWorker(src, sx, sy, sw, sh, dw, dh, smooth) {
+        if (src && src._rgba) return drawFromRgba(src, sx, sy, sw, sh, dw, dh);
+        owork.width = dw;
+        owork.height = dh;
+        if (smooth) {
+          owctx.imageSmoothingEnabled = true;
+          owctx.imageSmoothingQuality = 'high';
+        }
+        owctx.drawImage(src, sx, sy, sw, sh, 0, 0, dw, dh);
+        return owctx.getImageData(0, 0, dw, dh);
+      }
+
+      const pipeline = createScanPipeline({
+        drawRegion: drawRegionWorker,
+        yieldDecode: () => Promise.resolve(),
+        parseBarcode,
+      });
+
+      let dec = null;
+      let jobChain = Promise.resolve();
+
+      self.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'init') {
+          (async () => {
+            const zx = (typeof ZXingWASM !== 'undefined' && ZXingWASM) || self.ZXingWASM;
+            if (!zx || typeof zx.prepareZXingModule !== 'function') {
+              throw new Error('ZXingWASM unavailable in worker');
+            }
+            const baseOpts = msg.zxOptions || {};
+            await zx.prepareZXingModule({ overrides: { wasmBinary: msg.wasmBinary }, fireImmediately: true });
+            dec = {
+              read: async (imageData, extra) => {
+                const res = await zx.readBarcodes(imageData, { ...baseOpts, ...extra });
+                return res.map((r) => r.text);
+              },
+              readDetailed: async (imageData, extra) => {
+                const res = await zx.readBarcodes(imageData, { ...baseOpts, ...extra });
+                return res.map((r) => ({
+                  text: r.text,
+                  format: r.format || '',
+                  lineCount: r.lineCount || 0,
+                  position: r.position || null,
+                }));
+              },
+            };
+            self.postMessage({ type: 'ready', offscreen2d: hasOffscreen2d });
+          })().catch((err) => {
+            self.postMessage({ type: 'initError', message: (err && err.message) || String(err) });
+          });
+          return;
+        }
+        if (msg.type === 'scan') {
+          jobChain = jobChain.then(async () => {
+            try {
+              if (!dec) throw new Error('worker decoder not initialized');
+              const src = msg.bmp || { _rgba: true, width: msg.w, height: msg.h, data: new Uint8ClampedArray(msg.rgba) };
+              const res = await pipeline.runGraderOrder(dec, src, msg.w, msg.h, msg.order || []);
+              self.postMessage({ type: 'result', id: msg.id, res });
+            } catch (err) {
+              self.postMessage({ type: 'error', id: msg.id, message: (err && err.message) || String(err) });
+            } finally {
+              if (msg.bmp && typeof msg.bmp.close === 'function') {
+                try { msg.bmp.close(); } catch { /* ignore */ }
+              }
+              if (owork) { owork.width = 0; owork.height = 0; }
+            }
+          });
+        }
+      };
+    };
+
+    const body = workerMain.toString()
+      .replace('__PSA_URL_SRC__', JSON.stringify(PSA_CERT_URL_RE.source))
+      .replace('__TAG_URL_SRC__', JSON.stringify(TAG_CERT_URL_RE.source))
+      .replace('__CGC_URL_SRC__', JSON.stringify(CGC_CERT_URL_RE.source))
+      .replace('__ACE_URL_SRC__', JSON.stringify(ACE_CERT_URL_RE.source))
+      .replace('/* __PARSE_BARCODE__ */', parseBarcode.toString())
+      .replace('/* __CREATE_PIPELINE__ */', createScanPipeline.toString());
+
+    return `${zxingJsCode}\n;(${body})();\n`;
+  }
+
+  let workerPromise = null;
+  let workerDisabled = false;
+  let activeWorker = null;
+  let workerCleanupWired = false;
+
+  function teardownWorker(reason) {
+    if (activeWorker) {
+      try { activeWorker.terminate(); } catch { /* ignore */ }
+      activeWorker = null;
+    }
+    if (reason) log('decode worker disabled, using main-thread fallback:', reason);
+  }
+
+  function getWorkerDecoder() {
+    if (workerDisabled) return Promise.resolve(null);
+    if (workerPromise) return workerPromise;
+    if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      workerDisabled = true;
+      return Promise.resolve(null);
+    }
+    workerPromise = (async () => {
+      let worker = null;
+      let blobUrl = null;
+      try {
+        status.decoder = 'loading…';
+        updatePanel();
+        const [zxingJsCode, wasmBinary] = await Promise.all([loadZxingJs(), loadWasm()]);
+        const script = buildWorkerScript(zxingJsCode);
+        blobUrl = URL.createObjectURL(new Blob([script], { type: 'application/javascript' }));
+        worker = new Worker(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+
+        const caps = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('worker init timed out')), WORKER_INIT_TIMEOUT_MS);
+          const onMsg = (ev) => {
+            const d = ev.data;
+            if (!d) return;
+            if (d.type === 'ready') {
+              clearTimeout(timer);
+              worker.removeEventListener('message', onMsg);
+              worker.removeEventListener('error', onErr);
+              resolve({ offscreen2d: !!d.offscreen2d });
+            } else if (d.type === 'initError') {
+              clearTimeout(timer);
+              worker.removeEventListener('message', onMsg);
+              worker.removeEventListener('error', onErr);
+              reject(new Error(d.message || 'worker init error'));
+            }
+          };
+          const onErr = (ev) => {
+            clearTimeout(timer);
+            worker.removeEventListener('message', onMsg);
+            worker.removeEventListener('error', onErr);
+            reject(new Error((ev && ev.message) || 'worker error during init'));
+          };
+          worker.addEventListener('message', onMsg);
+          worker.addEventListener('error', onErr);
+          const wasmCopy = wasmBinary.slice(0);
+          worker.postMessage({ type: 'init', wasmBinary: wasmCopy, zxOptions: ZX_OPTIONS }, [wasmCopy]);
+        });
+
+        activeWorker = worker;
+        if (!workerCleanupWired && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          workerCleanupWired = true;
+          window.addEventListener('pagehide', () => teardownWorker());
+        }
+
+        let nextId = 1;
+        const pending = new Map();
+        const failAll = (msg) => {
+          workerDisabled = true;
+          workerPromise = Promise.resolve(null);
+          teardownWorker(msg);
+          for (const [, entry] of pending) {
+            clearTimeout(entry.timer);
+            const err = new Error(msg);
+            err._workerFatal = true;
+            entry.reject(err);
+          }
+          pending.clear();
+        };
+
+        worker.addEventListener('message', (ev) => {
+          const d = ev.data;
+          if (!d || d.id == null) return;
+          const entry = pending.get(d.id);
+          if (!entry) return;
+          pending.delete(d.id);
+          clearTimeout(entry.timer);
+          if (d.type === 'result') entry.resolve(d.res);
+          else entry.reject(new Error(d.message || 'worker scan error'));
+        });
+        worker.addEventListener('error', (ev) => failAll((ev && ev.message) || 'worker crashed'));
+        worker.addEventListener('messageerror', () => failAll('worker messageerror'));
+
+        status.decoder = 'ready (zxing worker)';
+        updatePanel();
+        return {
+          caps,
+          scan(photo, order) {
+            if (workerDisabled || !activeWorker) {
+              const err = new Error('worker unavailable');
+              err._workerFatal = true;
+              return Promise.reject(err);
+            }
+            const id = nextId++;
+            return new Promise((resolve, reject) => {
+              const timer = setTimeout(() => {
+                failAll('worker scan timed out');
+              }, WORKER_JOB_TIMEOUT_MS);
+              pending.set(id, { resolve, reject, timer });
+              try {
+                if (caps.offscreen2d && photo.isBitmap) {
+                  photo.transferred = true;
+                  worker.postMessage({ type: 'scan', id, bmp: photo.src, w: photo.w, h: photo.h, order }, [photo.src]);
+                } else {
+                  work.width = photo.w;
+                  work.height = photo.h;
+                  wctx.drawImage(photo.src, 0, 0, photo.w, photo.h);
+                  const raw = wctx.getImageData(0, 0, photo.w, photo.h);
+                  if (activeScans === 0) { work.width = 0; work.height = 0; }
+                  const buf = raw.data.buffer;
+                  worker.postMessage({ type: 'scan', id, rgba: buf, w: photo.w, h: photo.h, order }, [buf]);
+                }
+              } catch (e) {
+                photo.transferred = false;
+                failAll((e && e.message) || 'worker postMessage failed');
+              }
+            });
+          },
+        };
+      } catch (e) {
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        if (worker) { try { worker.terminate(); } catch { /* ignore */ } }
+        workerDisabled = true;
+        workerPromise = Promise.resolve(null);
+        log('decode worker unavailable, falling back to main thread', e);
+        return null;
+      }
+    })();
+    return workerPromise;
+  }
+
+  function warmDecoder() {
+    getWorkerDecoder()
+      .then((wc) => { if (!wc) return getDecoder(); })
+      .catch(() => getDecoder().catch(() => {}));
   }
 
   /**
@@ -1506,11 +1885,42 @@
     for (const g of GRADERS) {
       if (allowed[g.id] && !order.includes(g.id)) order.push(g.id);
     }
-    const [dec, photo] = await Promise.all([getDecoder(), loadPhoto(imgId)]);
+    if (!order.length) return { g: null, c: [] };
+
+    const [workerClient, photo] = await Promise.all([
+      getWorkerDecoder().catch(() => null),
+      loadPhoto(imgId),
+    ]);
+    let released = false;
+    const releasePhoto = () => {
+      if (!released) {
+        released = true;
+        photo.release();
+      }
+    };
     try {
+      if (workerClient) {
+        try {
+          return await workerClient.scan(photo, order);
+        } catch (e) {
+          if (!e || !e._workerFatal) throw e;
+          warn('worker scan failed, falling back to main thread', e);
+          if (photo.transferred) {
+            releasePhoto();
+            const dec = await getDecoder();
+            const retryPhoto = await loadPhoto(imgId);
+            try {
+              return await decodeQueue.run(() => decodePhotoMainThread(dec, retryPhoto, order));
+            } finally {
+              retryPhoto.release();
+            }
+          }
+        }
+      }
+      const dec = await getDecoder();
       return await decodeQueue.run(() => decodePhotoMainThread(dec, photo, order));
     } finally {
-      photo.release();
+      releasePhoto();
     }
   }
 
@@ -7835,13 +8245,13 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     window.addEventListener('pagehide', flushCache);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCache(); });
 
-    getDecoder().catch(() => {}); // warm up the decoder while the first photos download
+    warmDecoder(); // warm up the off-thread worker decoder while the first photos download
     window.__psaCertFinder = {
       get cache() { return cache; },
       settings: () => settings,
       status,
       recsById,
-      _debug: { loadPhoto, findLabel, grab, getDecoder, certFromBarcode, cardImageIds, findCards },
+      _debug: { loadPhoto, findLabel, grab, getDecoder, getWorkerDecoder, certFromBarcode, cardImageIds, findCards },
     };
     log('started', { cards: recsById.size, mobile: MOBILE });
   }
