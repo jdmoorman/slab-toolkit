@@ -34,7 +34,7 @@ import {
   parseScannerBarcode,
 } from './graders.js';
 
-export const MULTI_SLAB_ZX_OPTIONS = Object.freeze({
+export const MULTI_SLAB_ZX_OPTIONS = /* @__PURE__ */ Object.freeze({
   formats: ['Code128', 'ITF', 'Code39', 'QRCode'],
   tryHarder: true,
   tryRotate: false,
@@ -682,20 +682,38 @@ export function createMultiSlabScanner(env = {}) {
   });
 }
 
-// Standalone pure pixel helpers (no canvas drawRegion required).
-const pureScanner = createMultiSlabScanner({
-  drawRegion: () => {
-    throw new Error('drawRegion is required for grab/scanMultiSlabCanvas');
-  },
-});
+// Lazily-instantiated pure pixel helpers (zero top-level side effects -> 100% esbuild DCE).
+let pureScannerInstance = null;
+function getPureScanner() {
+  if (!pureScannerInstance) {
+    pureScannerInstance = createMultiSlabScanner({
+      drawRegion: () => {
+        throw new Error('drawRegion is required for grab/scanMultiSlabCanvas');
+      },
+    });
+  }
+  return pureScannerInstance;
+}
 
-export const {
-  measureHorizSharpness,
-  gammaContrast,
-  padWhite,
-  detectCandidateLabels,
-  estimateSlabBox,
-} = pureScanner;
+export function measureHorizSharpness(imgData) {
+  return getPureScanner().measureHorizSharpness(imgData);
+}
+
+export function gammaContrast(imgData, gamma = 0.5) {
+  return getPureScanner().gammaContrast(imgData, gamma);
+}
+
+export function padWhite(imgData, padX = 36, padY = 10) {
+  return getPureScanner().padWhite(imgData, padX, padY);
+}
+
+export function detectCandidateLabels(imgData, allowed = ALL_SCANNER_GRADERS) {
+  return getPureScanner().detectCandidateLabels(imgData, allowed);
+}
+
+export function estimateSlabBox(grader, barcodeBox, labelBox, W, H) {
+  return getPureScanner().estimateSlabBox(grader, barcodeBox, labelBox, W, H);
+}
 
 // ---------------------------------------------------------------------------
 // Dedicated Blob Web Worker builder & bridge (reusing src/barcode/worker.js infra)

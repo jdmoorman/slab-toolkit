@@ -7,14 +7,18 @@ export const FEATURE_STORAGE_PREFIX = 'psa_cf_flag_';
  * Production builds inject `false` via esbuild `define`, enabling full dead-code
  * elimination of experimental modules. Experimental builds (`--experimental`)
  * inject `true`. Guarded with `typeof` so direct Node ESM test imports work.
+ *
+ * For guaranteed esbuild tree-shaking in production builds, guard experimental
+ * entry points with the compile-time symbol directly:
+ *   `if (typeof __FEATURE_CL_COLLECTION_SCANNER__ !== 'undefined' && __FEATURE_CL_COLLECTION_SCANNER__ && isFeatureEnabled('clCollectionScanner'))`
  */
 export const FEATURE_CL_COLLECTION_SCANNER =
-  typeof __FEATURE_CL_COLLECTION_SCANNER__ !== 'undefined' && Boolean(__FEATURE_CL_COLLECTION_SCANNER__);
+  typeof __FEATURE_CL_COLLECTION_SCANNER__ !== 'undefined' && !!__FEATURE_CL_COLLECTION_SCANNER__;
 
 export const FEATURE_CL_QUICK_COMPS =
-  typeof __FEATURE_CL_QUICK_COMPS__ !== 'undefined' && Boolean(__FEATURE_CL_QUICK_COMPS__);
+  typeof __FEATURE_CL_QUICK_COMPS__ !== 'undefined' && !!__FEATURE_CL_QUICK_COMPS__;
 
-export const COMPILED_FEATURES = Object.freeze({
+export const COMPILED_FEATURES = /* @__PURE__ */ Object.freeze({
   clCollectionScanner: FEATURE_CL_COLLECTION_SCANNER,
   clQuickComps: FEATURE_CL_QUICK_COMPS,
 });

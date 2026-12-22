@@ -39,9 +39,9 @@ export const EXTRA_SCANNER_GRADERS = [
   },
 ];
 
-export const SCANNER_GRADERS = [...GRADERS, ...EXTRA_SCANNER_GRADERS];
-export const SCANNER_GRADER_MAP = Object.fromEntries(SCANNER_GRADERS.map((g) => [g.id, g]));
-export const ALL_SCANNER_GRADERS = Object.fromEntries(SCANNER_GRADERS.map((g) => [g.id, true]));
+export const SCANNER_GRADERS = /* @__PURE__ */ (() => [...GRADERS, ...EXTRA_SCANNER_GRADERS])();
+export const SCANNER_GRADER_MAP = /* @__PURE__ */ (() => Object.fromEntries(SCANNER_GRADERS.map((g) => [g.id, g])))();
+export const ALL_SCANNER_GRADERS = /* @__PURE__ */ (() => Object.fromEntries(SCANNER_GRADERS.map((g) => [g.id, true])))();
 
 // Beckett BGS cert lookup URLs (query param `item_id=...` / `cert=...` or `/cert/...`)
 export const BGS_CERT_URL_RE = /beckett\.com\/grading\/(?:(?:card-lookup|pop-report)[^\s]*?[?&](?:item_id|cert(?:_?num|id)?)=|cert\/)(\d{7,10})\b/i;
@@ -128,7 +128,7 @@ export function parseScannerBarcode(rawText, format = '', allowedGraders = null)
 // ---------------------------------------------------------------------------
 // Card Ladder Collection Cert CSV Builder (eqe schema)
 // ---------------------------------------------------------------------------
-export const CARD_LADDER_CSV_HEADERS = Object.freeze([
+export const CARD_LADDER_CSV_HEADERS = /* @__PURE__ */ Object.freeze([
   'Date Purchased',
   'Cert #',
   'Grader',
@@ -136,7 +136,7 @@ export const CARD_LADDER_CSV_HEADERS = Object.freeze([
   'Notes',
 ]);
 
-const CL_CSV_GRADER_NAME = Object.freeze({
+const CL_CSV_GRADER_NAME = /* @__PURE__ */ Object.freeze({
   psa: 'PSA',
   cgc: 'CGC',
   beckett: 'Beckett',
