@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:check": "node scripts/build.mjs --check",
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "verify": "npm run build:check && node --check ebay-psa-cert-finder.user.js && npm test"
   },
   "devDependencies": {
