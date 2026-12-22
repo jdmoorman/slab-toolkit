@@ -1,4 +1,13 @@
+/* global __FEATURE_CL_COLLECTION_SCANNER__ */
+import { isFeatureEnabled } from '../features.js';
+import { mountCollectionScanner } from './collection-scanner.js';
+
 export function runCardLadderPage() {
+  typeof __FEATURE_CL_COLLECTION_SCANNER__ !== 'undefined'
+    && __FEATURE_CL_COLLECTION_SCANNER__
+    && isFeatureEnabled('clCollectionScanner')
+    && mountCollectionScanner();
+
   const CL_PENDING_KEY = 'psaCfPendingProfile';
   const CL_PENDING_TTL_MS = 25000;
   const isBailPath = () => /^\/(?:profiles|login|signup|forgot-password)\b/i.test(location.pathname);
