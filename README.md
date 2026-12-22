@@ -1,55 +1,104 @@
 # eBay PSA Cert Finder (userscript)
 
-Highlights eBay listings of PSA-graded cards whose **cert number** falls in a range you choose.
+Reads graded cert numbers on eBay (`PSA`, `CGC`, `TAG`, `ACE`), highlights listings in your target PSA cert range, shows on-click market insights & recent sales, and overlays draggable front/back centering guides on PSA cert pages.
 
-Most sellers never type the cert number into the listing, but it is printed as a barcode on the PSA label in the photo. This script downloads each listing's full-size photo, reads the barcode, and puts a badge on the listing:
+Most sellers never type the cert number into the listing, but it is printed as a barcode or QR code on the slab label in the photo. This script fetches each listing's full-size photo, decodes the barcode off-thread, and puts a badge on the listing:
 
 | Badge | Meaning |
 |---|---|
-| **PSA: 172444951** (green + green card border) | Cert is inside your range |
-| **Out of range: 105298234** (dimmed card) | Cert found, but outside your range |
-| **PSA: 144635724** (blue + blue card border) | Cert found, no range set |
-| **TAG: L9508027** (green/blue + card border) | TAG cert decoded from slab QR code |
-| **No cert in photo · tap to check listing** (dimmed card) | The main photo's barcode couldn't be read; tap to check the listing page |
-| **No cert found** (dimmed card) | Not in the photos or the listing details either |
+| **PSA: 172444951** (green + green card border) | Cert is inside your PSA range |
+| **Out of range: 105298234** (dimmed card) | PSA cert found, but outside your range |
+| **PSA: 144635724** (blue + blue card border) | Cert found, no PSA range set |
+| **TAG: L9508027** / **CGC: …** / **ACE: …** | Cert decoded from an enabled non-PSA grader |
+| **No cert in photo · tap to check listing** (dimmed card) | Main photo had no readable barcode; tap to queue a listing-page check |
+| **No cert found** (dimmed card) | Not found in listing details or additional photos |
 
-Tap the number on a badge to verify it on psacard.com.
+Tap the cert number on any badge to open the grader's verification page (PSA links go straight to `/cert/<cert>/psa`).
 
 ## Install
 
-The script lives at:
+The userscript bundle lives at:
 [ebay-psa-cert-finder.user.js](https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js)
-(the GitHub repo must be **public** for this link to work).
+(the GitHub repository must be **public** for raw install and auto-update links to work).
 
-### Desktop: Chrome + Tampermonkey (free)
+### Desktop: Chrome / Firefox + Tampermonkey or Violentmonkey
 
-1. Install [Tampermonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo) from the Chrome Web Store.
-2. Go to `chrome://extensions`, open **Details** for Tampermonkey, and turn on **Allow User Scripts**. (Older Chrome versions use the **Developer mode** switch in the top-right corner instead.)
-3. Open the script link above. Tampermonkey shows an install page; click **Install**.
+1. Install [Tampermonkey](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo) (or [Violentmonkey](https://violentmonkey.github.io/get-it/)).
+2. In Chrome with Tampermonkey, open `chrome://extensions`, open **Details** for Tampermonkey, and enable **Allow User Scripts** (older Chrome versions use the **Developer mode** toggle in the top-right corner).
+3. Open the script link above and click **Install**.
 
 ### iPhone: Safari + Userscripts (free)
 
-1. Install **Userscripts** (by Justin Wasack) from the App Store and open it once. It asks you to pick a folder to keep scripts in; the default is fine.
-2. Turn it on: **Settings → Apps → Safari → Extensions → Userscripts** → On, and set **www.ebay.com** (or All Websites) to **Allow**.
+1. Install **Userscripts** (by Justin Wasack) from the App Store and open it once to pick a scripts folder (the default is fine).
+2. Enable it under **Settings → Apps → Safari → Extensions → Userscripts** → On, and set **www.ebay.com** (or All Websites) to **Allow**.
 3. In Safari, open the script link above, tap the **puzzle-piece / aA** button in the address bar → **Userscripts**, and tap **Install**.
-4. Browse eBay **in Safari**. The eBay app can't run userscripts.
+4. Browse eBay **in Safari** (the native eBay app cannot run userscripts).
 
 ## Use
 
-1. Search eBay as usual (for example "pokemon psa 9").
-2. Tap the dark **PSA Certs** button in the bottom-right corner to set **Cert from / Cert to** (only "to" = below that number; only "from" = above it; both = between; leave both empty to just show certs).
-3. Badges fill in as you scroll. When a listing's main photo has no readable barcode, the script automatically checks the listing page for a "Certification Number" field and tries up to 5 more photos.
+1. Open an eBay search, Watchlist, or listing page (for example `pokemon psa 9`).
+2. Tap the **PSA Certs** button in the bottom-right corner to toggle graders (`PSA`, `TAG`, `CGC`, `ACE`), set **PSA from / PSA to** (leave one side open for `<` or `>`, or leave both blank to show all certs), or adjust filters and badge/border sizing.
+3. Badges fill in as you scroll. Results are cached locally so revisiting a search doesn't re-download photos. If eBay ever triggers a verification check during deep listing checks, those background checks pause for that page—open any listing normally and reload.
 
-Results are remembered, so revisiting a search doesn't download anything again.
+## Features
 
-## How it works and its limits
+- **Multi-Grader eBay Scanning (Search, Watchlist & `/itm/*`)**
+  - Runs on `www.ebay.com` search/browse (`/sch/`, `/b/`), Watchlist (`/mye/myebay/watchlist*`, `/mye/myebay/v2/watchlist*`, `/myb/WatchList*`), and listing pages (`/itm/*`).
+  - Extracts `PSA` (Code 128, ITF, QR), `CGC`, `TAG`, and `ACE` certs using [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (`v3.1.8`, SHA-256 verified and cached in IndexedDB).
+  - Runs pixel preprocessing and barcode decoding in a persistent Blob Web Worker off the main thread, with automatic main-thread fallback if page CSP blocks workers.
+  - Re-verifies narrow or low-scanline 1D PSA barcodes at 2×/3× Lanczos resolution to eliminate Code 128-C checksum collisions, and politely queues listing-page checks (item specifics + up to 5 extra gallery photos) when the main thumbnail has no readable barcode.
+- **Filters, Links & Mobile UX**
+  - **PSA from / PSA to** cert range filtering, per-grader pill toggles, **English Only** title filter, **Hide viewed** (cross-tab synced dimming), and **Badge size** / **Border size** sliders.
+  - Direct `psacard.com/cert/<cert>/psa` links bypass PSA's `/departments` disambiguation page.
+  - Mobile touch reveal: tap or long-press dimmed cards to temporarily reveal them.
+- **Market Insights Popover (`$`)**
+  - Click the `$` button on a badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
+  - Includes a 1-click **Card Ladder** deep link that auto-navigates Card Ladder Pro (`app.cardladder.com`) straight to the card's full-page Population Report, falling back to a `?q=` query search when no single cert is available.
+- **PSA Cert Page Centering (`psacard.com/cert/*`)**
+  - Replaces CloudFront slab thumbnails with full-resolution scans so inline and lightbox views match 1:1.
+  - Overlays axis-aligned (0°) front & back centering guides (back hidden by default, toggleable via **Show/Hide**) with draggable outer/inner lines, live `L/R` & `T/B` centering percentages, estimated PSA centering grade, and **Reset**.
+  - Centered zoom loupe on hover/drag for both front and back, synced inline/lightbox guide coordinates, and a `/departments` page guard.
 
-- Only listings near the screen are scanned, so data is used only for what you scroll past. Each full-size photo is about 200–500 KB; the search page's own thumbnails are too small to read.
-- Barcodes are read with [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (Code 128 for 9-digit certs, ITF for older 8-digit certs, and QR codes on newer slab backs). The ~1 MB decoder is downloaded once from jsDelivr, checked against a fingerprint (SHA-256), and saved on the device.
-- In testing on 60 real "PSA 9" listings, the main photo alone gave the right cert for **55 of 60**, with no wrong numbers. Failures are photos that are blurry, taken from far away, or uploaded at low resolution.
-- If eBay ever shows a verification check during listing checks, the script pauses them for that page. Open any listing normally, then reload.
-- Only `www.ebay.com` search (`/sch/`) and browse (`/b/`) pages are supported for now.
+## Development, Building & Testing
 
-## Development
+`src/` is the source of truth. The root [`ebay-psa-cert-finder.user.js`](ebay-psa-cert-finder.user.js) file is the committed `esbuild` bundle—keep it committed in sync with `src/` so raw GitHub install and `@downloadURL` / `@updateURL` auto-update URLs keep working.
 
-`scratch/` (gitignored) holds the test harness: `node scratch/harness.mjs [--mobile] [--bot] [--reload] [--experiment]` loads a saved eBay results page in Chrome with every request served from local files, runs the userscript, and checks the badges against hand-verified cert numbers.
+### Source layout
+
+| Path | Responsibility |
+|---|---|
+| `src/meta.txt` | Userscript metadata block (`@match`, `@grant`, `@connect`, `@require`, update URLs) |
+| `src/index.js` | Page router (eBay Search/Watchlist, `/itm/*`, PSA cert pages, Card Ladder) |
+| `src/config.js` | Constants, grader definitions, cert/URL parsers, and Card Ladder URL builders |
+| `src/network.js` | `GM.xmlHttpRequest` / `fetchWithTimeout` wrappers, buffer helpers, and SHA-256 checks |
+| `src/storage.js` | `GM`/`localStorage` persistence, IndexedDB decoder cache, queues, and shared runtime state |
+| `src/ui/dom.js` | Trusted-Types-safe DOM/SVG helpers (`el`, `svgEl`) and injected CSS |
+| `src/image/kernels.js` | Pure-JS pixel kernels (Lanczos-3 resample, 1D/2D unsharp, label detection, quiet-zone crop) |
+| `src/barcode/pipeline.js` | Per-grader barcode/QR scan pipeline (`PSA`, `CGC`, `TAG`, `ACE`) with 2×/3× Lanczos re-verification |
+| `src/barcode/worker.js` | Persistent Blob Web Worker host + automatic main-thread fallback |
+| `src/ebay/dom.js` | eBay card discovery, title/item-specifics grader & cert parsing, and gallery image extraction |
+| `src/ebay/ui.js` | Listing badges, floating `PSA Certs` panel, appearance scaling, and mobile touch reveal |
+| `src/ebay/scanner.js` | Viewport-aware search & Watchlist scanner, deep-scan queue, and cross-tab viewed sync |
+| `src/ebay/item-page.js` | Single-listing (`/itm/*`) cert scanner and badge injection |
+| `src/market/api.js` | eBay Price Guide, population report, and per-grade recent sales API client |
+| `src/market/popover.js` | Market Insights popover, expandable recent-sale drawers, and Card Ladder links |
+| `src/cardladder/page.js` | Card Ladder Pro auto-navigation to full-page Population Report |
+| `src/centering/engine.js` | Pure-JS front & back slab/card border detection and centering analysis |
+| `src/psa/cert-page.js` | PSA cert page full-res upgrade, inline/lightbox centering overlays, and zoom loupe |
+| `scripts/build.mjs` | `esbuild` IIFE bundler (`src/` + `src/meta.txt` → `ebay-psa-cert-finder.user.js`) and `--check` guard |
+
+### Workflow (Node 22+)
+
+```bash
+npm install        # installs esbuild devDependency only (zero runtime dependencies)
+npm run build      # rebuilds ebay-psa-cert-finder.user.js from src/
+npm run build:check # verifies committed bundle matches src/
+npm test           # runs the built-in node:test suite under test/
+npm run verify     # runs build:check, node --check ebay-psa-cert-finder.user.js, and npm test
+```
+
+### Architecture constraints
+
+- **Pure browser JS, zero runtime dependencies**: `esbuild` is a build-time `devDependency` only; the only external runtime artifact is the SHA-256-verified `zxing-wasm` decoder cached in IndexedDB.
+- **Trusted Types safe**: all UI nodes are built via `el()` and `svgEl()` without `innerHTML` or unsafe HTML sinks.
+- **`scratch/` (gitignored)**: holds local browser test harnesses and saved page fixtures.
