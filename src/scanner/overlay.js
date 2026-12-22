@@ -337,9 +337,15 @@ export function openSlabScannerOverlay(options = {}) {
     overlaySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 
     const hitBoxes = [];
+    const seen = new Set();
     for (const det of detections || []) {
       const box = det.slabBox || det.barcodeBox;
       if (!box) continue;
+      const key = det.grader && det.cert ? `${det.grader}:${det.cert}` : null;
+      if (key) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
       hitBoxes.push(box);
       overlaySvg.append(
         svgEl('rect', {

@@ -262,8 +262,24 @@ export class MockElement {
   get childElementCount() {
     return this.children.length;
   }
+  get firstChild() {
+    return this.childNodes[0] || null;
+  }
   get firstElementChild() {
     return this.children[0] || null;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const sibs = this.parentNode.childNodes;
+    const idx = sibs.indexOf(this);
+    return idx >= 0 && idx < sibs.length - 1 ? sibs[idx + 1] : null;
+  }
+  attachShadow({ mode = 'open' } = {}) {
+    const sr = new MockElement('shadow-root', this.ownerDocument);
+    sr.mode = mode;
+    sr.host = this;
+    this.shadowRoot = sr;
+    return sr;
   }
   get previousElementSibling() {
     if (!this.parentNode) return null;

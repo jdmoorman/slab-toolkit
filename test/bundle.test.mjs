@@ -101,6 +101,11 @@ describe('bundle & static architecture invariants', () => {
   it('dead-code-eliminates all scanner modules from the production ebay-psa-cert-finder.user.js bundle', () => {
     const prod = readFileSync(BUNDLE_PATH, 'utf8');
     for (const forbidden of [
+      'openSlabScannerOverlay',
+      'SCANNER_OVERLAY_CSS',
+      'mountCollectionScanner',
+      'mountQuickCompsScanner',
+      'automateCardLadderCertCsvUpload',
       'buildCardLadderCertCsv',
       'detectCandidateLabels',
       'demuxMp4',
@@ -116,7 +121,7 @@ describe('bundle & static architecture invariants', () => {
     }
   });
 
-  it('builds experimental bundle cleanly with adjusted metadata, zero __name(, zero unsafe sinks, and valid JS syntax', async () => {
+  it('builds experimental bundle cleanly with scanner modules, adjusted metadata, zero __name(, zero unsafe sinks, and valid JS syntax', async () => {
     const exp1 = await buildBundle({ experimental: true });
     const exp2 = await buildBundle({ experimental: true });
     assert.equal(exp1, exp2, 'buildBundle({ experimental: true }) must be byte-deterministic');
@@ -126,6 +131,22 @@ describe('bundle & static architecture invariants', () => {
     assert.equal(/^\/\/\s*@downloadURL\b/m.test(exp1), false, 'experimental build must strip @downloadURL');
     assert.ok(exp1.includes('const CenteringEngine = (() => {'));
     assert.equal(/\b__name\s*\(/.test(exp1), false, 'experimental bundle must not contain __name() helpers');
+
+    for (const expected of [
+      'openSlabScannerOverlay',
+      'SCANNER_OVERLAY_CSS',
+      'mountCollectionScanner',
+      'mountQuickCompsScanner',
+      'buildCardLadderCertCsv',
+      'detectCandidateLabels',
+      'demuxMp4',
+    ]) {
+      assert.equal(
+        exp1.includes(expected),
+        true,
+        `Experimental bundle must include scanner symbol "${expected}"`,
+      );
+    }
 
     const unsafeRe = /\.(?:innerHTML|insertAdjacentHTML)\b|\bdocument\.write\s*\(|\.outerHTML\s*[+]?=/;
     const lines = exp1.split('\n');
