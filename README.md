@@ -10,7 +10,6 @@ Tap any decoded cert number to open the grader's verification page directly (`ps
 
 The userscript bundle lives at:
 [slab-toolkit.user.js](https://raw.githubusercontent.com/jdmoorman/slab-toolkit/main/slab-toolkit.user.js)
-(the GitHub repository must be **public** for raw install and auto-update links to work).
 
 ### Desktop: Chrome / Firefox + Tampermonkey or Violentmonkey
 
