@@ -5332,11 +5332,18 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
   }
 
   async function fetchImageBufferTryLarge(url) {
+    let baseUrl = url;
+    try {
+      const u = new URL(url, location.href);
+      const inner = u.searchParams.get('url');
+      if (inner && /cloudfront\.net\/cert\//i.test(inner)) baseUrl = inner;
+    } catch (_) {}
     const candidates = [];
-    const origUrl = url.replace(/\/(?:small|medium|large)\//i, '/');
-    if (origUrl !== url) candidates.push(origUrl);
-    const largeUrl = url.replace(/\/small\//i, '/large/');
-    if (largeUrl !== url && !candidates.includes(largeUrl)) candidates.push(largeUrl);
+    const origUrl = baseUrl.replace(/\/(?:small|medium|large)\//i, '/');
+    if (origUrl !== baseUrl) candidates.push(origUrl);
+    const largeUrl = baseUrl.replace(/\/small\//i, '/large/');
+    if (largeUrl !== baseUrl && !candidates.includes(largeUrl)) candidates.push(largeUrl);
+    if (baseUrl !== url && !candidates.includes(baseUrl)) candidates.push(baseUrl);
     for (const cand of candidates) {
       try {
         const buf = toArrayBuffer(await gmRequest(cand, 'arraybuffer', IMG_TIMEOUT_MS));
@@ -5449,15 +5456,31 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
   let loupeBadge = null;
   let loupeLines = null;
   let loupeOwner = null;
+  let loupeOwnerState = null;
   let loupeDragging = false;
-  const loupeTargets = new Set(); // { svg, state, clientToSvg, isLightbox }
+  const loupeTargets = new Set(); // { svg, state, imgEl, clientToSvg, isLightbox }
   let loupeHoverBound = false;
 
   function hideCenteringLoupe(owner) {
     if (owner && loupeOwner && loupeOwner !== owner) return;
     if (owner === 'hover' && loupeDragging) return;
     loupeOwner = null;
+    loupeOwnerState = null;
     if (loupeBox) loupeBox.hidden = true;
+  }
+
+  function isLoupeTargetVisible(node) {
+    if (!node || !node.isConnected) return false;
+    if (typeof node.checkVisibility === 'function') {
+      try {
+        if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      } catch (_) {}
+    }
+    if (typeof getComputedStyle === 'function') {
+      const cs = getComputedStyle(node);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return false;
+    }
+    return true;
   }
 
   function findClosestCenteringLine(state, p, maxDist) {
@@ -5501,13 +5524,15 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       }
       let hasLightbox = false;
       for (const t of loupeTargets) {
-        if (t.isLightbox && t.svg.isConnected) { hasLightbox = true; break; }
+        if (t.isLightbox && t.svg.isConnected && isLoupeTargetVisible(t.imgEl || t.svg)) { hasLightbox = true; break; }
       }
       let matched = null;
       for (const t of [...loupeTargets]) {
         if (!t.svg.isConnected) { loupeTargets.delete(t); continue; }
         if (hasLightbox && !t.isLightbox) continue;
         if (!t.state.width || !t.state.height) continue;
+        const targetImg = t.imgEl || t.state.imgEl;
+        if (targetImg && !isLoupeTargetVisible(targetImg)) continue;
         const r = t.getRect ? t.getRect() : t.svg.getBoundingClientRect();
         if (!r || !r.width || !r.height) continue;
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue;
@@ -5531,7 +5556,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       } else {
         hideCenteringLoupe('hover');
       }
-    }, { passive: true });
+    }, { capture: true, passive: true });
     if (document && typeof document.addEventListener === 'function') {
       document.addEventListener('mouseleave', () => { clearAllHovers(); hideCenteringLoupe('hover'); });
     }
@@ -5582,6 +5607,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     if (!href) return;
     const box = ensureCenteringLoupe(mountRoot);
     loupeOwner = owner || null;
+    loupeOwnerState = state;
     const { width: W, height: H, slab } = state;
     if (loupeImg.getAttribute('href') !== href) loupeImg.setAttribute('href', href);
     if (loupeImg.getAttribute('width') !== String(W)) loupeImg.setAttribute('width', String(W));
@@ -5884,7 +5910,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       }
     }
 
-    const loupeEntry = { svg, state, clientToSvg, getRect: opts.getRect || null, setHover, isLightbox: !isInline };
+    const loupeEntry = { svg, state, imgEl: opts.imgEl || (state && state.imgEl) || null, clientToSvg, getRect: opts.getRect || null, setHover, isLightbox: !isInline };
     loupeTargets.add(loupeEntry);
     ensureLoupeHoverTracker();
 
@@ -5933,11 +5959,27 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     };
 
     const findCertImages = () => {
-      const primary = [...document.querySelectorAll('img[itemprop="contentUrl"][src*="cloudfront.net/cert/"]')]
-        .filter((img) => !isInModalOverlay(img));
-      if (primary.length) return primary;
-      return [...document.querySelectorAll('img[src*="cloudfront.net/cert/"]')]
-        .filter((img) => !isInModalOverlay(img));
+      const isCandidate = (img) => {
+        if (isInModalOverlay(img)) return false;
+        if (typeof getComputedStyle === 'function' && getComputedStyle(img).display === 'none') return false;
+        const r = typeof img.getBoundingClientRect === 'function' ? img.getBoundingClientRect() : null;
+        if (r && r.width > 0 && r.height > 0 && (r.width < 80 || r.height < 80)) return false;
+        return true;
+      };
+      const primary = [...document.querySelectorAll('img[itemprop="contentUrl"][src*="cloudfront.net/cert/"], img[itemprop="contentUrl"][src*="cert%2F"]')]
+        .filter(isCandidate);
+      const all = [...document.querySelectorAll('img[src*="cloudfront.net/cert/"], img[src*="cert%2F"]')]
+        .filter(isCandidate);
+      if (!primary.length) return all;
+      const seen = new Set(primary);
+      const out = [...primary];
+      for (const img of all) {
+        if (!seen.has(img)) {
+          seen.add(img);
+          out.push(img);
+        }
+      }
+      return out;
     };
 
     const findLightboxImage = () => {
@@ -6021,6 +6063,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
 
       const sync = populateDraggableSvgLines(svg, state, {
         inline: false,
+        imgEl: lbImg,
         getRect: () => getPaintedImgRect(lbImg),
         onDragStart: () => { lbJustDraggedAt = Date.now(); },
         onDragEnd: () => { lbJustDraggedAt = Date.now(); },
@@ -6071,7 +6114,10 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         tbSub.textContent = `(${Math.round(m.mT)}/${Math.round(m.mB)}px)`;
         resetBtn.disabled = !state.adjusted;
         svg.style.display = state.showOverlay ? '' : 'none';
-        if (!state.showOverlay) hideCenteringLoupe();
+        if (!state.showOverlay && loupeDragging && loupeOwnerState === state) {
+          loupeDragging = false;
+          hideCenteringLoupe();
+        }
         toggleBtn.textContent = state.showOverlay ? 'Hide' : 'Show';
         sync.syncAll();
       };
@@ -6150,7 +6196,10 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     const cleanupState = (st) => {
       if (!st) return;
       st.cancelled = true;
-      hideCenteringLoupe();
+      if (loupeOwnerState === st) {
+        loupeDragging = false;
+        hideCenteringLoupe();
+      }
       if (st.imgKey && stateByKey.get(st.imgKey) === st) stateByKey.delete(st.imgKey);
       if (st.cleanupInlinePos) st.cleanupInlinePos();
       if (st.inlineSync && st.inlineSync.destroy) st.inlineSync.destroy();
@@ -6226,10 +6275,13 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       if (!host.dataset.psaCfDragGuard) {
         host.dataset.psaCfDragGuard = '1';
         host.addEventListener('click', (e) => {
-          const cur = processedImgs.get(host.querySelector('img'));
-          if (cur && Date.now() - cur.justDraggedAt < 300) {
-            e.preventDefault();
-            e.stopPropagation();
+          for (const im of host.querySelectorAll('img')) {
+            const cur = processedImgs.get(im);
+            if (cur && Date.now() - cur.justDraggedAt < 300) {
+              e.preventDefault();
+              e.stopPropagation();
+              break;
+            }
           }
         }, true);
       }
@@ -6262,6 +6314,8 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         // Upgrade the page thumbnail directly to PSA's full-resolution scan so inline & lightbox match 1:1
         if (state.hiRes && fetched.url && fetched.url !== src) {
           state.src = fetched.url;
+          const fetchedKey = certImgKey(fetched.url);
+          if (fetchedKey && !stateByKey.has(fetchedKey)) stateByKey.set(fetchedKey, state);
           imgEl.removeAttribute('srcset');
           imgEl.src = fetched.url;
         }
@@ -6283,6 +6337,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       state.svgEl = svg;
       state.inlineSync = populateDraggableSvgLines(svg, state, {
         inline: true,
+        imgEl,
         getRect: () => getPaintedImgRect(imgEl),
         onDragStart: () => { state.justDraggedAt = Date.now(); },
         onDragEnd: () => { state.justDraggedAt = Date.now(); },
@@ -6344,7 +6399,10 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         tbLine.textContent = `T/B ${m.tb[0].toFixed(1)} / ${m.tb[1].toFixed(1)}`;
         resetBtn.disabled = !state.adjusted;
         svg.style.display = state.showOverlay ? '' : 'none';
-        if (!state.showOverlay) hideCenteringLoupe();
+        if (!state.showOverlay && loupeDragging && loupeOwnerState === state) {
+          loupeDragging = false;
+          hideCenteringLoupe();
+        }
         toggleBtn.textContent = state.showOverlay ? 'Hide' : 'Show';
         syncInlinePos();
         if (state.inlineSync) state.inlineSync.syncAll();
@@ -6383,13 +6441,26 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       const node = n && n.nodeType === 1 ? n : n && n.parentElement;
       return !!(node && node.closest('#psa-cf-psa-bar, #psa-cf-lb-hud, #psa-cf-loupe, .psa-cf-psa-svg, .psa-cf-lb-svg'));
     };
+    const isOwnPsaMutation = (m) => {
+      if (isOwnPsaNode(m.target)) return true;
+      if (m.type === 'childList') {
+        const nodes = [...m.addedNodes, ...m.removedNodes];
+        if (nodes.length && nodes.every(isOwnPsaNode)) return true;
+      }
+      return false;
+    };
 
     scanDom();
     const mo = new MutationObserver((muts) => {
-      if (muts.every((m) => isOwnPsaNode(m.target))) return;
+      if (muts.every(isOwnPsaMutation)) return;
       scanDom();
     });
-    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src', 'class', 'style', 'hidden', 'open', 'aria-hidden'],
+    });
     log('PSA cert centering active');
   }
 
