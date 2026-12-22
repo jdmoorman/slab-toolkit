@@ -36,55 +36,55 @@ export const DEMO_CONFIG = {
   height: 580,
 
   // Full 6-beat animation loop length in seconds
-  durationSec: 17.5,
+  durationSec: 15.5,
 
   // Normalized timing stops (0..100 % of durationSec):
-  //   Beat 1 (0–11.8%):   Zoomed-in hero Charizard + barcode scan sweep (~2.1s)
-  //   Beat 2 (11.8–21.8%): Cert revealed without filter -> BLUE badge (#0969da), 0px border (~1.75s)
-  //   Beat 3 (21.8–35.4%): Zoom out to full 4x2 unfiltered grid (7 blue PSA slabs + 1 raw card) (~2.4s)
-  //   Beat 4 (35.4–51.0%): Slab Toolkit panel opens; user types PSA from & PSA to range (~2.7s)
-  //   Beat 5 (51.0–60.2%): Panel closes; 2 in-range flip BLUE->GREEN, 5 dim + ~0.9s hold (~1.6s)
-  //   Beat 6 (60.2–100%):  Slow near-linear 3.5s scroll down to Rows 3–4 + live scan + ~2.0s hold & loop
+  //   Beat 1 (0–13.2%):    Zoomed-in hero Charizard + barcode scan sweep (~2.05s)
+  //   Beat 2 (13.2–20.3%): Cert revealed without filter -> BLUE badge (#0969da), 0px border (~1.10s)
+  //   Beat 3 (20.3–35.8%): Zoom out to full 4x2 unfiltered grid (7 blue PSA slabs + 1 raw card) (~2.40s)
+  //   Beat 4 (35.8–53.2%): Slab Toolkit panel opens; user types PSA from & PSA to range (~2.70s)
+  //   Beat 5 (53.2–60.6%): Panel closes; 2 in-range flip BLUE->GREEN, 5 dim + ~0.48s pause (~1.14s)
+  //   Beat 6 (60.6–100%):  Near-linear 2.51s scroll down to Rows 3–4 + live scan + ~1.95s hold & loop
   beats: {
-    beat1End: 11.8,
-    scanSweepStart: 1.8,
-    scanSweepMid: 6.4,
-    scanSweepEnd: 10.8,
-    barcodeLockStart: 10.8,
-    barcodeLockPeak: 12.2,
-    barcodeLockFade: 18.8,
-    heroRevealAt: 11.8,
+    beat1End: 13.2,
+    scanSweepStart: 2.0,
+    scanSweepMid: 7.2,
+    scanSweepEnd: 12.1,
+    barcodeLockStart: 12.1,
+    barcodeLockPeak: 13.6,
+    barcodeLockFade: 19.6,
+    heroRevealAt: 13.2,
 
-    zoomOutStart: 21.8,
-    zoomOutEnd: 31.0,
-    gridStaggerStart: 24.0,
-    gridStaggerStep: 1.15,
-    fabRevealStart: 28.8,
-    fabRevealEnd: 32.0,
-    beat3End: 35.4,
+    zoomOutStart: 20.3,
+    zoomOutEnd: 30.7,
+    gridStaggerStart: 23.0,
+    gridStaggerStep: 1.25,
+    fabRevealStart: 28.2,
+    fabRevealEnd: 31.8,
+    beat3End: 35.8,
 
-    panelOpenStart: 35.8,
-    panelOpenEnd: 38.6,
-    fromTypeStart: 39.4,
-    fromTypeEnd: 44.4,
-    toTypeStart: 45.2,
-    toTypeEnd: 50.2,
-    beat4End: 51.0,
+    panelOpenStart: 36.2,
+    panelOpenEnd: 39.4,
+    fromTypeStart: 40.3,
+    fromTypeEnd: 45.9,
+    toTypeStart: 46.8,
+    toTypeEnd: 52.4,
+    beat4End: 53.2,
 
-    filterApplyAt: 51.0,
-    panelCloseStart: 52.4,
-    panelCloseEnd: 55.0,
-    beat5End: 60.2,
+    filterApplyAt: 53.2,
+    panelCloseStart: 54.6,
+    panelCloseEnd: 57.5,
+    beat5End: 60.6,
 
-    scrollStart: 60.2,
-    scrollEnd: 80.2,
-    row34StaggerStart: 69.5,
-    row34StaggerStep: 1.55,
+    scrollStart: 60.6,
+    scrollEnd: 76.8,
+    row34StaggerStart: 68.5,
+    row34StaggerStep: 1.45,
 
-    holdEnd: 94.5,
-    loopVeilIn: 96.8,
-    loopResetAt: 97.3,
-    loopVeilOutStart: 97.8,
+    holdEnd: 94.0,
+    loopVeilIn: 96.6,
+    loopResetAt: 97.1,
+    loopVeilOutStart: 97.6,
     loopEnd: 100.0,
   },
 

@@ -58,18 +58,18 @@ svg text { user-select: none; -webkit-user-select: none; }
 /* Master camera: zero-origin translate()+scale() guarantees identical rendering in Chrome, Firefox, Safari */
 #camera {
   transform-origin: 0px 0px;
-  animation: camera-move 17.5s linear infinite;
+  animation: camera-move 15.5s linear infinite;
 }
 @keyframes camera-move {
-  0%, 21.8% {
+  0%, 20.3% {
     transform: translate(-357.2px, -170.3px) scale(2.3);
     animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
-  31%, 97.15% {
+  30.7%, 96.95% {
     transform: translate(0px, 0px) scale(1);
     animation-timing-function: step-end;
   }
-  97.3%, 100% {
+  97.1%, 100% {
     transform: translate(-357.2px, -170.3px) scale(2.3);
   }
 }
@@ -77,18 +77,18 @@ svg text { user-select: none; -webkit-user-select: none; }
 /* Beat 6: Smooth scroll down to reveal Rows 3 & 4 below sticky header */
 #grid-scroll {
   transform-origin: 0px 0px;
-  animation: grid-scroll-down 17.5s linear infinite;
+  animation: grid-scroll-down 15.5s linear infinite;
 }
 @keyframes grid-scroll-down {
-  0%, 60.2% {
+  0%, 60.6% {
     transform: translate(0px, 0px);
     animation-timing-function: cubic-bezier(0.20, 0.08, 0.80, 0.92);
   }
-  80.2%, 97.15% {
+  76.8%, 96.95% {
     transform: translate(0px, -480px);
     animation-timing-function: step-end;
   }
-  97.3%, 100% {
+  97.1%, 100% {
     transform: translate(0px, 0px);
   }
 }
@@ -97,28 +97,28 @@ svg text { user-select: none; -webkit-user-select: none; }
 #scrollbar-thumb {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: scrollbar-move 17.5s linear infinite;
+  animation: scrollbar-move 15.5s linear infinite;
 }
 @keyframes scrollbar-move {
-  0%, 59% {
+  0%, 59.4% {
     opacity: 0;
     transform: translate(0px, 0px);
   }
-  60.2% {
+  60.6% {
     opacity: 0.78;
     transform: translate(0px, 0px);
     animation-timing-function: cubic-bezier(0.20, 0.08, 0.80, 0.92);
   }
-  80.2% {
+  76.8% {
     opacity: 0.78;
     transform: translate(0px, 244px);
   }
-  84.2%, 97.15% {
+  80.8%, 96.95% {
     opacity: 0.28;
     transform: translate(0px, 244px);
     animation-timing-function: step-end;
   }
-  97.3%, 100% {
+  97.1%, 100% {
     opacity: 0;
     transform: translate(0px, 0px);
   }
@@ -137,713 +137,713 @@ svg text { user-select: none; -webkit-user-select: none; }
 .hero-laser {
   transform-origin: 0px 0px;
   opacity: 0;
-  animation: laser-sweep 17.5s linear infinite;
+  animation: laser-sweep 15.5s linear infinite;
 }
 @keyframes laser-sweep {
-  0%, 1.2% { opacity: 0; transform: translate(3px, 0px); }
-  1.8% { opacity: 0.95; transform: translate(3px, 0px); animation-timing-function: ease-in-out; }
-  6.4% { opacity: 0.95; transform: translate(67px, 0px); animation-timing-function: ease-in-out; }
-  10.45% { opacity: 0.9; transform: translate(10px, 0px); }
-  11.3%, 100% { opacity: 0; transform: translate(10px, 0px); }
+  0%, 1.4% { opacity: 0; transform: translate(3px, 0px); }
+  2% { opacity: 0.95; transform: translate(3px, 0px); animation-timing-function: ease-in-out; }
+  7.2% { opacity: 0.95; transform: translate(67px, 0px); animation-timing-function: ease-in-out; }
+  11.75% { opacity: 0.9; transform: translate(10px, 0px); }
+  12.6%, 100% { opacity: 0; transform: translate(10px, 0px); }
 }
 
 /* Beat 2: Barcode lock highlight */
 .hero-barcode-lock {
   opacity: 0;
-  animation: barcode-lock 17.5s ease-out infinite;
+  animation: barcode-lock 15.5s ease-out infinite;
 }
 @keyframes barcode-lock {
-  0%, 10.8% { opacity: 0; }
-  12.2% { opacity: 1; }
-  14.8% { opacity: 0.85; }
-  18.8%, 100% { opacity: 0; }
+  0%, 12.1% { opacity: 0; }
+  13.6% { opacity: 1; }
+  16.2% { opacity: 0.85; }
+  19.6%, 100% { opacity: 0; }
 }
 
 /* Floating "PSA Certs" button: enters during Beat 3, tactile press on Beat 4 panel open */
 #psa-fab {
   opacity: 0;
   transform-origin: 896px 547px;
-  animation: fab-reveal 17.5s ease-out infinite;
+  animation: fab-reveal 15.5s ease-out infinite;
 }
 @keyframes fab-reveal {
-  0%, 28.8% { opacity: 0; transform: translate(0px, 8px) scale(1); }
-  32%, 35.4% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  36.15% { opacity: 1; transform: translate(0px, 0px) scale(0.93); }
-  36.9%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, 8px) scale(1); }
+  0%, 28.2% { opacity: 0; transform: translate(0px, 8px) scale(1); }
+  31.8%, 35.8% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  36.55% { opacity: 1; transform: translate(0px, 0px) scale(0.93); }
+  37.3%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, 8px) scale(1); }
 }
 
 /* Beat 4: Floating Slab Toolkit settings panel opens above PSA Certs, closes cleanly in Beat 5 */
 #psa-panel {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: panel-pop 17.5s ease-out infinite;
+  animation: panel-pop 15.5s ease-out infinite;
 }
 @keyframes panel-pop {
-  0%, 35.8% { opacity: 0; transform: translate(0px, 12px); }
-  38.6%, 52.4% { opacity: 1; transform: translate(0px, 0px); }
-  55%, 100% { opacity: 0; transform: translate(0px, 10px); }
+  0%, 36.2% { opacity: 0; transform: translate(0px, 12px); }
+  39.4%, 54.6% { opacity: 1; transform: translate(0px, 0px); }
+  57.5%, 100% { opacity: 0; transform: translate(0px, 10px); }
 }
 
 /* Beat 4: PSA from input focus, placeholder hide, stepped typing reveal & caret */
 .input-from-focus {
   opacity: 0;
-  animation: from-focus 17.5s linear infinite;
+  animation: from-focus 15.5s linear infinite;
 }
 @keyframes from-focus {
-  0%, 38.9% { opacity: 0; }
-  39.4%, 44.75% { opacity: 1; }
-  45.15%, 100% { opacity: 0; }
+  0%, 39.8% { opacity: 0; }
+  40.3%, 46.25% { opacity: 1; }
+  46.65%, 100% { opacity: 0; }
 }
 .input-from-ph {
   opacity: 1;
-  animation: from-ph 17.5s step-end infinite;
+  animation: from-ph 15.5s step-end infinite;
 }
 @keyframes from-ph {
-  0%, 39.4% { opacity: 1; }
-  39.48%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 40.3% { opacity: 1; }
+  40.38%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .input-from-val {
   opacity: 0;
-  animation: from-val 17.5s step-end infinite;
+  animation: from-val 15.5s step-end infinite;
 }
 @keyframes from-val {
-  0%, 39.4% { opacity: 0; }
-  39.48%, 97.15% { opacity: 1; }
-  97.3%, 100% { opacity: 0; }
+  0%, 40.3% { opacity: 0; }
+  40.38%, 96.95% { opacity: 1; }
+  97.1%, 100% { opacity: 0; }
 }
 .input-from-mask {
   transform-origin: 0px 0px;
-  animation: from-type 17.5s linear infinite;
+  animation: from-type 15.5s linear infinite;
 }
 @keyframes from-type {
-  0%, 39.4% {
+  0%, 40.3% {
     transform: translate(0px, 0px);
     animation-timing-function: steps(9, end);
   }
-  44.4%, 97.15% {
+  45.9%, 96.95% {
     transform: translate(67.68px, 0px);
     animation-timing-function: step-end;
   }
-  97.3%, 100% {
+  97.1%, 100% {
     transform: translate(0px, 0px);
   }
 }
 .input-from-caret {
   opacity: 0;
-  animation: from-caret 17.5s linear infinite;
+  animation: from-caret 15.5s linear infinite;
 }
 @keyframes from-caret {
-  0%, 39% { opacity: 0; }
-  39.4%, 44.65% { opacity: 1; }
-  44.9%, 100% { opacity: 0; }
+  0%, 39.9% { opacity: 0; }
+  40.3%, 46.15% { opacity: 1; }
+  46.4%, 100% { opacity: 0; }
 }
 
 /* Beat 4: PSA to input focus, placeholder hide, stepped typing reveal & caret */
 .input-to-focus {
   opacity: 0;
-  animation: to-focus 17.5s linear infinite;
+  animation: to-focus 15.5s linear infinite;
 }
 @keyframes to-focus {
-  0%, 44.7% { opacity: 0; }
-  45.2%, 50.65% { opacity: 1; }
-  51.1%, 100% { opacity: 0; }
+  0%, 46.3% { opacity: 0; }
+  46.8%, 52.85% { opacity: 1; }
+  53.3%, 100% { opacity: 0; }
 }
 .input-to-ph {
   opacity: 1;
-  animation: to-ph 17.5s step-end infinite;
+  animation: to-ph 15.5s step-end infinite;
 }
 @keyframes to-ph {
-  0%, 45.2% { opacity: 1; }
-  45.28%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 46.8% { opacity: 1; }
+  46.88%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .input-to-val {
   opacity: 0;
-  animation: to-val 17.5s step-end infinite;
+  animation: to-val 15.5s step-end infinite;
 }
 @keyframes to-val {
-  0%, 45.2% { opacity: 0; }
-  45.28%, 97.15% { opacity: 1; }
-  97.3%, 100% { opacity: 0; }
+  0%, 46.8% { opacity: 0; }
+  46.88%, 96.95% { opacity: 1; }
+  97.1%, 100% { opacity: 0; }
 }
 .input-to-mask {
   transform-origin: 0px 0px;
-  animation: to-type 17.5s linear infinite;
+  animation: to-type 15.5s linear infinite;
 }
 @keyframes to-type {
-  0%, 45.2% {
+  0%, 46.8% {
     transform: translate(0px, 0px);
     animation-timing-function: steps(9, end);
   }
-  50.2%, 97.15% {
+  52.4%, 96.95% {
     transform: translate(67.68px, 0px);
     animation-timing-function: step-end;
   }
-  97.3%, 100% {
+  97.1%, 100% {
     transform: translate(0px, 0px);
   }
 }
 .input-to-caret {
   opacity: 0;
-  animation: to-caret 17.5s linear infinite;
+  animation: to-caret 15.5s linear infinite;
 }
 @keyframes to-caret {
-  0%, 44.8% { opacity: 0; }
-  45.2%, 50.5% { opacity: 1; }
-  50.75%, 100% { opacity: 0; }
+  0%, 46.4% { opacity: 0; }
+  46.8%, 52.7% { opacity: 1; }
+  52.95%, 100% { opacity: 0; }
 }
 
 /* Sub-header active filter pill appears cleanly when range filter applies in Beat 5 */
 #header-range-pill {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: range-pill-in 17.5s ease-out infinite;
+  animation: range-pill-in 15.5s ease-out infinite;
 }
 @keyframes range-pill-in {
-  0%, 51% { opacity: 0; transform: translate(0px, -3px); }
-  53%, 97.15% { opacity: 1; transform: translate(0px, 0px); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -3px); }
+  0%, 53.2% { opacity: 0; transform: translate(0px, -3px); }
+  55.2%, 96.95% { opacity: 1; transform: translate(0px, 0px); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -3px); }
 }
 
 /* Seamless crossfade curtain for clean loop back to Beat 1 */
 #loop-veil {
   opacity: 0;
   pointer-events: none;
-  animation: loop-crossfade 17.5s ease-in-out infinite;
+  animation: loop-crossfade 15.5s ease-in-out infinite;
 }
 @keyframes loop-crossfade {
-  0%, 94.5% { opacity: 0; }
-  96.8%, 97.8% { opacity: 1; }
+  0%, 94% { opacity: 0; }
+  96.6%, 97.6% { opacity: 1; }
   100% { opacity: 0; }
 }
 
 
 @keyframes c0-scan-out {
-  0%, 24% { opacity: 1; }
-  24.45%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 23% { opacity: 1; }
+  23.45%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-0-badge-scan {
-  animation: c0-scan-out 17.5s linear infinite;
+  animation: c0-scan-out 15.5s linear infinite;
 }
 
 @keyframes c0-blue-badge {
-  0%, 24.45% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  25.35% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  26.35%, 51% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  51.45%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 23.45% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  24.35% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  25.35%, 53.2% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  53.65%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-0-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c0-blue-badge 17.5s ease-out infinite;
+  animation: c0-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c0-final-badge {
-  0%, 51.45% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  52.35% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  53.35%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 53.65% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  54.55% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  55.55%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-0-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c0-final-badge 17.5s ease-out infinite;
+  animation: c0-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c0-dim {
-  0%, 51% { opacity: 1; filter: grayscale(0%); }
-  54.1%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 53.2% { opacity: 1; filter: grayscale(0%); }
+  56.3%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-0-body {
-  animation: c0-dim 17.5s ease-out infinite;
+  animation: c0-dim 15.5s ease-out infinite;
 }
 
 @keyframes c1-scan-out {
-  0%, 11.8% { opacity: 1; }
-  12.25%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 13.2% { opacity: 1; }
+  13.65%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-1-badge-scan {
-  animation: c1-scan-out 17.5s linear infinite;
+  animation: c1-scan-out 15.5s linear infinite;
 }
 
 @keyframes c1-blue-badge {
-  0%, 12.25% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  13.15% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  14.15%, 51% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  51.45%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 13.65% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  14.55% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  15.55%, 53.2% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  53.65%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-1-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c1-blue-badge 17.5s ease-out infinite;
+  animation: c1-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c1-final-badge {
-  0%, 51.45% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  52.35% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  53.35%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 53.65% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  54.55% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  55.55%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-1-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c1-final-badge 17.5s ease-out infinite;
+  animation: c1-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c2-scan-out {
-  0%, 25.15% { opacity: 1; }
-  25.6%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 24.25% { opacity: 1; }
+  24.7%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-2-badge-scan {
-  animation: c2-scan-out 17.5s linear infinite;
+  animation: c2-scan-out 15.5s linear infinite;
 }
 
 @keyframes c2-blue-badge {
-  0%, 25.6% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  26.5% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  27.5%, 51.56% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  52.01%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 24.7% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  25.6% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  26.6%, 53.76% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  54.21%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-2-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c2-blue-badge 17.5s ease-out infinite;
+  animation: c2-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c2-final-badge {
-  0%, 52.01% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  52.91% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  53.91%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 54.21% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  55.11% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  56.11%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-2-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c2-final-badge 17.5s ease-out infinite;
+  animation: c2-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c2-dim {
-  0%, 51.56% { opacity: 1; filter: grayscale(0%); }
-  54.66%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 53.76% { opacity: 1; filter: grayscale(0%); }
+  56.86%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-2-body {
-  animation: c2-dim 17.5s ease-out infinite;
+  animation: c2-dim 15.5s ease-out infinite;
 }
 
 @keyframes c3-scan-out {
-  0%, 27.45% { opacity: 1; }
-  27.9%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 26.75% { opacity: 1; }
+  27.2%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-3-badge-scan {
-  animation: c3-scan-out 17.5s linear infinite;
+  animation: c3-scan-out 15.5s linear infinite;
 }
 
 @keyframes c3-blue-badge {
-  0%, 27.9% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  28.8% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  29.8%, 51.84% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  52.29%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 27.2% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  28.1% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  29.1%, 54.04% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  54.49%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-3-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c3-blue-badge 17.5s ease-out infinite;
+  animation: c3-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c3-final-badge {
-  0%, 52.29% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  53.19% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  54.19%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 54.49% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  55.39% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  56.39%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-3-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c3-final-badge 17.5s ease-out infinite;
+  animation: c3-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c3-dim {
-  0%, 51.84% { opacity: 1; filter: grayscale(0%); }
-  54.94%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 54.04% { opacity: 1; filter: grayscale(0%); }
+  57.14%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-3-body {
-  animation: c3-dim 17.5s ease-out infinite;
+  animation: c3-dim 15.5s ease-out infinite;
 }
 
 @keyframes c4-scan-out {
-  0%, 26.3% { opacity: 1; }
-  26.75%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 25.5% { opacity: 1; }
+  25.95%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-4-badge-scan {
-  animation: c4-scan-out 17.5s linear infinite;
+  animation: c4-scan-out 15.5s linear infinite;
 }
 
 @keyframes c4-blue-badge {
-  0%, 26.75% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  27.65% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  28.65%, 51.35% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  51.8%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 25.95% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  26.85% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  27.85%, 53.55% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  54%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-4-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c4-blue-badge 17.5s ease-out infinite;
+  animation: c4-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c4-final-badge {
-  0%, 51.8% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  52.7% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  53.7%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 54% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  54.9% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  55.9%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-4-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c4-final-badge 17.5s ease-out infinite;
+  animation: c4-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c4-dim {
-  0%, 51.35% { opacity: 1; filter: grayscale(0%); }
-  54.45%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 53.55% { opacity: 1; filter: grayscale(0%); }
+  56.65%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-4-body {
-  animation: c4-dim 17.5s ease-out infinite;
+  animation: c4-dim 15.5s ease-out infinite;
 }
 
 @keyframes c5-scan-out {
-  0%, 28.6% { opacity: 1; }
-  29.05%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 28% { opacity: 1; }
+  28.45%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-5-badge-scan {
-  animation: c5-scan-out 17.5s linear infinite;
+  animation: c5-scan-out 15.5s linear infinite;
 }
 
 @keyframes c5-nocert-badge {
-  0%, 29.05% { opacity: 0; transform: translate(0px, -2px) scale(0.93); }
-  29.95% { opacity: 1; transform: translate(0px, 0px) scale(1.03); }
-  30.95%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.93); }
+  0%, 28.45% { opacity: 0; transform: translate(0px, -2px) scale(0.93); }
+  29.35% { opacity: 1; transform: translate(0px, 0px) scale(1.03); }
+  30.35%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.93); }
 }
 .card-5-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c5-nocert-badge 17.5s ease-out infinite;
+  animation: c5-nocert-badge 15.5s ease-out infinite;
 }
 @keyframes c5-dim {
-  0%, 29.05% { opacity: 1; filter: grayscale(0%); }
-  31.35%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 28.45% { opacity: 1; filter: grayscale(0%); }
+  30.75%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-5-body {
-  animation: c5-dim 17.5s ease-out infinite;
+  animation: c5-dim 15.5s ease-out infinite;
 }
 
 @keyframes c6-scan-out {
-  0%, 29.75% { opacity: 1; }
-  30.2%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 29.25% { opacity: 1; }
+  29.7%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-6-badge-scan {
-  animation: c6-scan-out 17.5s linear infinite;
+  animation: c6-scan-out 15.5s linear infinite;
 }
 
 @keyframes c6-blue-badge {
-  0%, 30.2% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  31.1% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  32.1%, 51.91% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  52.36%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 29.7% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  30.6% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  31.6%, 54.11% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  54.56%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-6-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c6-blue-badge 17.5s ease-out infinite;
+  animation: c6-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c6-final-badge {
-  0%, 52.36% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  53.26% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  54.26%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 54.56% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  55.46% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  56.46%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-6-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c6-final-badge 17.5s ease-out infinite;
+  animation: c6-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c7-scan-out {
-  0%, 30.9% { opacity: 1; }
-  31.35%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 30.5% { opacity: 1; }
+  30.95%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-7-badge-scan {
-  animation: c7-scan-out 17.5s linear infinite;
+  animation: c7-scan-out 15.5s linear infinite;
 }
 
 @keyframes c7-blue-badge {
-  0%, 31.35% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  32.25% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  33.25%, 52.19% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  52.64%, 97.15% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 30.95% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  31.85% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  32.85%, 54.39% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  54.84%, 96.95% { opacity: 0; transform: translate(0px, 0px) scale(0.96); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-7-badge-blue {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c7-blue-badge 17.5s ease-out infinite;
+  animation: c7-blue-badge 15.5s ease-out infinite;
 }
 
 @keyframes c7-final-badge {
-  0%, 52.64% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  53.54% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  54.54%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 54.84% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  55.74% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  56.74%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-7-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c7-final-badge 17.5s ease-out infinite;
+  animation: c7-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c7-dim {
-  0%, 52.19% { opacity: 1; filter: grayscale(0%); }
-  55.29%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 54.39% { opacity: 1; filter: grayscale(0%); }
+  57.49%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-7-body {
-  animation: c7-dim 17.5s ease-out infinite;
+  animation: c7-dim 15.5s ease-out infinite;
 }
 
 @keyframes c8-scan-out {
-  0%, 69.5% { opacity: 1; }
-  69.95%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 68.5% { opacity: 1; }
+  68.95%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-8-badge-scan {
-  animation: c8-scan-out 17.5s linear infinite;
+  animation: c8-scan-out 15.5s linear infinite;
 }
 @keyframes c8-final-badge {
-  0%, 69.95% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  70.85% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  71.85%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 68.95% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  69.85% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  70.85%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-8-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c8-final-badge 17.5s ease-out infinite;
+  animation: c8-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c8-dim {
-  0%, 69.95% { opacity: 1; filter: grayscale(0%); }
-  72.3%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 68.95% { opacity: 1; filter: grayscale(0%); }
+  71.3%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-8-body {
-  animation: c8-dim 17.5s ease-out infinite;
+  animation: c8-dim 15.5s ease-out infinite;
 }
 
 @keyframes c9-scan-out {
-  0%, 71.05% { opacity: 1; }
-  71.5%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 69.95% { opacity: 1; }
+  70.4%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-9-badge-scan {
-  animation: c9-scan-out 17.5s linear infinite;
+  animation: c9-scan-out 15.5s linear infinite;
 }
 @keyframes c9-final-badge {
-  0%, 71.5% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  72.4% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  73.4%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 70.4% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  71.3% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  72.3%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-9-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c9-final-badge 17.5s ease-out infinite;
+  animation: c9-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c10-scan-out {
-  0%, 72.6% { opacity: 1; }
-  73.05%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 71.4% { opacity: 1; }
+  71.85%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-10-badge-scan {
-  animation: c10-scan-out 17.5s linear infinite;
+  animation: c10-scan-out 15.5s linear infinite;
 }
 @keyframes c10-final-badge {
-  0%, 73.05% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  73.95% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  74.95%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 71.85% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  72.75% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  73.75%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-10-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c10-final-badge 17.5s ease-out infinite;
+  animation: c10-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c10-dim {
-  0%, 73.05% { opacity: 1; filter: grayscale(0%); }
-  75.4%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 71.85% { opacity: 1; filter: grayscale(0%); }
+  74.2%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-10-body {
-  animation: c10-dim 17.5s ease-out infinite;
+  animation: c10-dim 15.5s ease-out infinite;
 }
 
 @keyframes c11-scan-out {
-  0%, 74.15% { opacity: 1; }
-  74.6%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 72.85% { opacity: 1; }
+  73.3%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-11-badge-scan {
-  animation: c11-scan-out 17.5s linear infinite;
+  animation: c11-scan-out 15.5s linear infinite;
 }
 @keyframes c11-final-badge {
-  0%, 74.6% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  75.5% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  76.5%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 73.3% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  74.2% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  75.2%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-11-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c11-final-badge 17.5s ease-out infinite;
+  animation: c11-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c11-dim {
-  0%, 74.6% { opacity: 1; filter: grayscale(0%); }
-  76.95%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 73.3% { opacity: 1; filter: grayscale(0%); }
+  75.65%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-11-body {
-  animation: c11-dim 17.5s ease-out infinite;
+  animation: c11-dim 15.5s ease-out infinite;
 }
 
 @keyframes c12-scan-out {
-  0%, 75.7% { opacity: 1; }
-  76.15%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 74.3% { opacity: 1; }
+  74.75%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-12-badge-scan {
-  animation: c12-scan-out 17.5s linear infinite;
+  animation: c12-scan-out 15.5s linear infinite;
 }
 @keyframes c12-final-badge {
-  0%, 76.15% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  77.05% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  78.05%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 74.75% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  75.65% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  76.65%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-12-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c12-final-badge 17.5s ease-out infinite;
+  animation: c12-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c12-dim {
-  0%, 76.15% { opacity: 1; filter: grayscale(0%); }
-  78.5%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 74.75% { opacity: 1; filter: grayscale(0%); }
+  77.1%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-12-body {
-  animation: c12-dim 17.5s ease-out infinite;
+  animation: c12-dim 15.5s ease-out infinite;
 }
 
 @keyframes c13-scan-out {
-  0%, 77.25% { opacity: 1; }
-  77.7%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 75.75% { opacity: 1; }
+  76.2%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-13-badge-scan {
-  animation: c13-scan-out 17.5s linear infinite;
+  animation: c13-scan-out 15.5s linear infinite;
 }
 @keyframes c13-final-badge {
-  0%, 77.7% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  78.6% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  79.6%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 76.2% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  77.1% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  78.1%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-13-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c13-final-badge 17.5s ease-out infinite;
+  animation: c13-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c13-dim {
-  0%, 77.7% { opacity: 1; filter: grayscale(0%); }
-  80.05%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 76.2% { opacity: 1; filter: grayscale(0%); }
+  78.55%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-13-body {
-  animation: c13-dim 17.5s ease-out infinite;
+  animation: c13-dim 15.5s ease-out infinite;
 }
 
 @keyframes c14-scan-out {
-  0%, 78.8% { opacity: 1; }
-  79.25%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 77.2% { opacity: 1; }
+  77.65%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-14-badge-scan {
-  animation: c14-scan-out 17.5s linear infinite;
+  animation: c14-scan-out 15.5s linear infinite;
 }
 @keyframes c14-final-badge {
-  0%, 79.25% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  80.15% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  81.15%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 77.65% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  78.55% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  79.55%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-14-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c14-final-badge 17.5s ease-out infinite;
+  animation: c14-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c15-scan-out {
-  0%, 80.35% { opacity: 1; }
-  80.8%, 97.15% { opacity: 0; }
-  97.3%, 100% { opacity: 1; }
+  0%, 78.65% { opacity: 1; }
+  79.1%, 96.95% { opacity: 0; }
+  97.1%, 100% { opacity: 1; }
 }
 .card-15-badge-scan {
-  animation: c15-scan-out 17.5s linear infinite;
+  animation: c15-scan-out 15.5s linear infinite;
 }
 @keyframes c15-final-badge {
-  0%, 80.8% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
-  81.7% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
-  82.7%, 97.15% { opacity: 1; transform: translate(0px, 0px) scale(1); }
-  97.3%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  0%, 79.1% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
+  80% { opacity: 1; transform: translate(0px, 0px) scale(1.04); }
+  81%, 96.95% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  97.1%, 100% { opacity: 0; transform: translate(0px, -2px) scale(0.92); }
 }
 .card-15-badge-final {
   opacity: 0;
   transform-origin: 0px 0px;
-  animation: c15-final-badge 17.5s ease-out infinite;
+  animation: c15-final-badge 15.5s ease-out infinite;
 }
 
 @keyframes c15-dim {
-  0%, 80.8% { opacity: 1; filter: grayscale(0%); }
-  83.15%, 97.15% { opacity: 0.3; filter: grayscale(65%); }
-  97.3%, 100% { opacity: 1; filter: grayscale(0%); }
+  0%, 79.1% { opacity: 1; filter: grayscale(0%); }
+  81.45%, 96.95% { opacity: 0.3; filter: grayscale(65%); }
+  97.1%, 100% { opacity: 1; filter: grayscale(0%); }
 }
 .card-15-body {
-  animation: c15-dim 17.5s ease-out infinite;
+  animation: c15-dim 15.5s ease-out infinite;
 }
 ]]></style>
 
