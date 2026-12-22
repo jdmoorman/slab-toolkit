@@ -5517,7 +5517,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     };
     window.addEventListener('pointermove', (e) => {
       if (loupeDragging || e.pointerType === 'touch') return;
-      if (e.target && typeof e.target.closest === 'function' && e.target.closest('#psa-cf-lb-hud, #psa-cf-psa-bar')) {
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('#psa-cf-lb-hud, #psa-cf-psa-bar, #psa-cf-mkt-pop, #psa-cf-panel')) {
         clearAllHovers();
         hideCenteringLoupe('hover');
         return;
@@ -5535,7 +5535,9 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
         if (targetImg && !isLoupeTargetVisible(targetImg)) continue;
         const r = t.getRect ? t.getRect() : t.svg.getBoundingClientRect();
         if (!r || !r.width || !r.height) continue;
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) continue;
+        const right = typeof r.right === 'number' ? r.right : r.left + r.width;
+        const bottom = typeof r.bottom === 'number' ? r.bottom : r.top + r.height;
+        if (e.clientX < r.left || e.clientX > right || e.clientY < r.top || e.clientY > bottom) continue;
         const p = {
           x: ((e.clientX - r.left) / r.width) * t.state.width,
           y: ((e.clientY - r.top) / r.height) * t.state.height,
@@ -5556,6 +5558,11 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       } else {
         hideCenteringLoupe('hover');
       }
+    }, { capture: true, passive: true });
+    window.addEventListener('scroll', () => {
+      if (loupeDragging) return;
+      clearAllHovers();
+      hideCenteringLoupe('hover');
     }, { capture: true, passive: true });
     if (document && typeof document.addEventListener === 'function') {
       document.addEventListener('mouseleave', () => { clearAllHovers(); hideCenteringLoupe('hover'); });
@@ -6008,23 +6015,27 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     const getPaintedImgRect = (img) => {
       const r = img.getBoundingClientRect();
       if (!r.width || !r.height) return null;
+      const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
       const nw = img.naturalWidth || 0;
       const nh = img.naturalHeight || 0;
       const fit = getComputedStyle(img).objectFit;
       if (!nw || !nh || !fit || fit === 'fill' || fit === 'none') {
-        return { left: r.left, top: r.top, width: r.width, height: r.height };
+        return box(r.left, r.top, r.width, r.height);
+      }
+      if (fit === 'scale-down' && nw <= r.width && nh <= r.height) {
+        return box(r.left + (r.width - nw) / 2, r.top + (r.height - nh) / 2, nw, nh);
       }
       const imgAspect = nw / nh;
       const boxAspect = r.width / r.height;
       if (fit === 'contain' || fit === 'scale-down') {
         if (imgAspect > boxAspect) {
           const h = r.width / imgAspect;
-          return { left: r.left, top: r.top + (r.height - h) / 2, width: r.width, height: h };
+          return box(r.left, r.top + (r.height - h) / 2, r.width, h);
         }
         const w = r.height * imgAspect;
-        return { left: r.left + (r.width - w) / 2, top: r.top, width: w, height: r.height };
+        return box(r.left + (r.width - w) / 2, r.top, w, r.height);
       }
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
+      return box(r.left, r.top, r.width, r.height);
     };
 
     const cleanupLightbox = () => {
