@@ -33,32 +33,20 @@ The userscript bundle lives at:
 
 ### Source layout
 
-| Path | Responsibility |
+| Directory | Responsibility |
 |---|---|
-| `src/meta.txt` | Userscript metadata block (`@match`, `@grant`, `@connect`, `@require`, update URLs) |
-| `src/index.js` | Page router (eBay Search/Watchlist, `/itm/*`, PSA cert pages, Card Ladder) |
-| `src/features.js` | Compile-time feature flags (`__FEATURE_CL_*__`, stripped from production builds via DCE) |
-| `src/config.js` | Constants, grader definitions, cert/URL parsers, and Card Ladder URL builders |
-| `src/network.js` | `GM.xmlHttpRequest` / `fetchWithTimeout` wrappers, buffer helpers, and SHA-256 checks |
-| `src/storage.js` | `GM`/`localStorage` persistence, IndexedDB decoder cache, queues, and shared runtime state |
-| `src/ui/dom.js` | Trusted-Types-safe DOM/SVG helpers (`el`, `svgEl`) and injected CSS |
-| `src/image/kernels.js` | Pure-JS pixel kernels (Lanczos-3 resample, 1D/2D unsharp, label detection, quiet-zone crop) |
-| `src/barcode/pipeline.js` | Per-grader barcode/QR scan pipeline (`PSA`, `CGC`, `TAG`, `ACE`) with 2×/3× Lanczos re-verification |
-| `src/barcode/worker.js` | Persistent Blob Web Worker host + automatic main-thread fallback |
-| `src/ebay/dom.js` | eBay card discovery, title/item-specifics grader & cert parsing, and gallery image extraction |
-| `src/ebay/ui.js` | Listing badges, floating `PSA Certs` panel, appearance scaling, and mobile touch reveal |
-| `src/ebay/scanner.js` | Viewport-aware search & Watchlist scanner, deep-scan queue, and cross-tab viewed sync |
-| `src/ebay/item-page.js` | Single-listing (`/itm/*`) cert scanner and badge injection |
-| `src/market/api.js` | eBay Price Guide, population report, and per-grade recent sales API client |
-| `src/market/popover.js` | Market Insights popover, expandable recent-sale drawers, and Card Ladder links |
-| `src/cardladder/page.js` | Card Ladder Pro auto-navigation to full-page Population Report |
-| `src/cardladder/collection-scanner.js` | Experimental Card Ladder `/collection` Cert CSV batch slab scanner (feature-flagged) |
-| `src/cardladder/quick-comps-scanner.js` | Experimental Card Ladder `/sales-history` Quick Comps slab scanner (feature-flagged) |
-| `src/scanner/*` | Experimental Shadow DOM multi-slab camera/video scanner modules (feature-flagged) |
-| `src/centering/engine.js` | Pure-JS front & back slab/card border detection and centering analysis |
-| `src/psa/cert-page.js` | PSA cert page full-res upgrade, inline/lightbox centering overlays, and zoom loupe |
-| `scripts/build.mjs` | `esbuild` IIFE bundler (`src/` + `src/meta.txt` → `slab-toolkit.user.js`) and `--check` guard |
-| `scripts/generate-demo.mjs` | Reproducible generator for the [`assets/demo.svg`](assets/demo.svg) README animation |
+| `src/` | Entry router (`index.js`), userscript metadata (`meta.txt`), config, flags, network, and storage |
+| `src/barcode/` | Multi-grader barcode/QR pipelines and persistent Blob Web Worker decoder host |
+| `src/image/` | Pure-JS pixel kernels (Lanczos-3 resample, unsharp, label detection, quiet-zone crop) |
+| `src/ebay/` | eBay search, Watchlist, and `/itm/*` scanners, badges, and settings panel |
+| `src/market/` | On-click eBay Price Guide, population report, and recent sales popover |
+| `src/centering/` | Pure-JS front & back slab/card border detection and centering analysis |
+| `src/psa/` | PSA cert page full-res upgrade, hover zoom loupe, and optional centering overlays |
+| `src/cardladder/` | Card Ladder Population Report auto-navigation and experimental batch scanners |
+| `src/scanner/` | Experimental multi-slab camera/video scanner modules (feature-flagged) |
+| `src/ui/` | Trusted-Types-safe DOM/SVG builders and injected CSS |
+| `scripts/` | `esbuild` bundler (`build.mjs`) and README demo generator (`generate-demo.mjs`) |
+| `test/` | Built-in `node:test` unit and offline WASM decoding test suite |
 
 ### Workflow (Node 22+)
 
