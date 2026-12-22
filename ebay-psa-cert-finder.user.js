@@ -571,7 +571,19 @@
     const webpUrl = imgUrl(imgId, 'webp');
     try {
       const img = await loadImg(webpUrl);
-      if (canReadPixels(img, webpUrl)) {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bmp = await createImageBitmap(img);
+          img.src = '';
+          if (canReadPixels(bmp, webpUrl)) {
+            return { src: bmp, w: bmp.width, h: bmp.height, release: () => bmp.close && bmp.close() };
+          }
+          if (bmp.close) bmp.close();
+        } catch {
+          // Fall back to direct <img> readback below if createImageBitmap is rejected.
+        }
+      }
+      if (img.src && canReadPixels(img, webpUrl)) {
         return { src: img, w: img.naturalWidth, h: img.naturalHeight, release: () => { img.src = ''; } };
       }
       img.src = '';
@@ -1094,6 +1106,27 @@
     return out;
   }
 
+  let lastScrollAt = 0;
+  const SCROLL_YIELD_WINDOW_MS = 180;
+  const SCROLL_PAUSE_MS = 32;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('scroll', () => { lastScrollAt = Date.now(); }, { passive: true });
+  }
+
+  /** Yield cleanly between decode passes, pausing briefly during active scrolling to keep frames smooth. */
+  function yieldDecode() {
+    if (lastScrollAt > 0 && Date.now() - lastScrollAt < SCROLL_YIELD_WINDOW_MS) {
+      if (typeof requestAnimationFrame === 'function') {
+        return new Promise((r) => requestAnimationFrame(() => setTimeout(r, SCROLL_PAUSE_MS)));
+      }
+      return sleep(SCROLL_PAUSE_MS);
+    }
+    if (typeof scheduler !== 'undefined' && scheduler && typeof scheduler.yield === 'function') {
+      return scheduler.yield();
+    }
+    return sleep(0);
+  }
+
   async function scanCgcBarcode(dec, src, W, H) {
     const top = { x: 0, y: 0, w: W, h: Math.round(H * 0.42) };
     const topLeft = { x: 0, y: 0, w: Math.round(W * 0.72), h: Math.round(H * 0.42) };
@@ -1107,21 +1140,21 @@
       const certs = extract(await dec.read(topImg, extra));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     const topSharp = unsharp1D(topImg, 1.5, false, 1);
     for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
       const certs = extract(await dec.read(topSharp, extra));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     // 2. Back-of-slab QR pass at native 1x (~5ms; CGC QRs sit top-center or top-right on the back).
     for (const binarizer of ['LocalAverage', 'GlobalHistogram']) {
       const certs = extract(await dec.read(topImg, { ...qrOpts, binarizer }));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     // 3. CGC black-label quiet-zone crop (strips tight black left border and adds clean white quiet zone).
     const qz = cgcQuietZoneCrop(topImg);
@@ -1130,7 +1163,7 @@
         const certs = extract(await dec.read(qz, extra));
         if (certs.length) return certs;
       }
-      await sleep(0);
+      await yieldDecode();
 
       let dw = qz.width * 2;
       let dh = qz.height * 2;
@@ -1142,7 +1175,7 @@
           const certs = extract(await dec.read(imgData, extra));
           if (certs.length) return certs;
         }
-        await sleep(0);
+        await yieldDecode();
       }
     }
 
@@ -1152,7 +1185,7 @@
       const certs = extract(await dec.read(tl2x, extra));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     const top2x = grab(src, top, 2, true);
     for (const getImg of [() => top2x, () => unsharp(top2x, 1.5)]) {
@@ -1161,7 +1194,7 @@
         const certs = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
         if (certs.length) return certs;
       }
-      await sleep(0);
+      await yieldDecode();
     }
 
     const fullData = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
@@ -1181,14 +1214,14 @@
       const certs = extract(await dec.read(topImg, extra));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     const topSharp = unsharp1D(topImg, 1.5, false, 1);
     for (const extra of [base, { ...base, binarizer: 'FixedThreshold' }]) {
       const certs = extract(await dec.read(topSharp, extra));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     // 2. Back-of-slab QR pass at native 1x (~5ms; ACE QRs sit top-left on the back).
     const tl1x = grab(src, topLeft, 1, false);
@@ -1196,7 +1229,7 @@
       const certs = extract(await dec.read(tl1x, { ...qrOpts, binarizer }));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     // 3. Upscaled top-left 2x Lanczos + strong 1D unsharp (restores narrow 1.1px/module Code 39 gaps) + back QR.
     const tl2x = grab(src, topLeft, 2, true);
@@ -1206,7 +1239,7 @@
         const certs = extract(await dec.read(imgData, extra));
         if (certs.length) return certs;
       }
-      await sleep(0);
+      await yieldDecode();
     }
 
     for (const getImg of [() => tl2x, () => unsharp(tl2x, 1.5)]) {
@@ -1215,7 +1248,7 @@
         const certs = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
         if (certs.length) return certs;
       }
-      await sleep(0);
+      await yieldDecode();
     }
 
     const fullData = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
@@ -1234,7 +1267,7 @@
       const certs = extract(await dec.read(nativeData, { ...base, tryInvert: true, binarizer }));
       if (certs.length) return certs;
     }
-    await sleep(0);
+    await yieldDecode();
 
     // TAG slabs etch frosted white QR codes on clear acrylic, so bright modules bloom wider than dark gaps.
     // Inverted power curves (1 - (L/255)^exp) shrink white bloom back to 1:1 module width and invert to black-on-white.
@@ -1252,7 +1285,7 @@
             if (certs.length) return certs;
           }
         }
-        await sleep(0);
+        await yieldDecode();
       }
     }
 
@@ -1264,7 +1297,7 @@
         const certs = extract(await dec.read(invGamma(sharpData, exp), { ...base, tryInvert: false, binarizer: 'LocalAverage' }));
         if (certs.length) return certs;
       }
-      await sleep(0);
+      await yieldDecode();
     }
     return [];
   }
@@ -1360,7 +1393,7 @@
     for (const getImg of [() => topColor, () => redChannel(topColor), () => unsharp1D(topColor, 1.5, true)]) {
       const hit = await readAndExtract(getImg(), top, 1);
       if (hit) return hit;
-      await sleep(0); // let the page breathe between attempts
+      await yieldDecode(); // let the page breathe between attempts
     }
 
     // 2. Red-border label crop (fast ~8ms at 1x, then 2x Lanczos reused for 1D unsharp).
@@ -1374,7 +1407,7 @@
         const hit = await readAndExtract(label1x, label, 1, extra);
         if (hit) return hit;
       }
-      await sleep(0);
+      await yieldDecode();
 
       const label2x = grab(src, label, 2, true);
       for (const getImg of [() => label2x, () => unsharp1D(label2x, 1.5)]) {
@@ -1383,7 +1416,7 @@
           const hit = await readAndExtract(imgData, label, 2, extra);
           if (hit) return hit;
         }
-        await sleep(0);
+        await yieldDecode();
       }
     } else {
       const qr1x = grab(src, topRight, 1, false);
@@ -1391,19 +1424,19 @@
         const hit = extract(await dec.read(qr1x, { ...qrOpts, binarizer }));
         if (hit) return hit;
       }
-      await sleep(0);
+      await yieldDecode();
     }
 
     // 3. Medium-cost top-40% fallbacks (only reached by ~9% of listings).
     {
       const hit = await readAndExtract(unsharp1D(topColor, 3, true), top, 1);
       if (hit) return hit;
-      await sleep(0);
+      await yieldDecode();
     }
     for (const scale of [1.5, 1.25]) {
       const hit = await readAndExtract(grab(src, top, scale, true), top, scale);
       if (hit) return hit;
-      await sleep(0);
+      await yieldDecode();
     }
 
     // 4. Heavy specialist fallbacks (tight 9-digit front barcodes, or small/soft back-of-slab QRs).
@@ -1413,7 +1446,7 @@
         const hit = await readAndExtract(sharp3x, label, 3, extra);
         if (hit) return hit;
       }
-      await sleep(0);
+      await yieldDecode();
     } else {
       const qr2x = grab(src, topRight, 2, true);
       for (const getImg of [() => qr2x, () => unsharp(qr2x, 1.5)]) {
@@ -1422,7 +1455,7 @@
           const hit = extract(await dec.read(imgData, { ...qrOpts, binarizer }));
           if (hit) return hit;
         }
-        await sleep(0);
+        await yieldDecode();
       }
     }
 
@@ -1438,22 +1471,11 @@
     return null;
   }
 
-  /**
-   * Try progressively more expensive crops/scales until a cert barcode/QR is read.
-   * Runs enabled grader pipelines, prioritizing `hintGrader` when known from the title.
-   */
-  async function scanPhoto(imgId, hintGrader = null, allowed = settings.graders) {
-    const dec = await getDecoder();
-    const photo = await loadPhoto(imgId);
+  async function decodePhotoMainThread(dec, photo, order) {
     activeScans++;
     try {
       const W = photo.w;
       const H = photo.h;
-      const order = [];
-      if (hintGrader && allowed[hintGrader]) order.push(hintGrader);
-      for (const g of GRADERS) {
-        if (allowed[g.id] && !order.includes(g.id)) order.push(g.id);
-      }
       for (const g of order) {
         if (g === 'PSA') {
           const hit = await scanPsaBarcode(dec, photo.src, W, H);
@@ -1469,9 +1491,26 @@
       }
       return { g: null, c: [] };
     } finally {
-      photo.release();
       activeScans--;
       releaseWorkCanvas();
+    }
+  }
+
+  /**
+   * Try progressively more expensive crops/scales until a cert barcode/QR is read.
+   * Runs enabled grader pipelines, prioritizing `hintGrader` when known from the title.
+   */
+  async function scanPhoto(imgId, hintGrader = null, allowed = settings.graders) {
+    const order = [];
+    if (hintGrader && allowed[hintGrader]) order.push(hintGrader);
+    for (const g of GRADERS) {
+      if (allowed[g.id] && !order.includes(g.id)) order.push(g.id);
+    }
+    const [dec, photo] = await Promise.all([getDecoder(), loadPhoto(imgId)]);
+    try {
+      return await decodeQueue.run(() => decodePhotoMainThread(dec, photo, order));
+    } finally {
+      photo.release();
     }
   }
 
@@ -1698,21 +1737,23 @@
     let running = 0;
     const pump = () => {
       while (running < concurrency && jobs.length) {
-        const job = jobs.shift();
+        const { job, resolve, reject } = jobs.shift();
         running++;
         Promise.resolve()
           .then(job)
-          .catch((e) => warn('job failed', e))
+          .then(resolve, reject)
           .then(() => (gapMs > 0 ? sleep(gapMs) : undefined))
           .then(() => { running--; pump(); updatePanel(); });
       }
     };
     return {
-      push(job) { jobs.push(job); pump(); },
+      push(job) { jobs.push({ job, resolve: () => {}, reject: (e) => warn('job failed', e) }); pump(); },
+      run(job) { return new Promise((resolve, reject) => { jobs.push({ job, resolve, reject }); pump(); }); },
       get size() { return jobs.length + running; },
     };
   }
   const scanQueue = makeQueue(SCAN_CONCURRENCY);
+  const decodeQueue = makeQueue(1);
   const deepQueue = makeQueue(1, DEEP_GAP_MS);
 
   // ---------------------------------------------------------------------------
