@@ -24,7 +24,7 @@ The userscript bundle lives at:
 
 ## Features
 
-- **Market Insights (`$`)**: Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and expandable per-grade recent sales drawers.
+- **Market Insights (`$`)**: Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and recent sales.
 - **PSA Cert Page (`psacard.com/cert/*`)**: Hover over slab images for a centered zoom loupe by default. Enable **PSA centering guides** in settings for draggable centering guides that calculate `L/R` & `T/B` percentages and show the approximate PSA centering grade.
 
 ## Development, Building & Testing
