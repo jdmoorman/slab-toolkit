@@ -1,0 +1,32 @@
+// ==UserScript==
+// @name         eBay PSA Cert Finder
+// @namespace    https://github.com/jdmoorman/ebay-psa-cert-userscript
+// @version      0.10.0
+// @description  Reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.
+// @author       jdmoorman
+// @license      MIT
+// @match        https://www.ebay.com/sch/*
+// @match        https://www.ebay.com/b/*
+// @match        https://www.ebay.com/itm/*
+// @match        https://www.ebay.com/mye/myebay/watchlist*
+// @match        https://www.ebay.com/mye/myebay/v2/watchlist*
+// @match        https://www.ebay.com/myb/WatchList*
+// @match        https://www.psacard.com/cert/*
+// @match        https://www.psacard.com/*/cert/*
+// @match        https://app.cardladder.com/*
+// @require      https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js
+// @grant        GM.xmlHttpRequest
+// @grant        GM_xmlhttpRequest
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      cdn.jsdelivr.net
+// @connect      i.ebayimg.com
+// @connect      www.ebay.com
+// @connect      d1htnxwo4o0jhw.cloudfront.net
+// @run-at       document-idle
+// @noframes
+// @downloadURL  https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
+// @updateURL    https://raw.githubusercontent.com/jdmoorman/ebay-psa-cert-userscript/main/ebay-psa-cert-finder.user.js
+// ==/UserScript==

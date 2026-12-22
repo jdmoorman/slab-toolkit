@@ -1,0 +1,16 @@
+{
+  "name": "ebay-psa-cert-finder",
+  "version": "0.10.0",
+  "private": true,
+  "type": "module",
+  "description": "Userscript that reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:check": "node scripts/build.mjs --check",
+    "test": "node --test",
+    "verify": "npm run build:check && node --check ebay-psa-cert-finder.user.js && npm test"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
