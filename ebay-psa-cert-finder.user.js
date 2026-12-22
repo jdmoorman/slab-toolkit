@@ -271,12 +271,19 @@
   const hasGM4 = (fn) => typeof GM !== 'undefined' && GM && typeof GM[fn] === 'function';
 
   const store = {
+    async getRaw(key) {
+      try {
+        if (hasGM4('getValue')) return await GM.getValue(STORE_PREFIX + key);
+        if (typeof GM_getValue === 'function') return GM_getValue(STORE_PREFIX + key);
+        return localStorage.getItem(STORE_PREFIX + key);
+      } catch (e) {
+        warn('storage read failed', e);
+        return undefined;
+      }
+    },
     async get(key, fallback) {
       try {
-        let v;
-        if (hasGM4('getValue')) v = await GM.getValue(STORE_PREFIX + key);
-        else if (typeof GM_getValue === 'function') v = GM_getValue(STORE_PREFIX + key);
-        else v = localStorage.getItem(STORE_PREFIX + key);
+        const v = await store.getRaw(key);
         if (v === undefined || v === null) return fallback;
         return typeof v === 'string' ? JSON.parse(v) : v;
       } catch (e) {
@@ -1625,7 +1632,11 @@
       '#PicturePanel',
       '.vi-image-gallery',
     ].join(',');
-    doc.querySelectorAll(gallerySel).forEach((n) => add(imageIdsIn(n.outerHTML)));
+    const topLevel = [];
+    for (const n of doc.querySelectorAll(gallerySel)) {
+      if (!topLevel.some((anc) => anc.contains(n))) topLevel.push(n);
+    }
+    topLevel.forEach((n) => add(imageIdsIn(n.outerHTML)));
     doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
       try {
         const walk = (o) => {
@@ -1707,20 +1718,31 @@
   // ---------------------------------------------------------------------------
   // State
   // ---------------------------------------------------------------------------
+  const CACHE_EVICT_SLACK = 200;
+  const CACHE_SAVE_DEBOUNCE_MS = 4500;
+  const VIEWED_SAVE_DEBOUNCE_MS = 1500;
+
   let settings = { min: null, max: null, badgeScale: 1.5, borderPx: 4, englishOnly: false, dimViewed: false, graders: { ...DEFAULT_GRADERS } };
   let cache = {}; // itemId -> { c: certs[], s: source, i: imgId, t: time, d: deepDone }
   let viewed = {}; // itemId -> timestamp
   const recsById = new Map(); // itemId -> [rec]
   const elToRec = new WeakMap();
+  const anchorToCard = new WeakMap();
   const inflight = new Map(); // itemId -> 'scan' | 'deep'
 
   let saveTimer = null;
+  let saveIdleId = null;
+  let cacheDirty = false;
   function flushCache() {
-    if (!saveTimer) return;
-    clearTimeout(saveTimer);
-    saveTimer = null;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (saveIdleId != null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(saveIdleId);
+      saveIdleId = null;
+    }
+    if (!cacheDirty) return;
+    cacheDirty = false;
     const keys = Object.keys(cache);
-    if (keys.length > CACHE_MAX) {
+    if (keys.length > CACHE_MAX + CACHE_EVICT_SLACK) {
       keys
         .sort((a, b) => (cache[a].t || 0) - (cache[b].t || 0))
         .slice(0, keys.length - CACHE_MAX)
@@ -1738,26 +1760,88 @@
     return out;
   }
 
-  async function markViewed(itemId) {
+  const pendingViewed = new Map();
+  let viewedTimer = null;
+  let viewedIdleId = null;
+  let viewedFlushing = false;
+  let viewedUnloadWired = false;
+
+  async function flushViewed() {
+    if (viewedTimer) { clearTimeout(viewedTimer); viewedTimer = null; }
+    if (viewedIdleId != null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(viewedIdleId);
+      viewedIdleId = null;
+    }
+    if (!pendingViewed.size || viewedFlushing) return;
+    viewedFlushing = true;
+    const batch = new Map(pendingViewed);
+    pendingViewed.clear();
+    try {
+      const latest = loadCleanViewed(await store.get('viewed', {}));
+      Object.assign(viewed, latest);
+      for (const [id, ts] of batch) {
+        if (!(viewed[id] > ts)) viewed[id] = ts;
+      }
+      for (const [id, ts] of pendingViewed) {
+        if (!(viewed[id] > ts)) viewed[id] = ts;
+      }
+      const keys = Object.keys(viewed);
+      if (keys.length > VIEWED_MAX + CACHE_EVICT_SLACK) {
+        keys
+          .sort((a, b) => (viewed[a] || 0) - (viewed[b] || 0))
+          .slice(0, keys.length - VIEWED_MAX)
+          .forEach((k) => delete viewed[k]);
+      }
+      await store.set('viewed', viewed);
+    } finally {
+      viewedFlushing = false;
+      if (pendingViewed.size) flushViewed();
+    }
+  }
+
+  function markViewed(itemId) {
     if (!itemId) return;
     const now = Date.now();
     viewed[itemId] = now;
+    pendingViewed.set(itemId, now);
     (recsById.get(itemId) || []).forEach(render);
-    const latest = loadCleanViewed(await store.get('viewed', {}));
-    Object.assign(viewed, latest, { [itemId]: now });
-    const keys = Object.keys(viewed);
-    if (keys.length > VIEWED_MAX) {
-      keys
-        .sort((a, b) => (viewed[a] || 0) - (viewed[b] || 0))
-        .slice(0, keys.length - VIEWED_MAX)
-        .forEach((k) => delete viewed[k]);
+    if (!viewedUnloadWired) {
+      viewedUnloadWired = true;
+      window.addEventListener('pagehide', () => { flushViewed(); });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushViewed();
+      });
     }
-    await store.set('viewed', viewed);
+    if (viewedIdleId != null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(viewedIdleId);
+      viewedIdleId = null;
+    }
+    clearTimeout(viewedTimer);
+    viewedTimer = setTimeout(() => {
+      viewedTimer = null;
+      if (typeof requestIdleCallback === 'function') {
+        viewedIdleId = requestIdleCallback(() => { viewedIdleId = null; flushViewed(); }, { timeout: 1500 });
+      } else {
+        flushViewed();
+      }
+    }, VIEWED_SAVE_DEBOUNCE_MS);
   }
 
   function saveCacheSoon() {
+    cacheDirty = true;
+    if (saveIdleId != null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(saveIdleId);
+      saveIdleId = null;
+    }
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(flushCache, 1500);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      if (typeof requestIdleCallback === 'function') {
+        saveIdleId = requestIdleCallback(() => { saveIdleId = null; flushCache(); }, { timeout: 2000 });
+      } else {
+        flushCache();
+      }
+    }, CACHE_SAVE_DEBOUNCE_MS);
   }
 
   function setResult(itemId, patch) {
@@ -1835,37 +1919,60 @@
   /** The whole listing card for a link: avoids picking an inner carousel photo slide <li>. */
   function cardFor(a, itemId) {
     const byId = a.closest('[data-listingid]');
-    if (byId && singleItemId(byId, itemId)) return byId;
+    if (byId) {
+      if (elToRec.has(byId)) return byId;
+      if (singleItemId(byId, itemId)) return byId;
+    }
     const marked = a.closest(CARD_MARKER_SEL);
-    if (marked && singleItemId(marked, itemId)) return marked;
+    if (marked) {
+      if (elToRec.has(marked)) return marked;
+      if (singleItemId(marked, itemId)) return marked;
+    }
     let best = null;
     for (let cur = a.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+      if (elToRec.has(cur)) return cur;
       if (!singleItemId(cur, itemId)) break;
       if (cur.tagName === 'LI' || cur.matches('[data-listingid]')) best = cur;
     }
     return best;
   }
 
-  function isNearViewport(node) {
+  function isNearViewport(node, vw, vh) {
     const r = node.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return false;
-    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-    return r.bottom >= -LOOKAHEAD_PX && r.top <= vh + LOOKAHEAD_PX && r.right >= 0 && r.left <= vw;
+    const h = vh === undefined ? (window.innerHeight || document.documentElement.clientHeight || 0) : vh;
+    const w = vw === undefined ? (window.innerWidth || document.documentElement.clientWidth || 0) : vw;
+    return r.bottom >= -LOOKAHEAD_PX && r.top <= h + LOOKAHEAD_PX && r.right >= 0 && r.left <= w;
   }
 
   function scanVisibleIdle() {
+    const toStartIdle = [];
+    const toStartWaiting = [];
+    let vw = 0;
+    let vh = 0;
+    let hasVp = false;
     recsById.forEach((recs) => {
       for (const rec of recs) {
+        if (rec.view !== 'idle' && rec.view !== 'waitingImg') continue;
         if (!rec.el.isConnected) continue;
-        if (rec.view === 'idle' && isNearViewport(rec.el)) {
-          io.unobserve(rec.el);
-          start(rec);
-        } else if (rec.view === 'waitingImg' && cardImageIds(rec.el).length) {
-          start(rec);
+        if (rec.view === 'idle') {
+          if (!hasVp) {
+            vh = window.innerHeight || document.documentElement.clientHeight || 0;
+            vw = window.innerWidth || document.documentElement.clientWidth || 0;
+            hasVp = true;
+          }
+          if (isNearViewport(rec.el, vw, vh)) toStartIdle.push(rec);
+        } else if (cardImageIds(rec.el).length) {
+          toStartWaiting.push(rec);
         }
       }
     });
+    if (!toStartIdle.length && !toStartWaiting.length) return;
+    for (const rec of toStartIdle) {
+      io.unobserve(rec.el);
+      start(rec);
+    }
+    for (const rec of toStartWaiting) start(rec);
   }
 
   function pruneDisconnected() {
@@ -1882,16 +1989,21 @@
 
   function findCards() {
     pruneDisconnected();
+    const toMount = [];
     // Re-attach badges that eBay wiped while hydrating/re-rendering a card.
     recsById.forEach((recs) => recs.forEach((rec) => {
-      if (rec.el.isConnected && (!rec.badge || !rec.badge.isConnected)) mountBadge(rec);
+      if (rec.el.isConnected && (!rec.badge || !rec.badge.isConnected)) toMount.push(rec);
     }));
     for (const a of document.querySelectorAll('a[href*="/itm/"]')) {
+      const knownCard = anchorToCard.get(a);
+      if (knownCard && knownCard.isConnected && elToRec.has(knownCard)) continue;
       const itemId = itemIdOf(a);
       if (!itemId || a.closest('[aria-hidden="true"], #psa-cf-panel, #psa-cf-mkt-pop')) continue;
       if (IS_WATCHLIST && a.closest('.carousel__container, .carousel__list, [class*="merch"], [data-testid*="merch"]')) continue;
       const card = cardFor(a, itemId);
-      if (!card || elToRec.has(card)) continue;
+      if (!card) continue;
+      anchorToCard.set(a, card);
+      if (elToRec.has(card)) continue;
       const titleEl = card.querySelector(TITLE_SEL);
       const rec = {
         el: card,
@@ -1905,9 +2017,10 @@
       elToRec.set(card, rec);
       if (!recsById.has(itemId)) recsById.set(itemId, []);
       recsById.get(itemId).push(rec);
-      mountBadge(rec);
+      toMount.push(rec);
       io.observe(card);
     }
+    if (toMount.length) mountBadges(toMount);
     scanVisibleIdle();
     updatePanel();
   }
@@ -2290,37 +2403,54 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  function mountBadge(rec) {
-    // Remove any stale badges left over from cloned cards or saved DOM snapshots.
-    rec.el.querySelectorAll('psa-cf-badge').forEach((n) => { if (n !== rec.badge) n.remove(); });
-    const media = rec.el.querySelector(MEDIA_SEL);
-    const img = rec.el.querySelector('img');
-    const link = img && img.closest('a');
-    const host = media || (link && rec.el.contains(link) && link.parentElement ? link.parentElement : img ? img.parentElement : rec.el);
-    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
-    const badge = document.createElement('psa-cf-badge'); // custom tag: eBay styles `.su-image > div` to fill the photo
-    badge.className = 'psa-cf-badge';
-    badge.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (e.target.closest('a, .psa-cf-mkt-btn')) return; // cert link or action button handles its own click
-      e.preventDefault();
-      const entry = cache[rec.itemId];
-      if (rec.view === 'result' && entry && !entry.c.length && !entry.d && !inflight.has(rec.itemId)) {
-        status.deepPaused = false;
-        enqueueDeep(rec.itemId, cardImageIds(rec.el), hintGrader(rec.title), allowedGradersFor(rec.title));
-      } else if (rec.view === 'error') {
-        if (entry && !entry.c.length && !entry.d) {
+  function mountBadges(recs) {
+    // Phase 1: DOM queries and style reads only (avoids per-card forced layout).
+    const plan = [];
+    for (const rec of recs) {
+      const stale = [];
+      for (const n of rec.el.querySelectorAll('psa-cf-badge')) {
+        if (n !== rec.badge) stale.push(n);
+      }
+      const media = rec.el.querySelector(MEDIA_SEL);
+      const img = media ? null : rec.el.querySelector('img');
+      const link = img && img.closest('a');
+      const host = media || (link && rec.el.contains(link) && link.parentElement ? link.parentElement : img ? img.parentElement : rec.el);
+      const needsRelative = getComputedStyle(host).position === 'static';
+      plan.push({ rec, stale, host, needsRelative });
+    }
+    // Phase 2: DOM mutations and badge rendering.
+    for (const { rec, stale, host, needsRelative } of plan) {
+      // Remove any stale badges left over from cloned cards or saved DOM snapshots.
+      for (const n of stale) n.remove();
+      if (needsRelative) host.style.position = 'relative';
+      const badge = document.createElement('psa-cf-badge'); // custom tag: eBay styles `.su-image > div` to fill the photo
+      badge.className = 'psa-cf-badge';
+      badge.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (e.target.closest('a, .psa-cf-mkt-btn')) return; // cert link or action button handles its own click
+        e.preventDefault();
+        const entry = cache[rec.itemId];
+        if (rec.view === 'result' && entry && !entry.c.length && !entry.d && !inflight.has(rec.itemId)) {
           status.deepPaused = false;
           enqueueDeep(rec.itemId, cardImageIds(rec.el), hintGrader(rec.title), allowedGradersFor(rec.title));
-        } else {
-          rec.noImgTries = 0;
-          start(rec);
+        } else if (rec.view === 'error') {
+          if (entry && !entry.c.length && !entry.d) {
+            status.deepPaused = false;
+            enqueueDeep(rec.itemId, cardImageIds(rec.el), hintGrader(rec.title), allowedGradersFor(rec.title));
+          } else {
+            rec.noImgTries = 0;
+            start(rec);
+          }
         }
-      }
-    });
-    host.appendChild(badge);
-    rec.badge = badge;
-    render(rec);
+      });
+      host.appendChild(badge);
+      rec.badge = badge;
+      render(rec);
+    }
+  }
+
+  function mountBadge(rec) {
+    mountBadges([rec]);
   }
 
   function appendCertLinks(nodes, certs, graderId) {
@@ -7144,10 +7274,31 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     };
     document.addEventListener('click', onNav, true);
     document.addEventListener('auxclick', onNav, true);
+    let syncInflight = false;
+    let lastSyncAt = 0;
     const syncViewed = async () => {
-      const latest = loadCleanViewed(await store.get('viewed', {}));
-      Object.assign(viewed, latest);
-      if (settings.dimViewed) renderAll();
+      const now = Date.now();
+      if (syncInflight || now - lastSyncAt < 300) return;
+      syncInflight = true;
+      lastSyncAt = now;
+      try {
+        const latest = loadCleanViewed(await store.get('viewed', {}));
+        const changedIds = [];
+        for (const [k, v] of Object.entries(latest)) {
+          if (viewed[k] !== v) {
+            viewed[k] = v;
+            changedIds.push(k);
+          }
+        }
+        if (changedIds.length && settings.dimViewed) {
+          for (const id of changedIds) {
+            (recsById.get(id) || []).forEach(render);
+          }
+          if (onRenderAllExtra) onRenderAllExtra();
+        }
+      } finally {
+        syncInflight = false;
+      }
     };
     window.addEventListener('focus', syncViewed);
     document.addEventListener('visibilitychange', () => {
@@ -7173,7 +7324,7 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     const latest = loadCleanCache(await store.get('cache', {}));
     Object.assign(cache, latest, { [itemId]: entry });
     const keys = Object.keys(cache);
-    if (keys.length > CACHE_MAX) {
+    if (keys.length > CACHE_MAX + CACHE_EVICT_SLACK) {
       keys
         .sort((a, b) => (cache[a].t || 0) - (cache[b].t || 0))
         .slice(0, keys.length - CACHE_MAX)
@@ -7192,12 +7343,43 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
   }
 
   async function runItemPage(itemId) {
-    const [, rawCache] = await Promise.all([
-      itemId ? markViewed(itemId) : Promise.resolve(),
-      store.get('cache', {}),
+    if (!itemId) return;
+    markViewed(itemId);
+
+    const titleEl = document.querySelector('h1.x-item-title__mainTitle, .x-item-title, h1');
+    const pageTitle = ((titleEl && titleEl.textContent) || document.title || '').trim();
+    const known = matchedKnownGraders(pageTitle);
+    const specGrader = graderFromItemDoc(document);
+
+    // Stay invisible on unrelated eBay listings without eagerly parsing the full cache JSON.
+    let rawCacheVal;
+    let hasRawCache = false;
+    let docFound = null;
+    const parseRawCache = (raw) => {
+      if (raw === undefined || raw === null) return {};
+      try {
+        return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      } catch (e) {
+        warn('storage read failed', e);
+        return {};
+      }
+    };
+    const isUnrelatedCandidate = !known.length && !(specGrader && specGrader.known);
+    if (isUnrelatedCandidate) {
+      const skipWithoutCache = !!(specGrader && specGrader.unsupported)
+        || !(docFound = certsFromItemDoc(document, null, ALL_GRADERS, specGrader)).c.length;
+      if (skipWithoutCache) {
+        rawCacheVal = await store.getRaw('cache');
+        hasRawCache = true;
+        if (rawCacheVal === undefined || rawCacheVal === null) return;
+        if (typeof rawCacheVal === 'string' && !rawCacheVal.includes(`"${itemId}"`)) return;
+      }
+    }
+
+    const [rawCache] = await Promise.all([
+      hasRawCache ? Promise.resolve(parseRawCache(rawCacheVal)) : store.get('cache', {}),
       loadSettings(),
     ]);
-    if (!itemId) return;
     cache = loadCleanCache(rawCache);
     window.__psaCertFinder = {
       get cache() { return cache; },
@@ -7206,10 +7388,6 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
     };
 
     const cached = cache[itemId];
-    const titleEl = document.querySelector('h1.x-item-title__mainTitle, .x-item-title, h1');
-    const pageTitle = ((titleEl && titleEl.textContent) || document.title || '').trim();
-    const known = matchedKnownGraders(pageTitle);
-    const specGrader = graderFromItemDoc(document);
 
     // Stay invisible on unrelated eBay listings (non-cards, unsupported graders) unless already cached or cert is in details.
     if (specGrader && specGrader.unsupported && !known.length && !cached) return;
@@ -7226,9 +7404,8 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
       allowed = GRADERS.some((g) => settings.graders[g.id]) ? settings.graders : ALL_GRADERS;
     }
 
-    let docFound = null;
     if (!cached && !known.length && !(specGrader && specGrader.known)) {
-      docFound = certsFromItemDoc(document, null, ALL_GRADERS, specGrader);
+      if (!docFound) docFound = certsFromItemDoc(document, null, ALL_GRADERS, specGrader);
       if (!docFound.c.length) return;
     }
 
@@ -7253,8 +7430,9 @@ fragment UnifiedPriceGuidanceOtherGradeResultFragment on PriceGuidanceResult {
 
     // Re-attach if eBay hydrates/replaces the listing photo viewer.
     new MutationObserver((muts) => {
+      if (badge.isConnected) return;
       if (muts.every(isOwnMutation)) return;
-      if (!badge.isConnected) mountItemBadge();
+      mountItemBadge();
     }).observe(document.body, { childList: true, subtree: true });
 
     let itemState = 'scanning';
