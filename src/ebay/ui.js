@@ -248,8 +248,9 @@ export function applyAppearance() {
   document.documentElement.style.setProperty('--psa-cf-scale', String(scale));
   if (ui && ui.scaleVal) ui.scaleVal.textContent = `${scale.toFixed(2).replace(/\.?0+$/, '')}×`;
 
-  const b = Number(settings.borderPx);
-  const borderPx = Number.isFinite(b) ? Math.min(10, Math.max(0, Math.round(b))) : 4;
+  const rawBorder = settings.borderPx;
+  const b = rawBorder == null ? 0 : Number(rawBorder);
+  const borderPx = Number.isFinite(b) ? Math.min(10, Math.max(0, Math.round(b))) : 0;
   settings.borderPx = borderPx;
   document.documentElement.style.setProperty('--psa-cf-border', `${borderPx}px`);
   if (ui && ui.borderVal) ui.borderVal.textContent = borderPx === 0 ? '0px (off)' : `${borderPx}px`;

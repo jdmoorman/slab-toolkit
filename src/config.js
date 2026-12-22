@@ -72,6 +72,15 @@ export const GRADERS = [
 export const GRADER_MAP = Object.fromEntries(GRADERS.map((g) => [g.id, g]));
 export const DEFAULT_GRADERS = Object.fromEntries(GRADERS.map((g) => [g.id, g.defaultOn]));
 export const ALL_GRADERS = Object.fromEntries(GRADERS.map((g) => [g.id, true]));
+export const DEFAULT_SETTINGS = {
+  min: null,
+  max: null,
+  badgeScale: 1.5,
+  borderPx: 0,
+  englishOnly: false,
+  dimViewed: false,
+  graders: { ...DEFAULT_GRADERS },
+};
 
 // ---------------------------------------------------------------------------
 // Cert number parsing

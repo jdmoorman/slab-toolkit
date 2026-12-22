@@ -102,6 +102,15 @@
   var GRADER_MAP = Object.fromEntries(GRADERS.map((g) => [g.id, g]));
   var DEFAULT_GRADERS = Object.fromEntries(GRADERS.map((g) => [g.id, g.defaultOn]));
   var ALL_GRADERS = Object.fromEntries(GRADERS.map((g) => [g.id, true]));
+  var DEFAULT_SETTINGS = {
+    min: null,
+    max: null,
+    badgeScale: 1.5,
+    borderPx: 0,
+    englishOnly: false,
+    dimViewed: false,
+    graders: { ...DEFAULT_GRADERS }
+  };
   var PSA_CERT_LABEL_RE = /\bcert(?:ification)?\.?\s*(?:number|num\.?|no\.?|#)?\s*[:#]?\s*(\d{7,9})\b/gi;
   var PSA_CERT_SPEC_RE = /\bcert(?:ification)?\.?\s*(?:number|num\.?|no\.?|#)?\s*[:#]?\s*(\d{7,10})\b/gi;
   var TAG_CERT_LABEL_RE = /\bcert(?:ification)?\.?\s*(?:number|num\.?|no\.?|#)?\s*[:#]?\s*([A-Z]\d{7})\b/gi;
@@ -429,12 +438,7 @@
   var status = { decoder: "not loaded", deepPaused: false, notice: "" };
   var appState = {
     settings: {
-      min: null,
-      max: null,
-      badgeScale: 1.5,
-      borderPx: 4,
-      englishOnly: false,
-      dimViewed: false,
+      ...DEFAULT_SETTINGS,
       graders: { ...DEFAULT_GRADERS }
     },
     cache: {},
@@ -1146,11 +1150,11 @@
   .psa-cf-badge.psa-cf-item-below{margin:6px 12px 10px!important}
   .m-item-3-col__column--image:has(> .psa-cf-badge),.m-item-3-col__column--imageResize:has(> .psa-cf-badge){height:auto!important}
 }
-.psa-cf-card-match{outline:var(--psa-cf-border, 4px) solid #1a7f37!important;outline-offset:calc(-1 * var(--psa-cf-border, 4px));border-radius:10px}
+.psa-cf-card-match{outline:var(--psa-cf-border, 0px) solid #1a7f37!important;outline-offset:calc(-1 * var(--psa-cf-border, 0px));border-radius:10px}
 .psa-cf-card-nomatch{opacity:.28;filter:grayscale(65%);transition:opacity .15s ease,filter .15s ease}
 @media (hover: hover) and (pointer: fine){.psa-cf-card-nomatch:hover{opacity:.75;filter:grayscale(15%)}}
 .psa-cf-card-nomatch.psa-cf-reveal{opacity:.75;filter:grayscale(15%)}
-.psa-cf-card-norange{outline:var(--psa-cf-border, 4px) solid #0969da!important;outline-offset:calc(-1 * var(--psa-cf-border, 4px));border-radius:10px}
+.psa-cf-card-norange{outline:var(--psa-cf-border, 0px) solid #0969da!important;outline-offset:calc(-1 * var(--psa-cf-border, 0px));border-radius:10px}
 #psa-cf-fab{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom, 0px));z-index:2147483646;border:0;border-radius:20px;padding:9px 14px;
   font:700 14px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;color:#fff;background:#1f2328;
   box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}
@@ -3831,8 +3835,9 @@ meta {
     settings.badgeScale = scale;
     document.documentElement.style.setProperty("--psa-cf-scale", String(scale));
     if (ui && ui.scaleVal) ui.scaleVal.textContent = `${scale.toFixed(2).replace(/\.?0+$/, "")}×`;
-    const b = Number(settings.borderPx);
-    const borderPx = Number.isFinite(b) ? Math.min(10, Math.max(0, Math.round(b))) : 4;
+    const rawBorder = settings.borderPx;
+    const b = rawBorder == null ? 0 : Number(rawBorder);
+    const borderPx = Number.isFinite(b) ? Math.min(10, Math.max(0, Math.round(b))) : 0;
     settings.borderPx = borderPx;
     document.documentElement.style.setProperty("--psa-cf-border", `${borderPx}px`);
     if (ui && ui.borderVal) ui.borderVal.textContent = borderPx === 0 ? "0px (off)" : `${borderPx}px`;

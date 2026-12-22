@@ -2,6 +2,7 @@ import {
   CACHE_MAX,
   DEEP_GAP_MS,
   DEFAULT_GRADERS,
+  DEFAULT_SETTINGS,
   NEG_TTL_MS,
   SCAN_CONCURRENCY,
   STORE_PREFIX,
@@ -73,12 +74,7 @@ export const status = { decoder: 'not loaded', deepPaused: false, notice: '' };
 
 export const appState = {
   settings: {
-    min: null,
-    max: null,
-    badgeScale: 1.5,
-    borderPx: 4,
-    englishOnly: false,
-    dimViewed: false,
+    ...DEFAULT_SETTINGS,
     graders: { ...DEFAULT_GRADERS },
   },
   cache: {}, // itemId -> { c: certs[], s: source, i: imgId, t: time, d: deepDone }

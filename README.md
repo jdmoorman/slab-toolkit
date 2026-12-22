@@ -6,9 +6,9 @@ Most sellers never type the cert number into the listing, but it is printed as a
 
 | Badge | Meaning |
 |---|---|
-| **PSA: 172444951** (green + green card border) | Cert is inside your PSA range |
+| **PSA: 172444951** (green badge; optional green card border) | Cert is inside your PSA range |
 | **Out of range: 105298234** (dimmed card) | PSA cert found, but outside your range |
-| **PSA: 144635724** (blue + blue card border) | Cert found, no PSA range set |
+| **PSA: 144635724** (blue badge; optional blue card border) | Cert found, no PSA range set |
 | **TAG: L9508027** / **CGC: …** / **ACE: …** | Cert decoded from an enabled non-PSA grader |
 | **No cert in photo · tap to check listing** (dimmed card) | Main photo had no readable barcode; tap to queue a listing-page check |
 | **No cert found** (dimmed card) | Not found in listing details or additional photos |
@@ -37,7 +37,7 @@ The userscript bundle lives at:
 ## Use
 
 1. Open an eBay search, Watchlist, or listing page (for example `pokemon psa 9`).
-2. Tap the **PSA Certs** button in the bottom-right corner to toggle graders (`PSA`, `TAG`, `CGC`, `ACE`), set **PSA from / PSA to** (leave one side open for `<` or `>`, or leave both blank to show all certs), or adjust filters and badge/border sizing.
+2. Tap the **PSA Certs** button in the bottom-right corner to toggle graders (`PSA`, `TAG`, `CGC`, `ACE`), set **PSA from / PSA to** (leave one side open for `<` or `>`, or leave both blank to show all certs), or adjust filters, badge size, and optional card border size.
 3. Badges fill in as you scroll. Results are cached locally so revisiting a search doesn't re-download photos. If eBay ever triggers a verification check during deep listing checks, those background checks pause for that page—open any listing normally and reload.
 
 ## Features
@@ -48,7 +48,7 @@ The userscript bundle lives at:
   - Runs pixel preprocessing and barcode decoding in a persistent Blob Web Worker off the main thread, with automatic main-thread fallback if page CSP blocks workers.
   - Re-verifies narrow or low-scanline 1D PSA barcodes at 2×/3× Lanczos resolution to eliminate Code 128-C checksum collisions, and politely queues listing-page checks (item specifics + up to 5 extra gallery photos) when the main thumbnail has no readable barcode.
 - **Filters, Links & Mobile UX**
-  - **PSA from / PSA to** cert range filtering, per-grader pill toggles, **English Only** title filter, **Hide viewed** (cross-tab synced dimming), and **Badge size** / **Border size** sliders.
+  - **PSA from / PSA to** cert range filtering, per-grader pill toggles, **English Only** title filter, **Hide viewed** (cross-tab synced dimming), and **Badge size** / **Border size** sliders (card border defaults to `0px` / off).
   - Direct `psacard.com/cert/<cert>/psa` links bypass PSA's `/departments` disambiguation page.
   - Mobile touch reveal: tap or long-press dimmed cards to temporarily reveal them.
 - **Market Insights Popover (`$`)**

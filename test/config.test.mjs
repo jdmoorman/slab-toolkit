@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ALL_GRADERS,
   DEFAULT_GRADERS,
+  DEFAULT_SETTINGS,
   GRADERS,
   GRADER_MAP,
   PSA_CERT_URL_RE,
@@ -23,10 +24,11 @@ import {
 } from '../src/config.js';
 
 describe('config: GRADERS and URL builders', () => {
-  it('defines PSA, TAG, CGC, ACE with PSA defaulting on and /psa cert URL', () => {
+  it('defines PSA, TAG, CGC, ACE with PSA defaulting on, borderPx defaulting to 0, and /psa cert URL', () => {
     assert.deepEqual(GRADERS.map((g) => g.id), ['PSA', 'TAG', 'CGC', 'ACE']);
     assert.deepEqual(DEFAULT_GRADERS, { PSA: true, TAG: false, CGC: false, ACE: false });
     assert.deepEqual(ALL_GRADERS, { PSA: true, TAG: true, CGC: true, ACE: true });
+    assert.equal(DEFAULT_SETTINGS.borderPx, 0);
     assert.equal(GRADER_MAP.PSA.certUrl('12345678'), 'https://www.psacard.com/cert/12345678/psa');
     assert.equal(GRADER_MAP.PSA.certUrl('123456789'), 'https://www.psacard.com/cert/123456789/psa');
     assert.equal(GRADER_MAP.TAG.certUrl('A1234567'), 'https://my.taggrading.com/card/A1234567');

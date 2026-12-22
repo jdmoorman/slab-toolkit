@@ -60,12 +60,14 @@ describe('ui/dom: Trusted-Types-safe DOM & SVG builders', () => {
     assert.equal(ext.children.length, 3);
   });
 
-  it('injectCss appends a single <style id="psa-cf-style"> idempotently', () => {
+  it('injectCss appends a single <style id="psa-cf-style"> idempotently with 0px border fallback', () => {
     assert.equal(env.document.getElementById('psa-cf-style'), null);
     injectCss();
     const first = env.document.getElementById('psa-cf-style');
     assert.ok(first);
     assert.equal(first.textContent, CSS);
+    assert.ok(CSS.includes('var(--psa-cf-border, 0px)'));
+    assert.equal(CSS.includes('var(--psa-cf-border, 4px)'), false);
     injectCss();
     assert.equal(env.document.querySelectorAll('#psa-cf-style').length, 1);
   });

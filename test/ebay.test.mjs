@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { installMockBrowser } from './helpers/mock-dom.mjs';
-import { DEFAULT_GRADERS } from '../src/config.js';
+import { DEFAULT_GRADERS, DEFAULT_SETTINGS, STORE_PREFIX } from '../src/config.js';
 import {
   appState,
   elToRec,
@@ -26,7 +26,7 @@ import {
   looksLikeBotCheck,
   singleItemId,
 } from '../src/ebay/dom.js';
-import { mountBadges, render, setScannerHooks } from '../src/ebay/ui.js';
+import { applyAppearance, buildPanel, mountBadges, render, setScannerHooks } from '../src/ebay/ui.js';
 import { findCards, scanVisibleIdle } from '../src/ebay/scanner.js';
 import { runItemPage } from '../src/ebay/item-page.js';
 
@@ -35,12 +35,7 @@ describe('ebay/dom: item discovery, doc parsing, and title filters', () => {
   beforeEach(() => {
     env = installMockBrowser();
     appState.settings = {
-      min: null,
-      max: null,
-      badgeScale: 1.5,
-      borderPx: 4,
-      englishOnly: false,
-      dimViewed: false,
+      ...DEFAULT_SETTINGS,
       graders: { ...DEFAULT_GRADERS },
     };
     appState.cache = {};
@@ -161,12 +156,7 @@ describe('ebay/ui + scanner + item-page: badges, findCards, scanVisibleIdle, run
   beforeEach(() => {
     env = installMockBrowser();
     appState.settings = {
-      min: null,
-      max: null,
-      badgeScale: 1.5,
-      borderPx: 4,
-      englishOnly: false,
-      dimViewed: false,
+      ...DEFAULT_SETTINGS,
       graders: { ...DEFAULT_GRADERS },
     };
     appState.cache = {};
@@ -260,5 +250,40 @@ describe('ebay/ui + scanner + item-page: badges, findCards, scanVisibleIdle, run
     const certAnchor = badge.querySelector('a');
     assert.equal(certAnchor.href, 'https://www.psacard.com/cert/12345678/psa');
     assert.ok(badge.querySelector('.psa-cf-mkt-btn'), 'expected market insights button');
+  });
+
+  it('buildPanel and applyAppearance default borderPx to 0px (off) and allow opting in via slider', () => {
+    const doc = env.document;
+    buildPanel();
+
+    const borderInput = doc.getElementById('psa-cf-border');
+    const borderLabel = doc.querySelector('label[for="psa-cf-border"] .psa-cf-scale-val');
+    assert.ok(borderInput, 'expected border size slider');
+    assert.equal(appState.settings.borderPx, 0);
+    assert.equal(borderInput.value, '0');
+    assert.equal(borderLabel.textContent, '0px (off)');
+    assert.equal(doc.documentElement.style.getPropertyValue('--psa-cf-border'), '0px');
+
+    // Invalid/undefined borderPx falls back to 0, not 4
+    appState.settings.borderPx = undefined;
+    applyAppearance();
+    assert.equal(appState.settings.borderPx, 0);
+    assert.equal(doc.documentElement.style.getPropertyValue('--psa-cf-border'), '0px');
+
+    // Opting in via the Border size slider updates CSS variable, label, and persisted settings
+    borderInput.value = '4';
+    borderInput.dispatchEvent({ type: 'input', target: borderInput });
+    assert.equal(appState.settings.borderPx, 4);
+    assert.equal(borderLabel.textContent, '4px');
+    assert.equal(doc.documentElement.style.getPropertyValue('--psa-cf-border'), '4px');
+    assert.equal(JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`)).borderPx, 4);
+
+    // Sliding back to 0 preserves 0 without falsy coercion
+    borderInput.value = '0';
+    borderInput.dispatchEvent({ type: 'input', target: borderInput });
+    assert.equal(appState.settings.borderPx, 0);
+    assert.equal(borderLabel.textContent, '0px (off)');
+    assert.equal(doc.documentElement.style.getPropertyValue('--psa-cf-border'), '0px');
+    assert.equal(JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`)).borderPx, 0);
   });
 });

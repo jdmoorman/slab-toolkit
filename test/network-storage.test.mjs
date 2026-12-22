@@ -5,6 +5,7 @@ import { httpError, sha256Hex, toArrayBuffer } from '../src/network.js';
 import {
   CACHE_MAX,
   DEFAULT_GRADERS,
+  DEFAULT_SETTINGS,
   NEG_TTL_MS,
   STORE_PREFIX,
 } from '../src/config.js';
@@ -54,12 +55,7 @@ describe('storage & queues', () => {
   beforeEach(() => {
     env = installMockBrowser();
     appState.settings = {
-      min: null,
-      max: null,
-      badgeScale: 1.5,
-      borderPx: 4,
-      englishOnly: false,
-      dimViewed: false,
+      ...DEFAULT_SETTINGS,
       graders: { ...DEFAULT_GRADERS },
     };
     appState.cache = {};
@@ -110,15 +106,25 @@ describe('storage & queues', () => {
     assert.deepEqual(loadCleanViewed(null), {});
   });
 
-  it('loadSettings merges saved graders with defaults and migrates legacy hideJapanese', async () => {
+  it('loadSettings merges saved graders with defaults, preserves borderPx: 0 default, and migrates legacy hideJapanese', async () => {
+    assert.equal(appState.settings.borderPx, 0);
     env.localStorage.setItem(
       `${STORE_PREFIX}settings`,
       JSON.stringify({ min: 50000000, hideJapanese: true, graders: { TAG: true } }),
     );
     await loadSettings();
     assert.equal(appState.settings.min, 50000000);
+    assert.equal(appState.settings.borderPx, 0);
     assert.equal(appState.settings.englishOnly, true);
     assert.deepEqual(appState.settings.graders, { PSA: true, TAG: true, CGC: false, ACE: false });
+
+    env.localStorage.setItem(`${STORE_PREFIX}settings`, JSON.stringify({ borderPx: 5 }));
+    await loadSettings();
+    assert.equal(appState.settings.borderPx, 5);
+
+    env.localStorage.setItem(`${STORE_PREFIX}settings`, JSON.stringify({ borderPx: 0 }));
+    await loadSettings();
+    assert.equal(appState.settings.borderPx, 0);
   });
 
   it('flushCache persists dirty cache and evicts oldest entries past CACHE_MAX + slack', () => {
