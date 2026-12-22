@@ -5,3 +5,4 @@ ebay-examples/
 *.mhtml
 *.htm
 *_files/
+dist/

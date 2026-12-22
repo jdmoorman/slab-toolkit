@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
@@ -9,11 +9,22 @@ const ROOT = resolve(__dirname, '..');
 const META_PATH = resolve(ROOT, 'src/meta.txt');
 const PKG_PATH = resolve(ROOT, 'package.json');
 const ENTRY_PATH = resolve(ROOT, 'src/index.js');
-const OUT_PATH = resolve(ROOT, 'ebay-psa-cert-finder.user.js');
+const PROD_OUT_PATH = resolve(ROOT, 'ebay-psa-cert-finder.user.js');
+const EXPERIMENTAL_OUT_PATH = resolve(ROOT, 'dist/ebay-psa-cert-finder.experimental.user.js');
 
 const CHECK_MODE = process.argv.includes('--check');
+const EXPERIMENTAL_MODE = process.argv.includes('--experimental');
 
-export async function buildBundle() {
+export function buildFeatureDefines(experimental = false) {
+  const val = experimental ? 'true' : 'false';
+  return {
+    __FEATURE_CL_COLLECTION_SCANNER__: val,
+    __FEATURE_CL_QUICK_COMPS__: val,
+  };
+}
+
+export async function buildBundle(options = {}) {
+  const experimental = Boolean(options.experimental);
   const pkg = JSON.parse(await readFile(PKG_PATH, 'utf8'));
   const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
   if (!version) {
@@ -28,12 +39,25 @@ export async function buildBundle() {
   if (!versionRe.test(rawMeta)) {
     throw new Error('src/meta.txt must include a "// @version ..." header line');
   }
-  const meta = rawMeta.replace(versionRe, `$1${version}`);
+  let meta = rawMeta.replace(versionRe, `$1${version}`);
+  if (experimental) {
+    const nameRe = /^(\/\/\s*@name\s+).*$/m;
+    if (!nameRe.test(meta)) {
+      throw new Error('src/meta.txt must include a "// @name ..." header line');
+    }
+    meta = meta
+      .replace(nameRe, '$1eBay PSA Cert Finder (Experimental)')
+      .replace(/^\/\/\s*@(?:updateURL|downloadURL)\s+.*\n?/gm, '');
+  }
 
   const banner = `${meta}\n\n/* global ZXingWASM, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue */\n`;
+  const define = {
+    ...buildFeatureDefines(experimental),
+    ...(options.define || {}),
+  };
 
   const result = await esbuild.build({
-    entryPoints: [ENTRY_PATH],
+    entryPoints: [options.entryPoint || ENTRY_PATH],
     bundle: true,
     format: 'iife',
     target: ['es2020'],
@@ -45,6 +69,7 @@ export async function buildBundle() {
     legalComments: 'inline',
     charset: 'utf8',
     write: false,
+    define,
     banner: { js: banner },
   });
 
@@ -97,28 +122,31 @@ function firstDiffSummary(expected, actual) {
 }
 
 async function main() {
-  const built = await buildBundle();
+  const outPath = EXPERIMENTAL_MODE ? EXPERIMENTAL_OUT_PATH : PROD_OUT_PATH;
+  const relOut = relative(ROOT, outPath);
+  const built = await buildBundle({ experimental: EXPERIMENTAL_MODE });
   if (CHECK_MODE) {
     let existing;
     try {
-      existing = (await readFile(OUT_PATH, 'utf8')).replace(/\r\n/g, '\n');
+      existing = (await readFile(outPath, 'utf8')).replace(/\r\n/g, '\n');
     } catch {
-      console.error(`FAIL: ${OUT_PATH} does not exist. Run \`npm run build\`.`);
+      console.error(`FAIL: ${relOut} does not exist. Run \`npm run ${EXPERIMENTAL_MODE ? 'build:experimental' : 'build'}\`.`);
       process.exit(1);
     }
     if (existing !== built) {
-      console.error('FAIL: ebay-psa-cert-finder.user.js is out of date with src/. Run `npm run build`.');
+      console.error(`FAIL: ${relOut} is out of date with src/. Run \`npm run ${EXPERIMENTAL_MODE ? 'build:experimental' : 'build'}\`.`);
       console.error(firstDiffSummary(built, existing));
       process.exit(1);
     }
     const lineCount = built.split('\n').length - 1;
-    console.log(`OK: ebay-psa-cert-finder.user.js is up to date (${built.length} bytes, ${lineCount} lines).`);
+    console.log(`OK: ${relOut} is up to date (${built.length} bytes, ${lineCount} lines).`);
     return;
   }
 
-  await writeFile(OUT_PATH, built, 'utf8');
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, built, 'utf8');
   const lineCount = built.split('\n').length - 1;
-  console.log(`Built ebay-psa-cert-finder.user.js (${built.length} bytes, ${lineCount} lines).`);
+  console.log(`Built ${relOut} (${built.length} bytes, ${lineCount} lines).`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
