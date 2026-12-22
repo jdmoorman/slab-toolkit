@@ -82,7 +82,7 @@ The userscript bundle lives at:
 ### Workflow (Node 22+)
 
 ```bash
-npm install             # installs esbuild devDependency only (zero runtime dependencies)
+npm install             # installs build & test devDependencies (esbuild, zxing-wasm); zero runtime dependencies
 npm run build           # rebuilds slab-toolkit.user.js from src/
 npm run build:check     # verifies committed bundle matches src/
 npm run build:experimental # builds gitignored dist/slab-toolkit.experimental.user.js with scanner flags enabled
@@ -102,4 +102,4 @@ npm run verify          # runs build:check, node --check slab-toolkit.user.js, a
 
 - Pokémon, Pokémon TCG card names, and card artwork shown in the demo animation are the property of The Pokémon Company International, Nintendo, Creatures Inc., and GAME FREAK Inc.
 - Slab Toolkit is an independent, unofficial project and is not affiliated with or endorsed by The Pokémon Company, Nintendo, Creatures Inc., GAME FREAK Inc., eBay, PSA, CGC, BGS, SGC, TAG, ACE, or Card Ladder.
-- Barcode decoding is powered by [zxing-wasm](https://github.com/Sec-ant/zxing-wasm).
+- Barcode decoding is powered by [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) (MIT) and icons are adapted from [Lucide](https://lucide.dev) (ISC); see [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).
