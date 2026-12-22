@@ -36,50 +36,50 @@ export const DEMO_CONFIG = {
   height: 580,
 
   // Full 6-beat animation loop length in seconds
-  durationSec: 16.0,
+  durationSec: 17.5,
 
   // Normalized timing stops (0..100 % of durationSec):
-  //   Beat 1 (0–13%):   Zoomed-in hero Charizard + barcode scan sweep
-  //   Beat 2 (13–24%):  Cert revealed without filter -> BLUE badge (#0969da), 0px border
-  //   Beat 3 (24–39%):  Zoom out to full 4x2 unfiltered grid (7 blue PSA slabs + 1 raw card)
-  //   Beat 4 (39–56%):  Slab Toolkit panel opens; user types PSA from & PSA to range
-  //   Beat 5 (56–71%):  Panel closes; 2 in-range flip BLUE->GREEN, 5 out-of-range dim
-  //   Beat 6 (71–100%): Smooth scroll down to Rows 3–4 (live scan/resolve + hold + loop crossfade)
+  //   Beat 1 (0–11.8%):   Zoomed-in hero Charizard + barcode scan sweep (~2.1s)
+  //   Beat 2 (11.8–21.8%): Cert revealed without filter -> BLUE badge (#0969da), 0px border (~1.75s)
+  //   Beat 3 (21.8–35.4%): Zoom out to full 4x2 unfiltered grid (7 blue PSA slabs + 1 raw card) (~2.4s)
+  //   Beat 4 (35.4–51.0%): Slab Toolkit panel opens; user types PSA from & PSA to range (~2.7s)
+  //   Beat 5 (51.0–60.2%): Panel closes; 2 in-range flip BLUE->GREEN, 5 dim + ~0.9s hold (~1.6s)
+  //   Beat 6 (60.2–100%):  Slow near-linear 3.5s scroll down to Rows 3–4 + live scan + ~2.0s hold & loop
   beats: {
-    beat1End: 13.0,
-    scanSweepStart: 2.0,
-    scanSweepMid: 7.0,
-    scanSweepEnd: 11.8,
-    barcodeLockStart: 11.8,
-    barcodeLockPeak: 13.4,
-    barcodeLockFade: 20.5,
-    heroRevealAt: 13.0,
+    beat1End: 11.8,
+    scanSweepStart: 1.8,
+    scanSweepMid: 6.4,
+    scanSweepEnd: 10.8,
+    barcodeLockStart: 10.8,
+    barcodeLockPeak: 12.2,
+    barcodeLockFade: 18.8,
+    heroRevealAt: 11.8,
 
-    zoomOutStart: 24.0,
-    zoomOutEnd: 34.0,
-    gridStaggerStart: 26.5,
-    gridStaggerStep: 1.25,
-    fabRevealStart: 31.5,
-    fabRevealEnd: 35.0,
-    beat3End: 39.0,
+    zoomOutStart: 21.8,
+    zoomOutEnd: 31.0,
+    gridStaggerStart: 24.0,
+    gridStaggerStep: 1.15,
+    fabRevealStart: 28.8,
+    fabRevealEnd: 32.0,
+    beat3End: 35.4,
 
-    panelOpenStart: 39.5,
-    panelOpenEnd: 42.5,
-    fromTypeStart: 43.4,
-    fromTypeEnd: 48.8,
-    toTypeStart: 49.7,
-    toTypeEnd: 55.1,
-    beat4End: 56.0,
+    panelOpenStart: 35.8,
+    panelOpenEnd: 38.6,
+    fromTypeStart: 39.4,
+    fromTypeEnd: 44.4,
+    toTypeStart: 45.2,
+    toTypeEnd: 50.2,
+    beat4End: 51.0,
 
-    filterApplyAt: 56.0,
-    panelCloseStart: 57.6,
-    panelCloseEnd: 60.6,
-    beat5End: 71.0,
+    filterApplyAt: 51.0,
+    panelCloseStart: 52.4,
+    panelCloseEnd: 55.0,
+    beat5End: 60.2,
 
-    scrollStart: 71.0,
-    scrollEnd: 80.0,
-    row34StaggerStart: 77.2,
-    row34StaggerStep: 0.95,
+    scrollStart: 60.2,
+    scrollEnd: 80.2,
+    row34StaggerStart: 69.5,
+    row34StaggerStep: 1.55,
 
     holdEnd: 94.5,
     loopVeilIn: 96.8,
@@ -96,7 +96,7 @@ export const DEMO_CONFIG = {
     heroOffsetX: 0,
     heroOffsetY: 2,
     easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-    scrollEasing: 'cubic-bezier(0.25, 0.9, 0.3, 1)',
+    scrollEasing: 'cubic-bezier(0.20, 0.08, 0.80, 0.92)', // gentle feathering with steady near-linear glide
   },
 
   // Grid geometry (4 columns x 4 rows; 2 rows visible per viewport, scroll reveals Rows 3–4)
@@ -1672,7 +1672,7 @@ export function generatePreviewHtml(svgContent, cfg = DEMO_CONFIG) {
     top: 0;
     bottom: 0;
     width: 0%;
-    background: linear-gradient(90deg, #0969da 0%, #0969da 48%, var(--green) 60%, #3fb950 100%);
+    background: linear-gradient(90deg, #0969da 0%, #0969da ${Math.round(b.filterApplyAt - 3)}%, var(--green) ${Math.round(b.filterApplyAt + 5)}%, #3fb950 100%);
     border-radius: 999px;
     pointer-events: none;
   }
