@@ -11,9 +11,9 @@ import {
   inRange,
   inflight,
   recsById,
+  saveSettings,
   setUiCallbacks,
   status,
-  store,
 } from '../storage.js';
 import { makeMarketButton } from '../market/popover.js';
 import {
@@ -264,6 +264,7 @@ export function updatePanel() {
   const inverted = psaOn && settings.min != null && settings.max != null && settings.min > settings.max;
   ui.rangeWarn.hidden = !inverted;
   if (inverted) ui.rangeWarn.textContent = 'Note: "PSA from" is greater than "PSA to", so nothing can match.';
+  if (ui.centeringGuidesInput) ui.centeringGuidesInput.checked = !!settings.centeringGuides;
   ui.noticeEl.textContent = status.notice;
 }
 
@@ -287,6 +288,7 @@ export function buildPanel() {
   const borderInput = el('input', { id: 'psa-cf-border', type: 'range', min: '0', max: '10', step: '1' });
   const englishOnlyInput = el('input', { id: 'psa-cf-enonly', type: 'checkbox' });
   const dimViewedInput = el('input', { id: 'psa-cf-dimviewed', type: 'checkbox' });
+  const centeringGuidesInput = el('input', { id: 'psa-cf-centering', type: 'checkbox' });
   const noticeEl = el('div', { className: 'psa-cf-notice' });
   const closeBtn = el('button', { type: 'button', id: 'psa-cf-close' }, 'Close');
 
@@ -301,7 +303,7 @@ export function buildPanel() {
       appState.settings.graders[g.id] = next;
       btn.setAttribute('aria-pressed', String(next));
       if (g.id === 'PSA') rangeRow.hidden = !next;
-      store.set('settings', appState.settings);
+      saveSettings();
       if (next) {
         recsById.forEach((recs) => recs.forEach((rec) => {
           if (rec.view === 'excluded' && !excludedGrader(rec.title)) {
@@ -331,11 +333,28 @@ export function buildPanel() {
     borderInput,
     el('label', { className: 'psa-cf-check' }, englishOnlyInput, el('span', null, 'English Only')),
     el('label', { className: 'psa-cf-check' }, dimViewedInput, el('span', null, 'Hide viewed')),
+    el('label', {
+      className: 'psa-cf-check',
+      title: 'Show draggable centering guides on psacard.com/cert/* pages',
+    }, centeringGuidesInput, el('span', null, 'PSA centering guides')),
     noticeEl,
     el('div', { className: 'psa-cf-buttons' }, closeBtn),
   );
   document.body.append(panel, fab);
-  ui = { rangeRow, minInput, maxInput, rangeWarn, scaleInput, scaleVal, borderInput, borderVal, englishOnlyInput, dimViewedInput, noticeEl };
+  ui = {
+    rangeRow,
+    minInput,
+    maxInput,
+    rangeWarn,
+    scaleInput,
+    scaleVal,
+    borderInput,
+    borderVal,
+    englishOnlyInput,
+    dimViewedInput,
+    centeringGuidesInput,
+    noticeEl,
+  };
 
   minInput.value = settings.min ?? '';
   maxInput.value = settings.max ?? '';
@@ -345,6 +364,7 @@ export function buildPanel() {
   borderInput.value = String(settings.borderPx);
   englishOnlyInput.checked = !!settings.englishOnly;
   dimViewedInput.checked = !!settings.dimViewed;
+  centeringGuidesInput.checked = !!settings.centeringGuides;
 
   fab.addEventListener('click', () => { panel.hidden = !panel.hidden; updatePanel(); });
   closeBtn.addEventListener('click', () => { panel.hidden = true; });
@@ -360,7 +380,7 @@ export function buildPanel() {
   const onRange = () => {
     appState.settings.min = parseCert(minInput.value);
     appState.settings.max = parseCert(maxInput.value);
-    store.set('settings', appState.settings);
+    saveSettings();
     renderAll();
     updatePanel();
   };
@@ -370,18 +390,18 @@ export function buildPanel() {
   scaleInput.addEventListener('input', () => {
     appState.settings.badgeScale = Number(scaleInput.value);
     applyAppearance();
-    store.set('settings', appState.settings);
+    saveSettings();
   });
 
   borderInput.addEventListener('input', () => {
     appState.settings.borderPx = Number(borderInput.value);
     applyAppearance();
-    store.set('settings', appState.settings);
+    saveSettings();
   });
 
   englishOnlyInput.addEventListener('change', (e) => {
     appState.settings.englishOnly = e.target.checked;
-    store.set('settings', appState.settings);
+    saveSettings();
     if (!appState.settings.englishOnly) {
       recsById.forEach((recs) => recs.forEach((rec) => {
         if (rec.view === 'nonEnglish') {
@@ -396,8 +416,13 @@ export function buildPanel() {
 
   dimViewedInput.addEventListener('change', (e) => {
     appState.settings.dimViewed = e.target.checked;
-    store.set('settings', appState.settings);
+    saveSettings();
     renderAll();
+  });
+
+  centeringGuidesInput.addEventListener('change', (e) => {
+    appState.settings.centeringGuides = e.target.checked;
+    saveSettings();
   });
 }
 

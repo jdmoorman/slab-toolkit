@@ -1,11 +1,38 @@
 import { IMG_TIMEOUT_MS, log, warn } from '../config.js';
 import { el, injectCss, svgEl } from '../ui/dom.js';
 import { gmRequest, toArrayBuffer } from '../network.js';
+import { loadSettings } from '../storage.js';
 import { CenteringEngine } from '../centering/engine.js';
 
 // ---------------------------------------------------------------------------
-// PSA Cert Page Front + Back Centering Overlays (inline + native lightbox)
+// PSA Cert Page Full-Res Upgrade, Hover Loupe & Optional Centering Overlays
 // ---------------------------------------------------------------------------
+export function readImageDimensions(buf, targetH = 1600) {
+  return new Promise((resolve, reject) => {
+    const blob = new Blob([buf]);
+    const objUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const nw = img.naturalWidth || img.width;
+        const nh = img.naturalHeight || img.height;
+        if (!nw || !nh) throw new Error('empty image dimensions');
+        const scale = targetH / nh;
+        resolve({ width: Math.max(1, Math.round(nw * scale)), height: targetH, natW: nw, natH: nh });
+      } catch (e) {
+        reject(e);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('image decode failed'));
+    };
+    img.src = objUrl;
+  });
+}
+
 export function decodeBlobToCanvas(buf, targetH = 1600) {
   return new Promise((resolve, reject) => {
     const blob = new Blob([buf]);
@@ -168,7 +195,8 @@ let loupeOwner = null;
 let loupeOwnerState = null;
 let loupeDragging = false;
 const loupeTargets = new Set(); // { svg, state, imgEl, clientToSvg, isLightbox }
-let loupeHoverBound = false;
+let loupeHoverWin = null;
+let activePsaCertCleanup = null;
 
 export function hideCenteringLoupe(owner) {
   if (owner && loupeOwner && loupeOwner !== owner) return;
@@ -217,8 +245,8 @@ export function findClosestCenteringLine(state, p, maxDist) {
 }
 
 export function ensureLoupeHoverTracker() {
-  if (loupeHoverBound) return;
-  loupeHoverBound = true;
+  if (loupeHoverWin === window) return;
+  loupeHoverWin = window;
   const clearAllHovers = () => {
     for (const t of loupeTargets) {
       if (t.setHover) t.setHover(null, null);
@@ -233,16 +261,18 @@ export function ensureLoupeHoverTracker() {
     }
     let hasLightbox = false;
     for (const t of loupeTargets) {
-      if (t.isLightbox && t.svg.isConnected && isLoupeTargetVisible(t.imgEl || t.svg)) { hasLightbox = true; break; }
+      const anchorNode = t.svg || t.imgEl;
+      if (t.isLightbox && anchorNode && anchorNode.isConnected && isLoupeTargetVisible(t.imgEl || t.svg)) { hasLightbox = true; break; }
     }
     let matched = null;
     for (const t of [...loupeTargets]) {
-      if (!t.svg.isConnected) { loupeTargets.delete(t); continue; }
+      const anchorNode = t.svg || t.imgEl;
+      if (!anchorNode || !anchorNode.isConnected) { loupeTargets.delete(t); continue; }
       if (hasLightbox && !t.isLightbox) continue;
       if (!t.state.width || !t.state.height) continue;
       const targetImg = t.imgEl || t.state.imgEl;
       if (targetImg && !isLoupeTargetVisible(targetImg)) continue;
-      const r = t.getRect ? t.getRect() : t.svg.getBoundingClientRect();
+      const r = t.getRect ? t.getRect() : anchorNode.getBoundingClientRect();
       if (!r || !r.width || !r.height) continue;
       const right = typeof r.right === 'number' ? r.right : r.left + r.width;
       const bottom = typeof r.bottom === 'number' ? r.bottom : r.top + r.height;
@@ -262,7 +292,8 @@ export function ensureLoupeHoverTracker() {
       else t.setHover(null, null);
     }
     if (matched) {
-      const mountRoot = (typeof matched.t.svg.closest === 'function' && matched.t.svg.closest('dialog')) || document.body;
+      const anchorNode = matched.t.svg || matched.t.imgEl;
+      const mountRoot = (anchorNode && typeof anchorNode.closest === 'function' && anchorNode.closest('dialog')) || document.body;
       showCenteringLoupe(matched.t.state, matched.side, matched.kind, matched.p, e.clientX, e.clientY, false, mountRoot, 'hover');
     } else {
       hideCenteringLoupe('hover');
@@ -318,7 +349,7 @@ export function ensureCenteringLoupe(mountRoot) {
 }
 
 export function showCenteringLoupe(state, side, kind, svgPt, clientX, clientY, isDragging, mountRoot, owner) {
-  if (!state || !state.curLines || !state.slab || !state.width || !state.height) return;
+  if (!state || !state.width || !state.height) return;
   const href = state.src || (state.imgEl && (state.imgEl.currentSrc || state.imgEl.src)) || '';
   if (!href) return;
   const box = ensureCenteringLoupe(mountRoot);
@@ -330,7 +361,8 @@ export function showCenteringLoupe(state, side, kind, svgPt, clientX, clientY, i
   if (loupeImg.getAttribute('height') !== String(H)) loupeImg.setAttribute('height', String(H));
 
   const at = (ln, t) => ln.a + ln.b * t;
-  const hasSide = !!(side && kind && state.curLines[side] && state.curLines[side][kind]);
+  const showLines = !!(state.showOverlay && state.curLines && slab);
+  const hasSide = showLines && !!(side && kind && state.curLines[side] && state.curLines[side][kind]);
   const isLR = side === 'L' || side === 'R';
   const cx = Math.min(W, Math.max(0, svgPt.x));
   const cy = Math.min(H, Math.max(0, svgPt.y));
@@ -339,31 +371,38 @@ export function showCenteringLoupe(state, side, kind, svgPt, clientX, clientY, i
   const half = win / 2;
   loupeSvg.setAttribute('viewBox', `${(cx - half).toFixed(2)} ${(cy - half).toFixed(2)} ${win} ${win}`);
 
-  const showLines = !!state.showOverlay;
-  const ySpan1 = slab.y0 + slab.h * 0.24;
-  const ySpan2 = slab.y0 + slab.h * 0.95;
-  const xSpan1 = slab.x0 + slab.w * 0.08;
-  const xSpan2 = slab.x0 + slab.w * 0.92;
-  for (const s of ['L', 'R', 'T', 'B']) {
-    const sLR = s === 'L' || s === 'R';
-    for (const k of ['out', 'in']) {
-      const ln = state.curLines[s][k];
-      const elLn = loupeLines[`${s}.${k}`];
-      if (!elLn) continue;
-      elLn.style.display = showLines ? '' : 'none';
-      if (!showLines) continue;
-      if (sLR) {
-        elLn.setAttribute('x1', at(ln, ySpan1).toFixed(2));
-        elLn.setAttribute('y1', ySpan1.toFixed(2));
-        elLn.setAttribute('x2', at(ln, ySpan2).toFixed(2));
-        elLn.setAttribute('y2', ySpan2.toFixed(2));
-      } else {
-        elLn.setAttribute('x1', xSpan1.toFixed(2));
-        elLn.setAttribute('y1', at(ln, xSpan1).toFixed(2));
-        elLn.setAttribute('x2', xSpan2.toFixed(2));
-        elLn.setAttribute('y2', at(ln, xSpan2).toFixed(2));
+  if (showLines) {
+    const ySpan1 = slab.y0 + slab.h * 0.24;
+    const ySpan2 = slab.y0 + slab.h * 0.95;
+    const xSpan1 = slab.x0 + slab.w * 0.08;
+    const xSpan2 = slab.x0 + slab.w * 0.92;
+    for (const s of ['L', 'R', 'T', 'B']) {
+      const sLR = s === 'L' || s === 'R';
+      for (const k of ['out', 'in']) {
+        const ln = state.curLines[s][k];
+        const elLn = loupeLines[`${s}.${k}`];
+        if (!elLn) continue;
+        elLn.style.display = '';
+        if (sLR) {
+          elLn.setAttribute('x1', at(ln, ySpan1).toFixed(2));
+          elLn.setAttribute('y1', ySpan1.toFixed(2));
+          elLn.setAttribute('x2', at(ln, ySpan2).toFixed(2));
+          elLn.setAttribute('y2', ySpan2.toFixed(2));
+        } else {
+          elLn.setAttribute('x1', xSpan1.toFixed(2));
+          elLn.setAttribute('y1', at(ln, xSpan1).toFixed(2));
+          elLn.setAttribute('x2', xSpan2.toFixed(2));
+          elLn.setAttribute('y2', at(ln, xSpan2).toFixed(2));
+        }
+        elLn.setAttribute('opacity', hasSide && s === side && k === kind ? '1' : '0.75');
       }
-      elLn.setAttribute('opacity', hasSide && s === side && k === kind ? '1' : '0.75');
+    }
+  } else {
+    for (const s of ['L', 'R', 'T', 'B']) {
+      for (const k of ['out', 'in']) {
+        const elLn = loupeLines[`${s}.${k}`];
+        if (elLn) elLn.style.display = 'none';
+      }
     }
   }
   loupeReticle.setAttribute('cx', cx.toFixed(2));
@@ -637,7 +676,13 @@ export function populateDraggableSvgLines(svg, state, opts = {}) {
 }
 
 export async function runPsaCertPage() {
+  if (activePsaCertCleanup) {
+    activePsaCertCleanup();
+    activePsaCertCleanup = null;
+  }
   injectCss();
+  const settings = await loadSettings();
+  const guidesEnabled = !!(settings && settings.centeringGuides);
   const processedImgs = new WeakMap(); // imgEl -> state
   const activeStates = new Set();
   const stateByKey = new Map(); // normalized cert img key -> state
@@ -765,6 +810,24 @@ export async function runPsaCertPage() {
     cleanupLightbox();
     const container = getModalContainer(lbImg) || document.body;
     container.classList.add('psa-cf-lb-active');
+    if (!guidesEnabled) {
+      const loupeEntry = { svg: null, state, imgEl: lbImg, getRect: () => getPaintedImgRect(lbImg), isLightbox: true };
+      loupeTargets.add(loupeEntry);
+      ensureLoupeHoverTracker();
+      activeLightbox = {
+        imgEl: lbImg,
+        srcKey,
+        state,
+        container,
+        svg: null,
+        hud: null,
+        sync: { destroy: () => { loupeTargets.delete(loupeEntry); } },
+        refresh: null,
+        rafId: 0,
+        dragGuard: null,
+      };
+      return;
+    }
     const svg = svgEl('svg', {
       class: 'psa-cf-lb-svg',
       viewBox: `0 0 ${state.width} ${state.height}`,
@@ -955,12 +1018,15 @@ export async function runPsaCertPage() {
     }
     const host = imgEl.closest('button') || imgEl.parentElement;
     if (!host) return;
-    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    if (guidesEnabled && getComputedStyle(host).position === 'static') host.style.position = 'relative';
 
-    const imgRow = host.parentElement;
-    const bar = ensureSummaryBar(imgRow);
-    const cardEl = el('div', { className: 'psa-cf-psa-card' }, el('div', { className: 'psa-cf-psa-status' }, `Measuring image ${idx + 1}…`));
-    bar.appendChild(cardEl);
+    let cardEl = null;
+    if (guidesEnabled) {
+      const imgRow = host.parentElement;
+      const bar = ensureSummaryBar(imgRow);
+      cardEl = el('div', { className: 'psa-cf-psa-card' }, el('div', { className: 'psa-cf-psa-status' }, `Measuring image ${idx + 1}…`));
+      bar.appendChild(cardEl);
+    }
 
     const state = {
       imgEl,
@@ -971,7 +1037,7 @@ export async function runPsaCertPage() {
       cancelled: false,
       ready: false,
       sideKey: idx === 1 ? 'back' : 'front',
-      showOverlay: true,
+      showOverlay: guidesEnabled,
       adjusted: false,
       hiRes: false,
       note: null,
@@ -993,7 +1059,7 @@ export async function runPsaCertPage() {
     if (imgKey) stateByKey.set(imgKey, state);
 
     // Block PSA's native lightbox button click right after dragging any indicator line
-    if (!host.dataset.psaCfDragGuard) {
+    if (guidesEnabled && !host.dataset.psaCfDragGuard) {
       host.dataset.psaCfDragGuard = '1';
       host.addEventListener('click', (e) => {
         for (const im of host.querySelectorAll('img')) {
@@ -1011,6 +1077,28 @@ export async function runPsaCertPage() {
       const fetched = await fetchImageBufferTryLarge(src);
       if (state.cancelled || !imgEl.isConnected) return;
       state.hiRes = !!fetched.hiRes;
+      if (!guidesEnabled) {
+        const dims = await readImageDimensions(fetched.buf, 1600);
+        if (state.cancelled || !imgEl.isConnected) return;
+        state.width = dims.width;
+        state.height = dims.height;
+        state.showOverlay = false;
+        state.ready = true;
+        // Upgrade the page thumbnail directly to PSA's full-resolution scan so inline & lightbox match 1:1
+        if (state.hiRes && fetched.url && fetched.url !== src) {
+          state.src = fetched.url;
+          const fetchedKey = certImgKey(fetched.url);
+          if (fetchedKey && !stateByKey.has(fetchedKey)) stateByKey.set(fetchedKey, state);
+          imgEl.removeAttribute('srcset');
+          imgEl.src = fetched.url;
+        }
+        const loupeEntry = { svg: null, state, imgEl, getRect: () => getPaintedImgRect(imgEl), isLightbox: false };
+        loupeTargets.add(loupeEntry);
+        ensureLoupeHoverTracker();
+        state.inlineSync = { destroy: () => { loupeTargets.delete(loupeEntry); } };
+        syncLightbox();
+        return;
+      }
       const decoded = await decodeBlobToCanvas(fetched.buf, 1600);
       if (state.cancelled || !imgEl.isConnected) return;
       const detectedSide = CenteringEngine.detectSlabSide(decoded);
@@ -1042,8 +1130,8 @@ export async function runPsaCertPage() {
       }
     } catch (e) {
       if (state.cancelled || !imgEl.isConnected) return;
-      warn('PSA page centering failed', src, e);
-      cardEl.replaceChildren(el('div', { className: 'psa-cf-psa-status' }, `Could not measure image ${idx + 1}.`));
+      warn('PSA page upgrade/centering failed', src, e);
+      if (cardEl) cardEl.replaceChildren(el('div', { className: 'psa-cf-psa-status' }, `Could not measure image ${idx + 1}.`));
       return;
     }
 
@@ -1193,5 +1281,14 @@ export async function runPsaCertPage() {
     attributes: true,
     attributeFilter: ['src', 'class', 'style', 'hidden', 'open', 'aria-hidden'],
   });
+  activePsaCertCleanup = () => {
+    mo.disconnect();
+    window.removeEventListener('popstate', scanDom);
+    for (const st of [...activeStates]) cleanupState(st);
+    cleanupLightbox();
+    const bar = document.getElementById('psa-cf-psa-bar');
+    if (bar) bar.remove();
+    currentRow = null;
+  };
   log('PSA cert centering active');
 }

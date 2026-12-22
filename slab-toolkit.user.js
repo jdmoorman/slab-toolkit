@@ -109,6 +109,7 @@
     borderPx: 0,
     englishOnly: false,
     dimViewed: false,
+    centeringGuides: false,
     graders: { ...DEFAULT_GRADERS }
   };
   var PSA_CERT_LABEL_RE = /\bcert(?:ification)?\.?\s*(?:number|num\.?|no\.?|#)?\s*[:#]?\s*(\d{7,9})\b/gi;
@@ -526,8 +527,10 @@
     const savedSettings = await store.get("settings", {});
     if (savedSettings && typeof savedSettings === "object") {
       appState.settings = {
+        ...DEFAULT_SETTINGS,
         ...appState.settings,
         ...savedSettings,
+        centeringGuides: Boolean(savedSettings.centeringGuides),
         graders: {
           ...DEFAULT_GRADERS,
           ...savedSettings.graders && typeof savedSettings.graders === "object" ? savedSettings.graders : {}
@@ -536,7 +539,13 @@
       if (savedSettings.englishOnly == null && savedSettings.hideJapanese != null) {
         appState.settings.englishOnly = !!savedSettings.hideJapanese;
       }
+    } else {
+      appState.settings.centeringGuides = false;
     }
+    return appState.settings;
+  }
+  function saveSettings(settings = appState.settings) {
+    return store.set("settings", settings);
   }
   var saveTimer = null;
   var saveIdleId = null;
@@ -3851,6 +3860,7 @@ meta {
     const inverted = psaOn && settings.min != null && settings.max != null && settings.min > settings.max;
     ui.rangeWarn.hidden = !inverted;
     if (inverted) ui.rangeWarn.textContent = 'Note: "PSA from" is greater than "PSA to", so nothing can match.';
+    if (ui.centeringGuidesInput) ui.centeringGuidesInput.checked = !!settings.centeringGuides;
     ui.noticeEl.textContent = status.notice;
   }
   function buildPanel() {
@@ -3872,6 +3882,7 @@ meta {
     const borderInput = el("input", { id: "psa-cf-border", type: "range", min: "0", max: "10", step: "1" });
     const englishOnlyInput = el("input", { id: "psa-cf-enonly", type: "checkbox" });
     const dimViewedInput = el("input", { id: "psa-cf-dimviewed", type: "checkbox" });
+    const centeringGuidesInput = el("input", { id: "psa-cf-centering", type: "checkbox" });
     const noticeEl = el("div", { className: "psa-cf-notice" });
     const closeBtn = el("button", { type: "button", id: "psa-cf-close" }, "Close");
     const pillButtons = GRADERS.map((g) => {
@@ -3885,7 +3896,7 @@ meta {
         appState.settings.graders[g.id] = next;
         btn.setAttribute("aria-pressed", String(next));
         if (g.id === "PSA") rangeRow.hidden = !next;
-        store.set("settings", appState.settings);
+        saveSettings();
         if (next) {
           recsById.forEach((recs) => recs.forEach((rec) => {
             if (rec.view === "excluded" && !excludedGrader(rec.title)) {
@@ -3914,11 +3925,28 @@ meta {
       borderInput,
       el("label", { className: "psa-cf-check" }, englishOnlyInput, el("span", null, "English Only")),
       el("label", { className: "psa-cf-check" }, dimViewedInput, el("span", null, "Hide viewed")),
+      el("label", {
+        className: "psa-cf-check",
+        title: "Show draggable centering guides on psacard.com/cert/* pages"
+      }, centeringGuidesInput, el("span", null, "PSA centering guides")),
       noticeEl,
       el("div", { className: "psa-cf-buttons" }, closeBtn)
     );
     document.body.append(panel, fab);
-    ui = { rangeRow, minInput, maxInput, rangeWarn, scaleInput, scaleVal, borderInput, borderVal, englishOnlyInput, dimViewedInput, noticeEl };
+    ui = {
+      rangeRow,
+      minInput,
+      maxInput,
+      rangeWarn,
+      scaleInput,
+      scaleVal,
+      borderInput,
+      borderVal,
+      englishOnlyInput,
+      dimViewedInput,
+      centeringGuidesInput,
+      noticeEl
+    };
     minInput.value = settings.min ?? "";
     maxInput.value = settings.max ?? "";
     rangeRow.hidden = !(settings.graders && settings.graders.PSA);
@@ -3927,6 +3955,7 @@ meta {
     borderInput.value = String(settings.borderPx);
     englishOnlyInput.checked = !!settings.englishOnly;
     dimViewedInput.checked = !!settings.dimViewed;
+    centeringGuidesInput.checked = !!settings.centeringGuides;
     fab.addEventListener("click", () => {
       panel.hidden = !panel.hidden;
       updatePanel();
@@ -3945,7 +3974,7 @@ meta {
     const onRange = () => {
       appState.settings.min = parseCert(minInput.value);
       appState.settings.max = parseCert(maxInput.value);
-      store.set("settings", appState.settings);
+      saveSettings();
       renderAll();
       updatePanel();
     };
@@ -3954,16 +3983,16 @@ meta {
     scaleInput.addEventListener("input", () => {
       appState.settings.badgeScale = Number(scaleInput.value);
       applyAppearance();
-      store.set("settings", appState.settings);
+      saveSettings();
     });
     borderInput.addEventListener("input", () => {
       appState.settings.borderPx = Number(borderInput.value);
       applyAppearance();
-      store.set("settings", appState.settings);
+      saveSettings();
     });
     englishOnlyInput.addEventListener("change", (e) => {
       appState.settings.englishOnly = e.target.checked;
-      store.set("settings", appState.settings);
+      saveSettings();
       if (!appState.settings.englishOnly) {
         recsById.forEach((recs) => recs.forEach((rec) => {
           if (rec.view === "nonEnglish") {
@@ -3977,8 +4006,12 @@ meta {
     });
     dimViewedInput.addEventListener("change", (e) => {
       appState.settings.dimViewed = e.target.checked;
-      store.set("settings", appState.settings);
+      saveSettings();
       renderAll();
+    });
+    centeringGuidesInput.addEventListener("change", (e) => {
+      appState.settings.centeringGuides = e.target.checked;
+      saveSettings();
     });
   }
   function setupTouchReveal() {
@@ -6551,6 +6584,31 @@ meta {
   })();
 
   // src/psa/cert-page.js
+  function readImageDimensions(buf, targetH = 1600) {
+    return new Promise((resolve, reject) => {
+      const blob = new Blob([buf]);
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth || img.width;
+          const nh = img.naturalHeight || img.height;
+          if (!nw || !nh) throw new Error("empty image dimensions");
+          const scale = targetH / nh;
+          resolve({ width: Math.max(1, Math.round(nw * scale)), height: targetH, natW: nw, natH: nh });
+        } catch (e) {
+          reject(e);
+        } finally {
+          URL.revokeObjectURL(objUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error("image decode failed"));
+      };
+      img.src = objUrl;
+    });
+  }
   function decodeBlobToCanvas(buf, targetH = 1600) {
     return new Promise((resolve, reject) => {
       const blob = new Blob([buf]);
@@ -6725,7 +6783,8 @@ meta {
   var loupeOwnerState = null;
   var loupeDragging = false;
   var loupeTargets = /* @__PURE__ */ new Set();
-  var loupeHoverBound = false;
+  var loupeHoverWin = null;
+  var activePsaCertCleanup = null;
   function hideCenteringLoupe(owner) {
     if (owner && loupeOwner && loupeOwner !== owner) return;
     if (owner === "hover" && loupeDragging) return;
@@ -6771,8 +6830,8 @@ meta {
     return best;
   }
   function ensureLoupeHoverTracker() {
-    if (loupeHoverBound) return;
-    loupeHoverBound = true;
+    if (loupeHoverWin === window) return;
+    loupeHoverWin = window;
     const clearAllHovers = () => {
       for (const t of loupeTargets) {
         if (t.setHover) t.setHover(null, null);
@@ -6787,14 +6846,16 @@ meta {
       }
       let hasLightbox = false;
       for (const t of loupeTargets) {
-        if (t.isLightbox && t.svg.isConnected && isLoupeTargetVisible(t.imgEl || t.svg)) {
+        const anchorNode = t.svg || t.imgEl;
+        if (t.isLightbox && anchorNode && anchorNode.isConnected && isLoupeTargetVisible(t.imgEl || t.svg)) {
           hasLightbox = true;
           break;
         }
       }
       let matched = null;
       for (const t of [...loupeTargets]) {
-        if (!t.svg.isConnected) {
+        const anchorNode = t.svg || t.imgEl;
+        if (!anchorNode || !anchorNode.isConnected) {
           loupeTargets.delete(t);
           continue;
         }
@@ -6802,7 +6863,7 @@ meta {
         if (!t.state.width || !t.state.height) continue;
         const targetImg = t.imgEl || t.state.imgEl;
         if (targetImg && !isLoupeTargetVisible(targetImg)) continue;
-        const r = t.getRect ? t.getRect() : t.svg.getBoundingClientRect();
+        const r = t.getRect ? t.getRect() : anchorNode.getBoundingClientRect();
         if (!r || !r.width || !r.height) continue;
         const right = typeof r.right === "number" ? r.right : r.left + r.width;
         const bottom = typeof r.bottom === "number" ? r.bottom : r.top + r.height;
@@ -6822,7 +6883,8 @@ meta {
         else t.setHover(null, null);
       }
       if (matched) {
-        const mountRoot = typeof matched.t.svg.closest === "function" && matched.t.svg.closest("dialog") || document.body;
+        const anchorNode = matched.t.svg || matched.t.imgEl;
+        const mountRoot = anchorNode && typeof anchorNode.closest === "function" && anchorNode.closest("dialog") || document.body;
         showCenteringLoupe(matched.t.state, matched.side, matched.kind, matched.p, e.clientX, e.clientY, false, mountRoot, "hover");
       } else {
         hideCenteringLoupe("hover");
@@ -6882,7 +6944,7 @@ meta {
     return loupeBox;
   }
   function showCenteringLoupe(state, side, kind, svgPt, clientX, clientY, isDragging, mountRoot, owner) {
-    if (!state || !state.curLines || !state.slab || !state.width || !state.height) return;
+    if (!state || !state.width || !state.height) return;
     const href = state.src || state.imgEl && (state.imgEl.currentSrc || state.imgEl.src) || "";
     if (!href) return;
     const box = ensureCenteringLoupe(mountRoot);
@@ -6893,38 +6955,46 @@ meta {
     if (loupeImg.getAttribute("width") !== String(W)) loupeImg.setAttribute("width", String(W));
     if (loupeImg.getAttribute("height") !== String(H)) loupeImg.setAttribute("height", String(H));
     const at = (ln, t) => ln.a + ln.b * t;
-    const hasSide = !!(side && kind && state.curLines[side] && state.curLines[side][kind]);
+    const showLines = !!(state.showOverlay && state.curLines && slab);
+    const hasSide = showLines && !!(side && kind && state.curLines[side] && state.curLines[side][kind]);
     const isLR = side === "L" || side === "R";
     const cx = Math.min(W, Math.max(0, svgPt.x));
     const cy = Math.min(H, Math.max(0, svgPt.y));
     const win = 96;
     const half = win / 2;
     loupeSvg.setAttribute("viewBox", `${(cx - half).toFixed(2)} ${(cy - half).toFixed(2)} ${win} ${win}`);
-    const showLines = !!state.showOverlay;
-    const ySpan1 = slab.y0 + slab.h * 0.24;
-    const ySpan2 = slab.y0 + slab.h * 0.95;
-    const xSpan1 = slab.x0 + slab.w * 0.08;
-    const xSpan2 = slab.x0 + slab.w * 0.92;
-    for (const s of ["L", "R", "T", "B"]) {
-      const sLR = s === "L" || s === "R";
-      for (const k of ["out", "in"]) {
-        const ln = state.curLines[s][k];
-        const elLn = loupeLines[`${s}.${k}`];
-        if (!elLn) continue;
-        elLn.style.display = showLines ? "" : "none";
-        if (!showLines) continue;
-        if (sLR) {
-          elLn.setAttribute("x1", at(ln, ySpan1).toFixed(2));
-          elLn.setAttribute("y1", ySpan1.toFixed(2));
-          elLn.setAttribute("x2", at(ln, ySpan2).toFixed(2));
-          elLn.setAttribute("y2", ySpan2.toFixed(2));
-        } else {
-          elLn.setAttribute("x1", xSpan1.toFixed(2));
-          elLn.setAttribute("y1", at(ln, xSpan1).toFixed(2));
-          elLn.setAttribute("x2", xSpan2.toFixed(2));
-          elLn.setAttribute("y2", at(ln, xSpan2).toFixed(2));
+    if (showLines) {
+      const ySpan1 = slab.y0 + slab.h * 0.24;
+      const ySpan2 = slab.y0 + slab.h * 0.95;
+      const xSpan1 = slab.x0 + slab.w * 0.08;
+      const xSpan2 = slab.x0 + slab.w * 0.92;
+      for (const s of ["L", "R", "T", "B"]) {
+        const sLR = s === "L" || s === "R";
+        for (const k of ["out", "in"]) {
+          const ln = state.curLines[s][k];
+          const elLn = loupeLines[`${s}.${k}`];
+          if (!elLn) continue;
+          elLn.style.display = "";
+          if (sLR) {
+            elLn.setAttribute("x1", at(ln, ySpan1).toFixed(2));
+            elLn.setAttribute("y1", ySpan1.toFixed(2));
+            elLn.setAttribute("x2", at(ln, ySpan2).toFixed(2));
+            elLn.setAttribute("y2", ySpan2.toFixed(2));
+          } else {
+            elLn.setAttribute("x1", xSpan1.toFixed(2));
+            elLn.setAttribute("y1", at(ln, xSpan1).toFixed(2));
+            elLn.setAttribute("x2", xSpan2.toFixed(2));
+            elLn.setAttribute("y2", at(ln, xSpan2).toFixed(2));
+          }
+          elLn.setAttribute("opacity", hasSide && s === side && k === kind ? "1" : "0.75");
         }
-        elLn.setAttribute("opacity", hasSide && s === side && k === kind ? "1" : "0.75");
+      }
+    } else {
+      for (const s of ["L", "R", "T", "B"]) {
+        for (const k of ["out", "in"]) {
+          const elLn = loupeLines[`${s}.${k}`];
+          if (elLn) elLn.style.display = "none";
+        }
       }
     }
     loupeReticle.setAttribute("cx", cx.toFixed(2));
@@ -7193,7 +7263,13 @@ meta {
     };
   }
   async function runPsaCertPage() {
+    if (activePsaCertCleanup) {
+      activePsaCertCleanup();
+      activePsaCertCleanup = null;
+    }
     injectCss();
+    const settings = await loadSettings();
+    const guidesEnabled = !!(settings && settings.centeringGuides);
     const processedImgs = /* @__PURE__ */ new WeakMap();
     const activeStates = /* @__PURE__ */ new Set();
     const stateByKey = /* @__PURE__ */ new Map();
@@ -7310,6 +7386,26 @@ meta {
       cleanupLightbox();
       const container = getModalContainer(lbImg) || document.body;
       container.classList.add("psa-cf-lb-active");
+      if (!guidesEnabled) {
+        const loupeEntry = { svg: null, state, imgEl: lbImg, getRect: () => getPaintedImgRect(lbImg), isLightbox: true };
+        loupeTargets.add(loupeEntry);
+        ensureLoupeHoverTracker();
+        activeLightbox = {
+          imgEl: lbImg,
+          srcKey,
+          state,
+          container,
+          svg: null,
+          hud: null,
+          sync: { destroy: () => {
+            loupeTargets.delete(loupeEntry);
+          } },
+          refresh: null,
+          rafId: 0,
+          dragGuard: null
+        };
+        return;
+      }
       const svg = svgEl("svg", {
         class: "psa-cf-lb-svg",
         viewBox: `0 0 ${state.width} ${state.height}`,
@@ -7483,11 +7579,14 @@ meta {
       }
       const host = imgEl.closest("button") || imgEl.parentElement;
       if (!host) return;
-      if (getComputedStyle(host).position === "static") host.style.position = "relative";
-      const imgRow = host.parentElement;
-      const bar = ensureSummaryBar(imgRow);
-      const cardEl = el("div", { className: "psa-cf-psa-card" }, el("div", { className: "psa-cf-psa-status" }, `Measuring image ${idx + 1}…`));
-      bar.appendChild(cardEl);
+      if (guidesEnabled && getComputedStyle(host).position === "static") host.style.position = "relative";
+      let cardEl = null;
+      if (guidesEnabled) {
+        const imgRow = host.parentElement;
+        const bar = ensureSummaryBar(imgRow);
+        cardEl = el("div", { className: "psa-cf-psa-card" }, el("div", { className: "psa-cf-psa-status" }, `Measuring image ${idx + 1}…`));
+        bar.appendChild(cardEl);
+      }
       const state = {
         imgEl,
         src,
@@ -7497,7 +7596,7 @@ meta {
         cancelled: false,
         ready: false,
         sideKey: idx === 1 ? "back" : "front",
-        showOverlay: true,
+        showOverlay: guidesEnabled,
         adjusted: false,
         hiRes: false,
         note: null,
@@ -7517,7 +7616,7 @@ meta {
       processedImgs.set(imgEl, state);
       activeStates.add(state);
       if (imgKey) stateByKey.set(imgKey, state);
-      if (!host.dataset.psaCfDragGuard) {
+      if (guidesEnabled && !host.dataset.psaCfDragGuard) {
         host.dataset.psaCfDragGuard = "1";
         host.addEventListener("click", (e) => {
           for (const im of host.querySelectorAll("img")) {
@@ -7534,6 +7633,29 @@ meta {
         const fetched = await fetchImageBufferTryLarge(src);
         if (state.cancelled || !imgEl.isConnected) return;
         state.hiRes = !!fetched.hiRes;
+        if (!guidesEnabled) {
+          const dims = await readImageDimensions(fetched.buf, 1600);
+          if (state.cancelled || !imgEl.isConnected) return;
+          state.width = dims.width;
+          state.height = dims.height;
+          state.showOverlay = false;
+          state.ready = true;
+          if (state.hiRes && fetched.url && fetched.url !== src) {
+            state.src = fetched.url;
+            const fetchedKey = certImgKey(fetched.url);
+            if (fetchedKey && !stateByKey.has(fetchedKey)) stateByKey.set(fetchedKey, state);
+            imgEl.removeAttribute("srcset");
+            imgEl.src = fetched.url;
+          }
+          const loupeEntry = { svg: null, state, imgEl, getRect: () => getPaintedImgRect(imgEl), isLightbox: false };
+          loupeTargets.add(loupeEntry);
+          ensureLoupeHoverTracker();
+          state.inlineSync = { destroy: () => {
+            loupeTargets.delete(loupeEntry);
+          } };
+          syncLightbox();
+          return;
+        }
         const decoded = await decodeBlobToCanvas(fetched.buf, 1600);
         if (state.cancelled || !imgEl.isConnected) return;
         const detectedSide = CenteringEngine.detectSlabSide(decoded);
@@ -7562,8 +7684,8 @@ meta {
         }
       } catch (e) {
         if (state.cancelled || !imgEl.isConnected) return;
-        warn("PSA page centering failed", src, e);
-        cardEl.replaceChildren(el("div", { className: "psa-cf-psa-status" }, `Could not measure image ${idx + 1}.`));
+        warn("PSA page upgrade/centering failed", src, e);
+        if (cardEl) cardEl.replaceChildren(el("div", { className: "psa-cf-psa-status" }, `Could not measure image ${idx + 1}.`));
         return;
       }
       if (state.cancelled || !imgEl.isConnected) return;
@@ -7704,6 +7826,15 @@ meta {
       attributes: true,
       attributeFilter: ["src", "class", "style", "hidden", "open", "aria-hidden"]
     });
+    activePsaCertCleanup = () => {
+      mo.disconnect();
+      window.removeEventListener("popstate", scanDom);
+      for (const st of [...activeStates]) cleanupState(st);
+      cleanupLightbox();
+      const bar = document.getElementById("psa-cf-psa-bar");
+      if (bar) bar.remove();
+      currentRow = null;
+    };
     log("PSA cert centering active");
   }
 

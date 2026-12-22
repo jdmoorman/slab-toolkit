@@ -1,6 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { PolyImageData, installMockBrowser } from './helpers/mock-dom.mjs';
+import { STORE_PREFIX } from '../src/config.js';
 import {
   buildInitialLines,
   cloneCenteringLines,
@@ -185,8 +186,13 @@ describe('psa/cert-page: runPsaCertPage end-to-end (front/back, loupe, painted r
     env.restore();
   });
 
-  it('guards /departments, activates on SPA navigation to /psa with front/back discovery, hides back lines by default while back hover loupe works within painted rect, and cleans up on popstate back', async () => {
+  it('guards /departments, activates on SPA navigation to /psa with front/back discovery when centeringGuides is enabled, hides back lines by default while back hover loupe works within painted rect, and cleans up on popstate back', async () => {
     const doc = env.document;
+    doc.body.replaceChildren();
+    env.localStorage.clear();
+    env.localStorage.setItem(`${STORE_PREFIX}settings`, JSON.stringify({ centeringGuides: true }));
+    env.location.setUrl('https://www.psacard.com/cert/12345678/psa/departments');
+
     const row = doc.createElement('div');
     row.className = 'cert-gallery';
     const frontWrap = doc.createElement('div');
@@ -258,5 +264,91 @@ describe('psa/cert-page: runPsaCertPage end-to-end (front/back, loupe, painted r
     env.window.dispatchEvent({ type: 'popstate' });
     assert.equal(doc.getElementById('psa-cf-psa-bar'), null);
     assert.equal(doc.querySelectorAll('.psa-cf-psa-svg').length, 0);
+  });
+
+  it('defaults centeringGuides to false: upgrades front/back to full-res and enables inline/lightbox hover loupe without creating centering SVGs or bar', async () => {
+    const doc = env.document;
+    doc.body.replaceChildren();
+    env.localStorage.clear();
+    env.location.setUrl('https://www.psacard.com/cert/12345678/psa/departments');
+
+    const row = doc.createElement('div');
+    row.className = 'cert-gallery';
+    const frontWrap = doc.createElement('div');
+    const backWrap = doc.createElement('div');
+
+    const frontImg = doc.createElement('img');
+    frontImg.setAttribute('itemprop', 'contentUrl');
+    frontImg.setAttribute('src', 'https://www.psacard.com/_next/image?url=https%3A%2F%2Fd1htnxwo4o0jhw.cloudfront.net%2Fcert%2F12345678%2Fsmall%2Ffront.jpg&w=640&q=75');
+    frontImg.setAttribute('srcset', 'small.jpg 1x');
+    frontImg.naturalWidth = 300;
+    frontImg.naturalHeight = 500;
+    frontImg._computedStyle = { objectFit: 'contain' };
+    frontImg.setRect({ left: 0, top: 0, width: 400, height: 500 });
+
+    const backImg = doc.createElement('img');
+    backImg.setAttribute('itemprop', 'contentUrl');
+    backImg.setAttribute('src', 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/small/back.jpg');
+    backImg.naturalWidth = 300;
+    backImg.naturalHeight = 500;
+    backImg._computedStyle = { objectFit: 'contain' };
+    backImg.setRect({ left: 420, top: 0, width: 400, height: 500 });
+
+    frontWrap.appendChild(frontImg);
+    backWrap.appendChild(backImg);
+    row.append(frontWrap, backWrap);
+    doc.body.appendChild(row);
+
+    await runPsaCertPage();
+    env.location.setUrl('https://www.psacard.com/cert/12345678/psa');
+    env.triggerMutation([{ type: 'childList', target: doc.body, addedNodes: [row], removedNodes: [] }]);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Full-res upgrade ran on both front & back, while zero centering UI was injected
+    assert.equal(frontImg.src, 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/front.jpg');
+    assert.equal(frontImg.getAttribute('srcset'), null);
+    assert.equal(backImg.src, 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/back.jpg');
+    assert.equal(doc.querySelectorAll('.psa-cf-psa-svg').length, 0);
+    assert.equal(doc.getElementById('psa-cf-psa-bar'), null);
+    assert.equal(frontWrap.dataset.psaCfDragGuard, undefined);
+
+    // Front hover loupe works within painted rect [50..350] with no lines or badge
+    env.window.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 200, clientY: 250, target: frontImg });
+    const loupe = doc.getElementById('psa-cf-loupe');
+    assert.ok(loupe, 'expected hover loupe');
+    assert.equal(loupe.hidden, false);
+    assert.equal(loupe.querySelector('.psa-cf-loupe-badge').hidden, true);
+    for (const ln of loupe.querySelectorAll('.psa-cf-loupe-svg line')) {
+      assert.equal(ln.style.display, 'none');
+    }
+
+    // Back hover loupe works within painted rect [470..770] and hides outside painted bounds
+    env.window.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 600, clientY: 250, target: backImg });
+    assert.equal(loupe.hidden, false);
+    env.window.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 430, clientY: 250, target: backImg });
+    assert.equal(loupe.hidden, true);
+
+    // Lightbox modal hover loupe works without injecting lightbox SVG or HUD
+    const dlg = doc.createElement('dialog');
+    const lbImg = doc.createElement('img');
+    lbImg.setAttribute('src', 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/front.jpg');
+    lbImg.naturalWidth = 300;
+    lbImg.naturalHeight = 500;
+    lbImg._computedStyle = { objectFit: 'contain' };
+    lbImg.setRect({ left: 100, top: 20, width: 400, height: 600 });
+    dlg.appendChild(lbImg);
+    doc.body.appendChild(dlg);
+    env.triggerMutation([{ type: 'childList', target: doc.body, addedNodes: [dlg], removedNodes: [] }]);
+
+    assert.equal(doc.querySelectorAll('.psa-cf-lb-svg').length, 0);
+    assert.equal(doc.getElementById('psa-cf-lb-hud'), null);
+
+    env.window.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 300, clientY: 320, target: lbImg });
+    assert.equal(loupe.hidden, false);
+    assert.equal(loupe.parentNode, dlg);
+
+    env.location.setUrl('https://www.psacard.com/cert/12345678/psa/departments');
+    env.window.dispatchEvent({ type: 'popstate' });
+    assert.equal(loupe.hidden, true);
   });
 });

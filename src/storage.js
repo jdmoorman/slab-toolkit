@@ -165,8 +165,10 @@ export async function loadSettings() {
   const savedSettings = await store.get('settings', {});
   if (savedSettings && typeof savedSettings === 'object') {
     appState.settings = {
+      ...DEFAULT_SETTINGS,
       ...appState.settings,
       ...savedSettings,
+      centeringGuides: Boolean(savedSettings.centeringGuides),
       graders: {
         ...DEFAULT_GRADERS,
         ...(savedSettings.graders && typeof savedSettings.graders === 'object' ? savedSettings.graders : {}),
@@ -175,7 +177,14 @@ export async function loadSettings() {
     if (savedSettings.englishOnly == null && savedSettings.hideJapanese != null) {
       appState.settings.englishOnly = !!savedSettings.hideJapanese;
     }
+  } else {
+    appState.settings.centeringGuides = false;
   }
+  return appState.settings;
+}
+
+export function saveSettings(settings = appState.settings) {
+  return store.set('settings', settings);
 }
 
 let saveTimer = null;

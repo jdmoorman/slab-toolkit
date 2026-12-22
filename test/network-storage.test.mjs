@@ -22,6 +22,7 @@ import {
   markViewed,
   recsById,
   saveCacheSoon,
+  saveSettings,
   setUiCallbacks,
 } from '../src/storage.js';
 
@@ -106,8 +107,9 @@ describe('storage & queues', () => {
     assert.deepEqual(loadCleanViewed(null), {});
   });
 
-  it('loadSettings merges saved graders with defaults, preserves borderPx: 0 default, and migrates legacy hideJapanese', async () => {
+  it('loadSettings merges saved graders with defaults, defaults centeringGuides to false and borderPx to 0, and saveSettings persists cleanly', async () => {
     assert.equal(appState.settings.borderPx, 0);
+    assert.equal(appState.settings.centeringGuides, false);
     env.localStorage.setItem(
       `${STORE_PREFIX}settings`,
       JSON.stringify({ min: 50000000, hideJapanese: true, graders: { TAG: true } }),
@@ -115,16 +117,23 @@ describe('storage & queues', () => {
     await loadSettings();
     assert.equal(appState.settings.min, 50000000);
     assert.equal(appState.settings.borderPx, 0);
+    assert.equal(appState.settings.centeringGuides, false);
     assert.equal(appState.settings.englishOnly, true);
     assert.deepEqual(appState.settings.graders, { PSA: true, TAG: true, CGC: false, ACE: false });
 
-    env.localStorage.setItem(`${STORE_PREFIX}settings`, JSON.stringify({ borderPx: 5 }));
+    env.localStorage.setItem(`${STORE_PREFIX}settings`, JSON.stringify({ borderPx: 5, centeringGuides: true }));
     await loadSettings();
     assert.equal(appState.settings.borderPx, 5);
+    assert.equal(appState.settings.centeringGuides, true);
 
     env.localStorage.setItem(`${STORE_PREFIX}settings`, JSON.stringify({ borderPx: 0 }));
     await loadSettings();
     assert.equal(appState.settings.borderPx, 0);
+    assert.equal(appState.settings.centeringGuides, false);
+
+    appState.settings.centeringGuides = true;
+    await saveSettings();
+    assert.equal(JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`)).centeringGuides, true);
   });
 
   it('flushCache persists dirty cache and evicts oldest entries past CACHE_MAX + slack', () => {

@@ -361,4 +361,29 @@ describe('ebay/ui + scanner + item-page: badges, findCards, scanVisibleIdle, run
     assert.equal(String(minInput.value), '40000000');
     assert.equal(String(maxInput.value), '80000000');
   });
+
+  it('PSA centering guides toggle defaults unchecked and persists true/false via saveSettings', () => {
+    const doc = env.document;
+    buildPanel();
+
+    const fab = doc.getElementById('psa-cf-fab');
+    const centeringToggle = doc.getElementById('psa-cf-centering');
+    assert.ok(centeringToggle, 'expected PSA centering guides checkbox');
+    assert.equal(centeringToggle.checked, false);
+    assert.equal(appState.settings.centeringGuides, false);
+
+    centeringToggle.checked = true;
+    centeringToggle.dispatchEvent({ type: 'change', target: centeringToggle });
+    assert.equal(appState.settings.centeringGuides, true);
+    assert.equal(JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`)).centeringGuides, true);
+
+    centeringToggle.checked = false;
+    centeringToggle.dispatchEvent({ type: 'change', target: centeringToggle });
+    assert.equal(appState.settings.centeringGuides, false);
+    assert.equal(JSON.parse(env.localStorage.getItem(`${STORE_PREFIX}settings`)).centeringGuides, false);
+
+    appState.settings.centeringGuides = true;
+    fab.click();
+    assert.equal(centeringToggle.checked, true);
+  });
 });

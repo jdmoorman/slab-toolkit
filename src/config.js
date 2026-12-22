@@ -79,6 +79,7 @@ export const DEFAULT_SETTINGS = {
   borderPx: 0,
   englishOnly: false,
   dimViewed: false,
+  centeringGuides: false,
   graders: { ...DEFAULT_GRADERS },
 };
 
