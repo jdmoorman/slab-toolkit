@@ -61,12 +61,6 @@ npm run verify          # runs build:check, node --check slab-toolkit.user.js, a
 
 `@version` is synced automatically from `package.json` on build—bump the version in `package.json` and run `npm run build` so userscript managers pull auto-updates. Experimental builds enable the Card Ladder slab scanner features into `dist/slab-toolkit.experimental.user.js` (with `@name` set to `Slab Toolkit (Experimental)` and auto-update URLs stripped), while production `slab-toolkit.user.js` dead-code-eliminates all experimental scanner modules.
 
-### Architecture constraints
-
-- **Pure browser JS, zero runtime dependencies**: `esbuild` is a build-time `devDependency` only; the only external runtime artifact is the SHA-256-verified `zxing-wasm` decoder cached in IndexedDB.
-- **Trusted Types safe**: all UI nodes are built via `el()` and `svgEl()` without `innerHTML` or unsafe HTML sinks.
-- **`scratch/` (gitignored)**: holds local browser test harnesses and saved page fixtures.
-
 ## Third-Party Attributions
 
 - Pokémon, Pokémon TCG card names, and card artwork shown in the demo animation are the property of The Pokémon Company International, Nintendo, Creatures Inc., and GAME FREAK Inc.
