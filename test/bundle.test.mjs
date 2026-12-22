@@ -97,4 +97,46 @@ describe('bundle & static architecture invariants', () => {
     for (const f of files) if (!visited.has(f)) dfs(f, [f]);
     assert.deepEqual(cycles, [], `Circular imports detected: ${JSON.stringify(cycles)}`);
   });
+
+  it('dead-code-eliminates all scanner modules from the production ebay-psa-cert-finder.user.js bundle', () => {
+    const prod = readFileSync(BUNDLE_PATH, 'utf8');
+    for (const forbidden of [
+      'buildCardLadderCertCsv',
+      'detectCandidateLabels',
+      'demuxMp4',
+      'createMultiSlabScannerRaw',
+      'parseScannerBarcode',
+      'extractLuckyVideoFrames',
+    ]) {
+      assert.equal(
+        prod.includes(forbidden),
+        false,
+        `Production bundle must not contain scanner symbol "${forbidden}"`,
+      );
+    }
+  });
+
+  it('builds experimental bundle cleanly with adjusted metadata, zero __name(, zero unsafe sinks, and valid JS syntax', async () => {
+    const exp1 = await buildBundle({ experimental: true });
+    const exp2 = await buildBundle({ experimental: true });
+    assert.equal(exp1, exp2, 'buildBundle({ experimental: true }) must be byte-deterministic');
+
+    assert.match(exp1, /^\/\/\s*@name\s+eBay PSA Cert Finder \(Experimental\)$/m);
+    assert.equal(/^\/\/\s*@updateURL\b/m.test(exp1), false, 'experimental build must strip @updateURL');
+    assert.equal(/^\/\/\s*@downloadURL\b/m.test(exp1), false, 'experimental build must strip @downloadURL');
+    assert.ok(exp1.includes('const CenteringEngine = (() => {'));
+    assert.equal(/\b__name\s*\(/.test(exp1), false, 'experimental bundle must not contain __name() helpers');
+
+    const unsafeRe = /\.(?:innerHTML|insertAdjacentHTML)\b|\bdocument\.write\s*\(|\.outerHTML\s*[+]?=/;
+    const lines = exp1.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*\/\//.test(lines[i])) continue;
+      assert.equal(unsafeRe.test(lines[i]), false, `Unsafe DOM sink in experimental bundle:${i + 1}`);
+    }
+
+    assert.doesNotThrow(() => {
+      execFileSync(process.execPath, ['--check'], { input: exp1, stdio: ['pipe', 'pipe', 'pipe'] });
+    });
+  });
 });
+
