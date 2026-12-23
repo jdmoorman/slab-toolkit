@@ -1418,7 +1418,7 @@ export function generateDemoSvg(cfg = DEMO_CONFIG) {
   <desc id="demo-desc">Animated product walkthrough showing Slab Toolkit scanning a PSA slab barcode to display a blue no-filter cert badge, zooming out to a 4 by 2 grid of unfiltered blue PSA listings, opening the Slab Toolkit panel to enter a PSA cert range filter, immediately highlighting in-range slabs in green while dimming out-of-range listings, and scrolling down to reveal and scan additional rows of listings.</desc>
   <defs>
     <clipPath id="stage-clip">
-      <rect x="0" y="0" width="${cfg.width}" height="${cfg.height}" rx="12"/>
+      <rect x="0" y="0" width="${cfg.width}" height="${cfg.height}" rx="0"/>
     </clipPath>
     <clipPath id="grid-viewport-clip">
       <rect x="0" y="${cfg.layout.headerHeight}" width="${cfg.width}" height="${cfg.height - cfg.layout.headerHeight}"/>
@@ -1468,7 +1468,7 @@ export function generateDemoSvg(cfg = DEMO_CONFIG) {
 
   <style><![CDATA[${css}]]></style>
 
-  <!-- Clipped rounded viewport so the SVG frames crisply on both light and dark README themes -->
+  <!-- Clipped viewport so the SVG frames crisply on both light and dark README themes -->
   <g clip-path="url(#stage-clip)">
     <rect x="0" y="0" width="${cfg.width}" height="${cfg.height}" fill="${cfg.ui.pageBg}"/>
 
@@ -1499,7 +1499,7 @@ export function generateDemoSvg(cfg = DEMO_CONFIG) {
   </g>
 
   <!-- Crisp outer window border -->
-  <rect x="0.5" y="0.5" width="${cfg.width - 1}" height="${cfg.height - 1}" rx="11.5" fill="none" stroke="#d0d7de" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="${cfg.width - 1}" height="${cfg.height - 1}" rx="0" fill="none" stroke="#d0d7de" stroke-width="1"/>
 </svg>
 `;
 }
@@ -1589,7 +1589,7 @@ export function generatePreviewHtml(svgContent, cfg = DEMO_CONFIG) {
     width: 100%;
     max-width: ${cfg.width}px;
     margin: 0 auto;
-    border-radius: 12px;
+    border-radius: 0;
     overflow: hidden;
     line-height: 0;
   }

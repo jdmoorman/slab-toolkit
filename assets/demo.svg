@@ -3,7 +3,7 @@
   <desc id="demo-desc">Animated product walkthrough showing Slab Toolkit scanning a PSA slab barcode to display a blue no-filter cert badge, zooming out to a 4 by 2 grid of unfiltered blue PSA listings, opening the Slab Toolkit panel to enter a PSA cert range filter, immediately highlighting in-range slabs in green while dimming out-of-range listings, and scrolling down to reveal and scan additional rows of listings.</desc>
   <defs>
     <clipPath id="stage-clip">
-      <rect x="0" y="0" width="960" height="580" rx="12"/>
+      <rect x="0" y="0" width="960" height="580" rx="0"/>
     </clipPath>
     <clipPath id="grid-viewport-clip">
       <rect x="0" y="78" width="960" height="502"/>
@@ -847,7 +847,7 @@ svg text { user-select: none; -webkit-user-select: none; }
 }
 ]]></style>
 
-  <!-- Clipped rounded viewport so the SVG frames crisply on both light and dark README themes -->
+  <!-- Clipped viewport so the SVG frames crisply on both light and dark README themes -->
   <g clip-path="url(#stage-clip)">
     <rect x="0" y="0" width="960" height="580" fill="#f7f8fa"/>
 
@@ -2362,5 +2362,5 @@ svg text { user-select: none; -webkit-user-select: none; }
   </g>
 
   <!-- Crisp outer window border -->
-  <rect x="0.5" y="0.5" width="959" height="579" rx="11.5" fill="none" stroke="#d0d7de" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="959" height="579" rx="0" fill="none" stroke="#d0d7de" stroke-width="1"/>
 </svg>
