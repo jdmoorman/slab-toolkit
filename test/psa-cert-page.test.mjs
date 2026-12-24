@@ -242,6 +242,15 @@ describe('psa/cert-page: runPsaCertPage end-to-end (front/back, loupe, painted r
     // Front overlay visible by default; Back overlay hidden by default
     assert.notEqual(frontSvg.style.display, 'none');
     assert.equal(backSvg.style.display, 'none');
+    const backCard = cards.find((c) => c.textContent.includes('Back Centering'));
+    const backToggle = backCard.querySelector('.psa-cf-psa-btn');
+    assert.equal(backToggle.textContent, 'Show');
+    backToggle.click();
+    assert.notEqual(backSvg.style.display, 'none');
+    assert.equal(backToggle.textContent, 'Hide');
+    backToggle.click();
+    assert.equal(backSvg.style.display, 'none');
+    assert.equal(backToggle.textContent, 'Show');
 
     // 3. Hover over back painted rect [470..770] -> zoom loupe MUST appear (without guide lines)
     env.window.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', clientX: 600, clientY: 250, target: backImg });

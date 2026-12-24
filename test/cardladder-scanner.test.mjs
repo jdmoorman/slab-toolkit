@@ -1723,15 +1723,38 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
       assert.equal(metricEvents[0].sideKey, 'front');
       assert.equal(metricEvents[0].adjusted, false);
 
-      // Switch to Back tab -> lazily analyzes Back scan once
+      // Switch to Back tab -> lazily analyzes Back scan once and starts with guides hidden by default
+      const frontTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'front');
       const backTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'back');
-      assert.ok(backTab);
+      assert.ok(frontTab && backTab);
       backTab.click();
       await new Promise((r) => setTimeout(r, 20));
       assert.deepEqual(analyzeCalls, [`back:${backUrl}`]);
       assert.equal(lb.getState().side, 'back');
+      assert.equal(lb.getState().showOverlay, false, 'back centering guides must be hidden by default');
+      assert.equal(toggleBtn.textContent, 'Show Guides');
+      assert.equal(lb.modal.querySelector('.psa-cf-lb-svg').style.display, 'none');
       assert.equal(createdBlobs.length, 2, 'back blob URL created');
       assert.equal(lb.modal.querySelector('.psa-cf-cl-lb-img').src, 'blob:mock-2');
+
+      // Clicking Show Guides on Back reveals back guides while keeping Front state independent
+      toggleBtn.click();
+      assert.equal(lb.getState().showOverlay, true);
+      assert.equal(toggleBtn.textContent, 'Hide Guides');
+      assert.notEqual(lb.modal.querySelector('.psa-cf-lb-svg').style.display, 'none');
+
+      // Switching back to Front hides/shows according to Front's own preserved state, and switching back to Back remembers Back's state
+      frontTab.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(lb.getState().side, 'front');
+      assert.equal(lb.getState().showOverlay, true);
+      toggleBtn.click();
+      assert.equal(lb.getState().showOverlay, false);
+
+      backTab.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(lb.getState().side, 'back');
+      assert.equal(lb.getState().showOverlay, true, 'back side should preserve its toggled visibility independently of front');
 
       // Press Escape -> closes modal, removes from DOM, and revokes ALL created blob URLs
       env.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });

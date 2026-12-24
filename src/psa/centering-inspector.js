@@ -193,7 +193,7 @@ export function openCenteringLightbox(opts = {}) {
     back: opts.backData ? { ...opts.backData } : null,
   };
   const sideBlobUrls = { front: null, back: null };
-  const showOverlayBySide = { front: true, back: true };
+  const showOverlayBySide = { front: true, back: false };
 
   let currentSide = opts.initialSide === 'back' && backUrl ? 'back' : 'front';
   let closed = false;
@@ -252,7 +252,7 @@ export function openCenteringLightbox(opts = {}) {
   const hudLrEl = el('span', { className: 'psa-cf-lb-metric' }, 'L/R —');
   const hudTbEl = el('span', { className: 'psa-cf-lb-metric' }, 'T/B —');
   const hudNoteEl = el('span', { className: 'psa-cf-cl-lb-note', hidden: true });
-  const toggleBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn' }, 'Hide Guides');
+  const toggleBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn' }, showOverlayBySide[currentSide] !== false ? 'Hide Guides' : 'Show Guides');
   const resetBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn', disabled: true }, 'Reset');
   const hud = el(
     'div',
@@ -321,7 +321,7 @@ export function openCenteringLightbox(opts = {}) {
       hudTbEl.textContent = 'T/B —';
       hudNoteEl.hidden = true;
       toggleBtn.disabled = true;
-      toggleBtn.textContent = 'Hide Guides';
+      toggleBtn.textContent = showOverlayBySide[currentSide] !== false ? 'Hide Guides' : 'Show Guides';
       resetBtn.disabled = true;
       return;
     }
@@ -370,11 +370,12 @@ export function openCenteringLightbox(opts = {}) {
 
     const autoLines = cloneCenteringLines(data.initialLines || data.lines);
     const curLines = cloneCenteringLines(data.lines || data.initialLines);
+    const resolvedSide = data.sideKey || currentSide;
     const state = {
       imgEl,
       src: srcForLoupe,
-      sideKey: data.sideKey || currentSide,
-      showOverlay: showOverlayBySide[currentSide] !== false,
+      sideKey: resolvedSide,
+      showOverlay: showOverlayBySide[resolvedSide] !== false,
       adjusted: Boolean(data.adjusted),
       note: data.note || null,
       width: data.width,
@@ -542,7 +543,7 @@ export function openCenteringLightbox(opts = {}) {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
     if (!activeState) return;
     activeState.showOverlay = !activeState.showOverlay;
-    showOverlayBySide[currentSide] = activeState.showOverlay;
+    showOverlayBySide[activeState.sideKey || currentSide] = activeState.showOverlay;
     refreshHud(false);
   });
 
