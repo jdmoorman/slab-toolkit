@@ -26,6 +26,7 @@ The userscript bundle lives at:
 
 - **Market Insights (`$`)**: Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and recent sales.
 - **PSA Cert Page (`psacard.com/cert/*`)**: Enable **PSA centering guides** in settings for draggable centering guides that calculate `L/R` & `T/B` percentages and show the approximate PSA centering grade.
+- **Card Ladder Scan Slabs (`app.cardladder.com`)**: Tap **Scan Slabs** in the sidebar to scan slabs via live camera, photo, or video sweep with live Card Ladder values, Pop Report grades, CSV export, and Collection import.
 
 ## Development, Building & Testing
 
@@ -35,15 +36,15 @@ The userscript bundle lives at:
 
 | Directory | Responsibility |
 |---|---|
-| `src/` | Entry router (`index.js`), userscript metadata (`meta.txt`), config, flags, network, and storage |
+| `src/` | Entry router (`index.js`), userscript metadata (`meta.txt`), config, network, and storage |
 | `src/barcode/` | Multi-grader barcode/QR pipelines and persistent Blob Web Worker decoder host |
 | `src/image/` | Pure-JS pixel kernels (Lanczos-3 resample, unsharp, label detection, quiet-zone crop) |
 | `src/ebay/` | eBay search, Watchlist, and `/itm/*` scanners, badges, and settings panel |
 | `src/market/` | On-click eBay Price Guide, population report, and recent sales popover |
 | `src/centering/` | Pure-JS front & back slab/card border detection and centering analysis |
 | `src/psa/` | PSA cert page full-res upgrade, hover zoom loupe, and optional centering overlays |
-| `src/cardladder/` | Card Ladder Population Report auto-navigation and experimental batch scanners |
-| `src/scanner/` | Experimental multi-slab camera/video scanner modules (feature-flagged) |
+| `src/cardladder/` | Card Ladder sidebar scanner workspace, live `httpcertlookup`/`httpprofile` client, Collection CSV upload, and Pop Report auto-navigation |
+| `src/scanner/` | Multi-slab camera/photo/video scanner engine and Shadow DOM workspace UI |
 | `src/ui/` | Trusted-Types-safe DOM/SVG builders and injected CSS |
 | `scripts/` | `esbuild` bundler (`build.mjs`) and README demo generator (`generate-demo.mjs`) |
 | `test/` | Built-in `node:test` unit and offline WASM decoding test suite |
@@ -54,12 +55,11 @@ The userscript bundle lives at:
 npm install             # installs build & test devDependencies (esbuild, zxing-wasm); zero runtime dependencies
 npm run build           # rebuilds slab-toolkit.user.js from src/
 npm run build:check     # verifies committed bundle matches src/
-npm run build:experimental # builds gitignored dist/slab-toolkit.experimental.user.js with scanner flags enabled
 npm test                # runs the built-in node:test suite under test/
 npm run verify          # runs build:check, node --check slab-toolkit.user.js, and npm test
 ```
 
-`@version` is synced automatically from `package.json` on build—bump the version in `package.json` and run `npm run build` so userscript managers pull auto-updates. Experimental builds enable the Card Ladder slab scanner features into `dist/slab-toolkit.experimental.user.js` (with `@name` set to `Slab Toolkit (Experimental)` and auto-update URLs stripped), while production `slab-toolkit.user.js` dead-code-eliminates all experimental scanner modules.
+`@version` is synced automatically from `package.json` on build—bump the version in `package.json` and run `npm run build` so userscript managers pull auto-updates.
 
 ## Third-Party Attributions
 

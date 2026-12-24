@@ -7902,8 +7902,4694 @@ meta {
     log("PSA cert centering active");
   }
 
+  // src/scanner/graders.js
+  var EXTRA_SCANNER_GRADERS = [
+    {
+      id: "BGS",
+      label: "BGS",
+      defaultOn: true,
+      titleRe: /\b(?:BGS|BVG|BECKETT)\b/i,
+      certUrl: (c) => `https://www.beckett.com/grading/card-lookup?item_id=${encodeURIComponent(c)}&item_type=BGS`
+    },
+    {
+      id: "SGC",
+      label: "SGC",
+      defaultOn: true,
+      titleRe: /\bSGC\b/i,
+      certUrl: (c) => `https://gosgc.com/cert-code-lookup?cert=${encodeURIComponent(c)}`
+    }
+  ];
+  var SCANNER_GRADERS = /* @__PURE__ */ (() => [...GRADERS, ...EXTRA_SCANNER_GRADERS])();
+  var SCANNER_GRADER_MAP = /* @__PURE__ */ (() => Object.fromEntries(SCANNER_GRADERS.map((g) => [g.id, g])))();
+  var ALL_SCANNER_GRADERS = /* @__PURE__ */ (() => Object.fromEntries(SCANNER_GRADERS.map((g) => [g.id, true])))();
+  var BGS_CERT_URL_RE = /beckett\.com\/grading\/(?:(?:card-lookup|pop-report)[^\s]*?[?&](?:item_id|cert(?:_?num|id)?)=|cert\/)(\d{7,10})\b/i;
+  var SGC_CERT_URL_RE = /(?:go)?sgc(?:card)?\.com\/(?:cert-code-lookup|cert)(?:\/|\?[^\s]*?(?:cert|code|id)=)(\d{7}(?:-\d{1,4})?|\d{4,6}-\d{1,4})\b/i;
+  function parseScannerBarcode(rawText, format = "", allowedGraders = null) {
+    if (!rawText) return null;
+    const text = String(rawText);
+    const allowPsa = !allowedGraders || Boolean(allowedGraders.PSA);
+    const allowTag = !allowedGraders || Boolean(allowedGraders.TAG);
+    const allowCgc = !allowedGraders || Boolean(allowedGraders.CGC);
+    const allowAce = !allowedGraders || Boolean(allowedGraders.ACE);
+    const allowBgs = !allowedGraders || Boolean(allowedGraders.BGS);
+    const allowSgc = !allowedGraders || Boolean(allowedGraders.SGC);
+    const normFormat = String(format || "").toLowerCase().replace(/[_-]/g, "");
+    if (allowBgs) {
+      const bgsUrl = text.match(BGS_CERT_URL_RE);
+      if (bgsUrl) return { grader: "BGS", cert: bgsUrl[1] };
+    }
+    if (allowSgc) {
+      const sgcUrl = text.match(SGC_CERT_URL_RE);
+      if (sgcUrl) return { grader: "SGC", cert: sgcUrl[1] };
+    }
+    const baseAllowed = { PSA: allowPsa, TAG: allowTag, CGC: allowCgc, ACE: allowAce };
+    const t = text.trim();
+    if (!t) return null;
+    if (/https?:\/\/|taggrading\.com|cgc(?:cards|comics)\.com|acegrading\.com|psacard\.com|cert\//i.test(t)) {
+      return parseBarcode(t, baseAllowed);
+    }
+    if (allowSgc && /^\d{4,7}-\d{1,4}$/.test(t)) {
+      return { grader: "SGC", cert: t };
+    }
+    const bgsFormatOk = !normFormat || normFormat === "code128" || normFormat === "itf" || normFormat === "qrcode";
+    if (allowBgs && bgsFormatOk && /^0\d{9}$/.test(t)) {
+      return { grader: "BGS", cert: t };
+    }
+    if (allowSgc && /^\d{7}$/.test(t)) {
+      return { grader: "SGC", cert: t };
+    }
+    const baseHit = parseBarcode(t, baseAllowed);
+    if (baseHit) return baseHit;
+    if (allowBgs && bgsFormatOk) {
+      if (!allowCgc && /^\d{10}$/.test(t)) return { grader: "BGS", cert: t };
+      if (!allowPsa && !allowSgc && /^\d{7,9}$/.test(t)) return { grader: "BGS", cert: t };
+    }
+    return null;
+  }
+  var CARD_LADDER_CSV_HEADERS = /* @__PURE__ */ Object.freeze([
+    "Date Purchased",
+    "Cert #",
+    "Grader",
+    "Investment",
+    "Notes"
+  ]);
+  var CL_CSV_GRADER_NAME = /* @__PURE__ */ Object.freeze({
+    psa: "PSA",
+    cgc: "CGC",
+    beckett: "Beckett",
+    sgc: "SGC"
+  });
+  function sanitizeCsvTextCell(value) {
+    if (value == null) return "";
+    const str = String(value);
+    if (!str) return "";
+    if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(str)) {
+      return `'${str}`;
+    }
+    return str;
+  }
+  function escapeCsvCell(value) {
+    const str = value == null ? "" : String(value);
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  }
+  function buildCardLadderCertCsv(cards, opts = {}) {
+    const list = Array.isArray(cards) ? cards : [];
+    const lineEnding = opts.lineEnding || "\r\n";
+    const dedupe = opts.dedupe !== false;
+    const defaultDate = opts.datePurchased == null ? "" : String(opts.datePurchased).trim();
+    const defaultInvestment = opts.investment == null ? "" : String(opts.investment).trim();
+    const defaultNotes = opts.notes == null ? "" : String(opts.notes);
+    const imported = [];
+    const skipped = [];
+    const seen = /* @__PURE__ */ new Set();
+    const lines = [CARD_LADDER_CSV_HEADERS.map(escapeCsvCell).join(",")];
+    for (const card of list) {
+      if (!card || typeof card !== "object") {
+        skipped.push({ card, grader: "", cert: "", reason: "invalid_cert" });
+        continue;
+      }
+      const rawGrader = String(card.grader || "").trim();
+      const cert = String(card.cert == null ? "" : card.cert).trim();
+      const clGrader = cardLadderCertGrader(rawGrader);
+      if (!clGrader) {
+        skipped.push({ card, grader: rawGrader.toUpperCase(), cert, reason: "unsupported_grader" });
+        continue;
+      }
+      if (!isValidCardLadderCert(clGrader, cert)) {
+        skipped.push({ card, grader: rawGrader.toUpperCase(), cert, reason: "invalid_cert" });
+        continue;
+      }
+      const csvGrader = CL_CSV_GRADER_NAME[clGrader];
+      const dedupeKey = `${csvGrader}:${cert}`;
+      if (dedupe && seen.has(dedupeKey)) {
+        skipped.push({ card, grader: rawGrader.toUpperCase(), cert, reason: "duplicate" });
+        continue;
+      }
+      seen.add(dedupeKey);
+      const rawDate = card.datePurchased != null ? String(card.datePurchased).trim() : defaultDate;
+      const rawInv = card.investment != null ? String(card.investment).trim() : defaultInvestment;
+      const rawNotes = card.notes != null ? String(card.notes) : defaultNotes;
+      const safeDate = sanitizeCsvTextCell(rawDate);
+      const safeInv = /^\d+(?:\.\d+)?$/.test(rawInv) ? rawInv : sanitizeCsvTextCell(rawInv);
+      const safeNotes = sanitizeCsvTextCell(rawNotes);
+      lines.push([
+        escapeCsvCell(safeDate),
+        escapeCsvCell(cert),
+        escapeCsvCell(csvGrader),
+        escapeCsvCell(safeInv),
+        escapeCsvCell(safeNotes)
+      ].join(","));
+      imported.push({
+        cert,
+        grader: rawGrader.toUpperCase(),
+        csvGrader,
+        datePurchased: safeDate,
+        investment: safeInv,
+        notes: safeNotes,
+        card
+      });
+    }
+    return {
+      csv: lines.join(lineEnding),
+      imported,
+      skipped
+    };
+  }
+
+  // src/scanner/multi-slab.js
+  var MULTI_SLAB_ZX_OPTIONS = /* @__PURE__ */ Object.freeze({
+    formats: ["Code128", "ITF", "Code39", "QRCode"],
+    tryHarder: true,
+    tryRotate: false,
+    tryInvert: false,
+    tryDownscale: false,
+    maxNumberOfSymbols: 32
+  });
+  function defaultCertUrl(grader, cert) {
+    const entry = SCANNER_GRADER_MAP[grader];
+    return entry ? entry.certUrl(cert) : "#";
+  }
+  function createMultiSlabScannerRaw(env) {
+    const {
+      drawRegion,
+      createKernels,
+      parseBarcode: parseCode,
+      certUrl,
+      yieldDecode: yieldStep = () => Promise.resolve()
+    } = env;
+    const kernels = createKernels(drawRegion);
+    const { grab: grab2, lanczosGray: lanczosGray2, redChannel: redChannel2, unsharp1D: unsharp1D2, invGamma: invGamma2 } = kernels;
+    const DEFAULT_ALLOWED = {
+      PSA: true,
+      TAG: true,
+      CGC: true,
+      ACE: true,
+      BGS: true,
+      SGC: true
+    };
+    function resolveCertUrl(grader, cert) {
+      if (typeof certUrl === "function") return certUrl(grader, cert);
+      if (grader === "PSA") return `https://www.psacard.com/cert/${cert}/psa`;
+      if (grader === "TAG") return `https://my.taggrading.com/card/${cert}`;
+      if (grader === "CGC") return `https://www.cgccards.com/certlookup/${cert}/`;
+      if (grader === "ACE") return `https://acegrading.com/cert/${cert}`;
+      if (grader === "BGS") return `https://www.beckett.com/grading/card-lookup?item_id=${encodeURIComponent(cert)}&item_type=BGS`;
+      if (grader === "SGC") return `https://gosgc.com/cert-code-lookup?cert=${encodeURIComponent(cert)}`;
+      return "#";
+    }
+    function measureHorizSharpness2(imgData) {
+      const { width: w, height: h, data: s } = imgData;
+      const stepY = Math.max(4, Math.floor(h / 28));
+      const stepX = Math.max(2, Math.floor(w / 270));
+      const tileSum = new Float64Array(9);
+      const tileCnt = new Int32Array(9);
+      let totalSum = 0;
+      let totalCnt = 0;
+      for (let y = stepY; y < h - stepY; y += stepY) {
+        const ty = Math.min(2, Math.floor(y * 3 / h));
+        const row = y * w * 4;
+        for (let x = 2; x < w - 2; x += stepX) {
+          const p0 = row + (x - 1) * 4;
+          const p1 = row + (x + 1) * 4;
+          const g0 = s[p0] * 77 + s[p0 + 1] * 150 + s[p0 + 2] * 29 >> 8;
+          const g1 = s[p1] * 77 + s[p1 + 1] * 150 + s[p1 + 2] * 29 >> 8;
+          const d = g1 - g0;
+          const e = d * d;
+          totalSum += e;
+          totalCnt++;
+          const tx = Math.min(2, Math.floor(x * 3 / w));
+          const ti = ty * 3 + tx;
+          tileSum[ti] += e;
+          tileCnt[ti]++;
+        }
+      }
+      const tiles = new Float32Array(9);
+      let maxTile = 0;
+      for (let i = 0; i < 9; i++) {
+        const v = tileCnt[i] ? tileSum[i] / tileCnt[i] : 0;
+        tiles[i] = v;
+        if (v > maxTile) maxTile = v;
+      }
+      return { global: totalCnt ? totalSum / totalCnt : 0, maxTile, tiles };
+    }
+    const GAMMA_LUTS = /* @__PURE__ */ new Map();
+    function gammaContrast(imgData, gamma = 0.5) {
+      let lut = GAMMA_LUTS.get(gamma);
+      if (!lut) {
+        lut = new Uint8Array(256);
+        for (let i = 0; i < 256; i++) lut[i] = Math.round((i / 255) ** gamma * 255);
+        GAMMA_LUTS.set(gamma, lut);
+      }
+      const { width: w, height: h, data: s } = imgData;
+      let lo = 255;
+      let hi = 0;
+      for (let i = 0; i < s.length; i += 4) {
+        const v = s[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      const span = hi > lo + 16 ? 255 / (hi - lo) : 1;
+      const base = hi > lo + 16 ? lo : 0;
+      const out = new ImageData(w, h);
+      const d = out.data;
+      for (let i = 0; i < s.length; i += 4) {
+        let idx = Math.round((s[i] - base) * span);
+        if (idx < 0) idx = 0;
+        else if (idx > 255) idx = 255;
+        const v = lut[idx];
+        d[i] = d[i + 1] = d[i + 2] = v;
+        d[i + 3] = 255;
+      }
+      out._isGray = true;
+      return out;
+    }
+    function padWhite(imgData, padX = 36, padY = 10) {
+      const { width: sw, height: sh, data: s } = imgData;
+      const dw = sw + padX * 2;
+      const dh = sh + padY * 2;
+      const out = new ImageData(dw, dh);
+      out.data.fill(255);
+      for (let y = 0; y < sh; y++) {
+        const srcOff = y * sw * 4;
+        const dstOff = ((y + padY) * dw + padX) * 4;
+        out.data.set(s.subarray(srcOff, srcOff + sw * 4), dstOff);
+      }
+      if (imgData._isGray) out._isGray = true;
+      return out;
+    }
+    function detectCandidateLabels(imgData, allowed = DEFAULT_ALLOWED) {
+      const { width: W, height: H, data: d } = imgData;
+      const step = Math.max(2, Math.round(Math.max(W, H) / 480));
+      const sw = Math.floor(W / step);
+      const sh = Math.floor(H / step);
+      const n = sw * sh;
+      if (n <= 0) return [];
+      const wantBright = Boolean(allowed.CGC || allowed.SGC || allowed.BGS);
+      const redMask = new Uint8Array(n);
+      const brightMask = new Uint8Array(n);
+      const lum = new Uint8Array(n);
+      for (let y = 0; y < sh; y++) {
+        const sy = y * step;
+        for (let x = 0; x < sw; x++) {
+          const i = (sy * W + x * step) * 4;
+          const r = d[i];
+          const g = d[i + 1];
+          const b = d[i + 2];
+          const l = r * 77 + g * 150 + b * 29 >> 8;
+          const idx = y * sw + x;
+          lum[idx] = l;
+          if (allowed.PSA && r > 110 && r - g > 40 && r - b > 35) redMask[idx] = 1;
+          if (wantBright) {
+            const sat = Math.max(r, g, b) - Math.min(r, g, b);
+            if (l > 115 && (sat < 50 || r > b && r - g < 50 && g - b < 95)) brightMask[idx] = 1;
+          }
+        }
+      }
+      const labels = [];
+      const vis = new Uint8Array(n);
+      const qx = new Int32Array(n);
+      const qy = new Int32Array(n);
+      if (allowed.PSA) {
+        const dil = new Uint8Array(n);
+        const rad = 2;
+        for (let y = 0; y < sh; y++) {
+          for (let x = 0; x < sw; x++) {
+            if (!redMask[y * sw + x]) continue;
+            const y0 = Math.max(0, y - rad);
+            const y1 = Math.min(sh - 1, y + rad);
+            const x0 = Math.max(0, x - rad);
+            const x1 = Math.min(sw - 1, x + rad);
+            for (let yy = y0; yy <= y1; yy++) {
+              const row = yy * sw;
+              for (let xx = x0; xx <= x1; xx++) dil[row + xx] = 1;
+            }
+          }
+        }
+        for (let y = 0; y < sh; y++) {
+          for (let x = 0; x < sw; x++) {
+            const idx = y * sw + x;
+            if (!dil[idx] || vis[idx]) continue;
+            let head = 0;
+            let tail = 0;
+            qx[tail] = x;
+            qy[tail] = y;
+            tail++;
+            vis[idx] = 1;
+            let x0 = x;
+            let x1 = x;
+            let y0 = y;
+            let y1 = y;
+            let redCnt = 0;
+            while (head < tail) {
+              const cx = qx[head];
+              const cy = qy[head];
+              head++;
+              if (redMask[cy * sw + cx]) redCnt++;
+              if (cx < x0) x0 = cx;
+              if (cx > x1) x1 = cx;
+              if (cy < y0) y0 = cy;
+              if (cy > y1) y1 = cy;
+              if (cx > 0 && dil[cy * sw + cx - 1] && !vis[cy * sw + cx - 1]) {
+                vis[cy * sw + cx - 1] = 1;
+                qx[tail] = cx - 1;
+                qy[tail] = cy;
+                tail++;
+              }
+              if (cx + 1 < sw && dil[cy * sw + cx + 1] && !vis[cy * sw + cx + 1]) {
+                vis[cy * sw + cx + 1] = 1;
+                qx[tail] = cx + 1;
+                qy[tail] = cy;
+                tail++;
+              }
+              if (cy > 0 && dil[(cy - 1) * sw + cx] && !vis[(cy - 1) * sw + cx]) {
+                vis[(cy - 1) * sw + cx] = 1;
+                qx[tail] = cx;
+                qy[tail] = cy - 1;
+                tail++;
+              }
+              if (cy + 1 < sh && dil[(cy + 1) * sw + cx] && !vis[(cy + 1) * sw + cx]) {
+                vis[(cy + 1) * sw + cx] = 1;
+                qx[tail] = cx;
+                qy[tail] = cy + 1;
+                tail++;
+              }
+            }
+            const bw = (x1 - x0 + 1) * step;
+            const bh = (y1 - y0 + 1) * step;
+            const aspect = bw / (bh || 1);
+            if (bw >= 110 && bh >= 32 && bh <= H * 0.34 && aspect >= 1.5 && redCnt >= 20) {
+              const splits = aspect > 4.6 ? Math.round(aspect / 3) : 1;
+              const subW = bw / splits;
+              for (let k = 0; k < splits; k++) {
+                const sx0 = Math.floor(x0 + k * (x1 - x0 + 1) / splits);
+                const sx1 = Math.min(sw - 1, Math.floor(x0 + (k + 1) * (x1 - x0 + 1) / splits));
+                const ix0 = Math.min(sx1, sx0 + Math.max(2, Math.round((sx1 - sx0) * 0.16)));
+                const ix1 = Math.max(ix0, sx1 - Math.max(2, Math.round((sx1 - sx0) * 0.16)));
+                const iy0 = Math.min(y1, y0 + Math.max(2, Math.round((y1 - y0) * 0.22)));
+                const iy1 = Math.max(iy0, y1 - Math.max(2, Math.round((y1 - y0) * 0.22)));
+                let lightNeutral = 0;
+                let redInterior = 0;
+                let intCnt = 0;
+                for (let yy = iy0; yy <= iy1; yy++) {
+                  for (let xx = ix0; xx <= ix1; xx++) {
+                    const ci = yy * sw + xx;
+                    intCnt++;
+                    if (redMask[ci]) {
+                      redInterior++;
+                      continue;
+                    }
+                    const pi = (yy * step * W + xx * step) * 4;
+                    const sat = Math.max(d[pi], d[pi + 1], d[pi + 2]) - Math.min(d[pi], d[pi + 1], d[pi + 2]);
+                    if (lum[ci] > 115 && sat < 65) lightNeutral++;
+                  }
+                }
+                if (intCnt < 6 || lightNeutral / intCnt < 0.38 || redInterior / intCnt > 0.35) continue;
+                const lx = Math.max(0, Math.floor(x0 * step + k * subW));
+                const ly = Math.max(0, Math.floor(y0 * step));
+                const lw = Math.min(W - lx, Math.ceil(subW));
+                const lh = Math.min(H - ly, Math.ceil(bh));
+                if (lw >= 90 && lh >= 28) labels.push({ x: lx, y: ly, w: lw, h: lh, grader: "PSA" });
+              }
+            }
+          }
+        }
+      }
+      if (wantBright) {
+        vis.fill(0);
+        for (let y = 0; y < sh; y++) {
+          for (let x = 0; x < sw; x++) {
+            const idx = y * sw + x;
+            if (!brightMask[idx] || vis[idx]) continue;
+            let head = 0;
+            let tail = 0;
+            qx[tail] = x;
+            qy[tail] = y;
+            tail++;
+            vis[idx] = 1;
+            let x0 = x;
+            let x1 = x;
+            let y0 = y;
+            let y1 = y;
+            let cnt = 0;
+            while (head < tail) {
+              const cx = qx[head];
+              const cy = qy[head];
+              head++;
+              cnt++;
+              if (cx < x0) x0 = cx;
+              if (cx > x1) x1 = cx;
+              if (cy < y0) y0 = cy;
+              if (cy > y1) y1 = cy;
+              if (cx > 0 && brightMask[cy * sw + cx - 1] && !vis[cy * sw + cx - 1]) {
+                vis[cy * sw + cx - 1] = 1;
+                qx[tail] = cx - 1;
+                qy[tail] = cy;
+                tail++;
+              }
+              if (cx + 1 < sw && brightMask[cy * sw + cx + 1] && !vis[cy * sw + cx + 1]) {
+                vis[cy * sw + cx + 1] = 1;
+                qx[tail] = cx + 1;
+                qy[tail] = cy;
+                tail++;
+              }
+              if (cy > 0 && brightMask[(cy - 1) * sw + cx] && !vis[(cy - 1) * sw + cx]) {
+                vis[(cy - 1) * sw + cx] = 1;
+                qx[tail] = cx;
+                qy[tail] = cy - 1;
+                tail++;
+              }
+              if (cy + 1 < sh && brightMask[(cy + 1) * sw + cx] && !vis[(cy + 1) * sw + cx]) {
+                vis[(cy + 1) * sw + cx] = 1;
+                qx[tail] = cx;
+                qy[tail] = cy + 1;
+                tail++;
+              }
+            }
+            const bw = (x1 - x0 + 1) * step;
+            const bh = (y1 - y0 + 1) * step;
+            const fill = cnt / ((x1 - x0 + 1) * (y1 - y0 + 1));
+            const aspect = bw / (bh || 1);
+            if (bw >= 135 && bw <= W * 0.85 && bh >= 42 && bh <= H * 0.3 && aspect >= 1.5 && aspect <= 5.5 && fill > 0.45) {
+              let darkAbove = 0;
+              let checkN = 0;
+              const ay = Math.max(0, y0 - 4);
+              for (let xx = x0; xx <= x1; xx += 2) {
+                checkN++;
+                if (lum[ay * sw + xx] < 115) darkAbove++;
+              }
+              const darkAboveRatio = checkN > 0 ? darkAbove / checkN : 0;
+              let darkSides = 0;
+              let sideN = 0;
+              const lxCheck = Math.max(0, x0 - 4);
+              const rxCheck = Math.min(sw - 1, x1 + 4);
+              for (let yy = y0; yy <= y1; yy += 2) {
+                sideN += 2;
+                if (lum[yy * sw + lxCheck] < 90) darkSides++;
+                if (lum[yy * sw + rxCheck] < 90) darkSides++;
+              }
+              const darkSidesRatio = sideN > 0 ? darkSides / sideN : 0;
+              if (darkAboveRatio >= 0.4) {
+                const rx = x0 * step;
+                const ry = y0 * step;
+                const overlapsPsa = labels.some((l) => l.grader === "PSA" && rx < l.x + l.w && rx + bw > l.x && ry < l.y + l.h && ry + bh > l.y);
+                if (!overlapsPsa) {
+                  let grader = null;
+                  if (allowed.SGC && darkSidesRatio >= 0.65 && (!allowed.CGC || darkAboveRatio >= 0.65)) {
+                    grader = "SGC";
+                  } else if (allowed.CGC) {
+                    grader = "CGC";
+                  } else if (allowed.SGC) {
+                    grader = "SGC";
+                  } else if (allowed.BGS) {
+                    grader = "BGS";
+                  }
+                  if (grader) {
+                    labels.push({ x: rx, y: ry, w: bw, h: bh, grader });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      return labels;
+    }
+    function estimateSlabBox(grader, barcodeBox, labelBox, W, H) {
+      let x;
+      let y;
+      let w;
+      let h;
+      if (labelBox && labelBox.w > 40) {
+        w = labelBox.w * 1.14;
+        h = w * 1.66;
+        x = labelBox.x - w * 0.07;
+        y = labelBox.y - h * (grader === "CGC" ? 0.08 : 0.05);
+      } else {
+        const bw = Math.max(20, barcodeBox.w);
+        const bh = Math.max(12, barcodeBox.h);
+        const isQr = Math.abs(bw - bh) < Math.max(bw, bh) * 0.35;
+        if (isQr) {
+          w = bw / 0.17;
+          h = w * 1.66;
+          x = grader === "TAG" ? barcodeBox.x - w * 0.72 : barcodeBox.x - w * 0.42;
+          y = barcodeBox.y - h * 0.07;
+        } else {
+          w = bw / 0.36;
+          h = w * 1.66;
+          x = barcodeBox.x - w * (grader === "CGC" ? 0.12 : 0.11);
+          y = barcodeBox.y - h * (grader === "CGC" ? 0.16 : 0.13);
+        }
+      }
+      const cx = Math.max(0, Math.min(W - 1, Math.round(x)));
+      const cy = Math.max(0, Math.min(H - 1, Math.round(y)));
+      const cw = Math.max(10, Math.min(W - cx, Math.round(w - (cx - x))));
+      const ch = Math.max(10, Math.min(H - cy, Math.round(h - (cy - y))));
+      return { x: cx, y: cy, w: cw, h: ch };
+    }
+    async function scanMultiSlabCanvas(dec, src, opts = {}) {
+      const allowed = opts.allowed || DEFAULT_ALLOWED;
+      const thorough = opts.thorough !== false;
+      const scanLabels = opts.scanLabels !== false;
+      const isRegionAlreadyScanned = opts.isRegionAlreadyScanned || null;
+      const isCancelled = opts.isCancelled || (() => false);
+      const W = src.naturalWidth || src.width;
+      const H = src.naturalHeight || src.height;
+      const fullImg = grab2(src, { x: 0, y: 0, w: W, h: H }, 1, false);
+      const fw = fullImg.width;
+      const fh = fullImg.height;
+      const fScaleX = fw / W;
+      const fScaleY = fh / H;
+      const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
+      const measureLabelSharp = (l) => {
+        const x0 = Math.max(1, Math.floor(l.x));
+        const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
+        const x1 = Math.min(fw - 2, Math.ceil(l.x + l.w));
+        const y1 = Math.min(fh - 1, Math.ceil(l.y + l.h * 0.95));
+        const d = fullImg.data;
+        let sum = 0;
+        let cnt = 0;
+        for (let y = y0; y < y1; y += 2) {
+          const row = y * fw * 4;
+          for (let x = x0; x < x1; x += 2) {
+            const p0 = row + (x - 1) * 4;
+            const p1 = row + (x + 1) * 4;
+            const diff = d[p1] - d[p0];
+            sum += diff * diff;
+            cnt++;
+          }
+        }
+        return cnt ? sum / cnt : 0;
+      };
+      const candidateLabels = rawLabels.map((l) => {
+        const localSharp = measureLabelSharp(l);
+        return fw === W && fh === H ? { ...l, localSharp } : {
+          x: Math.round(l.x / fScaleX),
+          y: Math.round(l.y / fScaleY),
+          w: Math.round(l.w / fScaleX),
+          h: Math.round(l.h / fScaleY),
+          grader: l.grader,
+          localSharp
+        };
+      });
+      const formats = [];
+      if (allowed.PSA || allowed.CGC || allowed.BGS || allowed.SGC) formats.push("Code128");
+      if (allowed.PSA || allowed.BGS) formats.push("ITF");
+      if (allowed.ACE || allowed.SGC) formats.push("Code39");
+      if (allowed.PSA || allowed.CGC || allowed.TAG || allowed.ACE || allowed.BGS || allowed.SGC) formats.push("QRCode");
+      const uniqueFormats = [...new Set(formats)];
+      if (!uniqueFormats.length) return { detections: [], candidateLabels };
+      const hitsByKey = /* @__PURE__ */ new Map();
+      const recordHit = (parsed, format, pos, offX, offY, scaleX, scaleY, matchedLabel = null) => {
+        if (!parsed || !pos || !pos.topLeft) return;
+        const pts = [pos.topLeft, pos.topRight, pos.bottomRight, pos.bottomLeft].filter(Boolean).map((p) => ({ x: p.x / scaleX + offX, y: p.y / scaleY + offY }));
+        const xs = pts.map((p) => p.x);
+        const ys = pts.map((p) => p.y);
+        const bx = Math.min(...xs);
+        const by = Math.min(...ys);
+        const barcodeBox = {
+          x: bx,
+          y: by,
+          w: Math.max(4, Math.max(...xs) - bx),
+          h: Math.max(4, Math.max(...ys) - by),
+          quad: pts
+        };
+        const cx = bx + barcodeBox.w * 0.5;
+        const cy = by + barcodeBox.h * 0.5;
+        const lbl = matchedLabel || candidateLabels.find((l) => cx >= l.x - 16 && cx <= l.x + l.w + 16 && cy >= l.y - 16 && cy <= l.y + l.h + 16) || null;
+        const slabBox = estimateSlabBox(parsed.grader, barcodeBox, lbl, W, H);
+        const key = `${parsed.grader}:${parsed.cert}`;
+        const existing = hitsByKey.get(key);
+        if (!existing || !existing.labelBox && lbl) {
+          hitsByKey.set(key, {
+            grader: parsed.grader,
+            cert: parsed.cert,
+            certUrl: resolveCertUrl(parsed.grader, parsed.cert),
+            format: format || "Barcode",
+            source: "barcode",
+            barcodeBox,
+            slabBox,
+            labelBox: lbl
+          });
+        }
+      };
+      const baseOpts = {
+        formats: uniqueFormats,
+        tryHarder: true,
+        tryRotate: thorough,
+        tryInvert: false,
+        tryDownscale: true,
+        maxNumberOfSymbols: 32
+      };
+      const bandH = Math.min(fh, Math.max(480, Math.round(fh * 0.44)));
+      const stepY = Math.max(200, Math.round(bandH * 0.68));
+      for (let top = 0; top < fh; top += stepY) {
+        if (isCancelled()) break;
+        const h = Math.min(bandH, fh - top);
+        const slice = fullImg.data.subarray(top * fw * 4, (top + h) * fw * 4);
+        const band = new ImageData(slice, fw, h);
+        const res = await dec.readDetailed(band, baseOpts);
+        for (const r of res) {
+          const parsed = parseCode(r.text, r.format, allowed);
+          if (parsed) recordHit(parsed, r.format, r.position, 0, top / fScaleY, fScaleX, fScaleY);
+        }
+        if (allowed.PSA) {
+          const redRes = await dec.readDetailed(redChannel2(band), { ...baseOpts, tryRotate: false });
+          for (const r of redRes) {
+            const parsed = parseCode(r.text, r.format, allowed);
+            if (parsed) recordHit(parsed, r.format, r.position, 0, top / fScaleY, fScaleX, fScaleY);
+          }
+        }
+        if (top + h >= fh) break;
+        await yieldStep();
+      }
+      if (scanLabels && candidateLabels.length) {
+        const labelOpts = {
+          formats: uniqueFormats,
+          tryHarder: true,
+          tryRotate: false,
+          tryInvert: false,
+          tryDownscale: false,
+          minLineCount: 2,
+          maxNumberOfSymbols: 6
+        };
+        for (const lbl of candidateLabels) {
+          if (isCancelled()) break;
+          const alreadyHit = [...hitsByKey.values()].some((h) => {
+            const cx = h.barcodeBox.x + h.barcodeBox.w * 0.5;
+            const cy = h.barcodeBox.y + h.barcodeBox.h * 0.5;
+            return cx >= lbl.x - 10 && cx <= lbl.x + lbl.w + 10 && cy >= lbl.y - 10 && cy <= lbl.y + lbl.h + 10;
+          });
+          if (alreadyHit) continue;
+          if (isRegionAlreadyScanned && isRegionAlreadyScanned(lbl)) continue;
+          const isPsa = lbl.grader === "PSA";
+          const isCgc = lbl.grader === "CGC";
+          const cropRect = isCgc ? {
+            x: Math.min(W - 1, lbl.x + 6),
+            y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.42)),
+            w: Math.max(16, lbl.w - 12),
+            h: Math.max(16, Math.ceil(lbl.h * 0.6))
+          } : {
+            x: Math.max(0, lbl.x - 4),
+            y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)),
+            w: Math.min(W - Math.max(0, lbl.x - 4), lbl.w + 8),
+            h: Math.min(H - Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)), Math.ceil(lbl.h * 0.76))
+          };
+          const scale = lbl.w < 420 ? 3 : 2;
+          const padX = 36;
+          const padY = 10;
+          const rawCrop = grab2(src, cropRect, 1, false);
+          const chanCrop = isPsa ? redChannel2(rawCrop) : rawCrop;
+          const padded = padWhite(chanCrop, padX, padY);
+          const up = lanczosGray2(padded, Math.round(padded.width * scale), Math.round(padded.height * scale));
+          const sharp1 = unsharp1D2(up, 2, false, 1);
+          const gamma1 = gammaContrast(sharp1, 0.5);
+          const rowAvgUp = gammaContrast(unsharp1D2(up, 3.8, false, Math.round(scale * 1.5)), 0.5);
+          let foundInLabel = false;
+          const cands = thorough ? [gamma1, rowAvgUp, sharp1, up] : [gamma1, rowAvgUp, sharp1];
+          for (const cand of cands) {
+            for (const bin of ["LocalAverage", "FixedThreshold"]) {
+              const res = await dec.readDetailed(cand, { ...labelOpts, binarizer: bin });
+              for (const r of res) {
+                const parsed = parseCode(r.text, r.format, allowed);
+                if (!parsed) continue;
+                recordHit(parsed, r.format, r.position, cropRect.x - padX, cropRect.y - padY, scale, scale, lbl);
+                foundInLabel = true;
+              }
+              if (foundInLabel) break;
+            }
+            if (foundInLabel) break;
+          }
+          await yieldStep();
+        }
+      }
+      if (thorough && allowed.TAG) {
+        const tagOpts = {
+          formats: ["QRCode"],
+          tryHarder: true,
+          tryRotate: true,
+          tryInvert: false,
+          tryDownscale: true,
+          maxNumberOfSymbols: 16
+        };
+        const scale = W < 1600 ? 2 : 1;
+        const qrBandH = Math.min(H, Math.round(H * 0.55));
+        for (let top = 0; top < H; top += Math.max(200, Math.round(qrBandH * 0.75))) {
+          if (isCancelled()) break;
+          const h = Math.min(qrBandH, H - top);
+          const up = grab2(src, { x: 0, y: top, w: W, h }, scale, scale > 1);
+          for (const exp of [2.4, 3.6]) {
+            const res = await dec.readDetailed(invGamma2(up, exp), { ...tagOpts, binarizer: "LocalAverage" });
+            for (const r of res) {
+              const parsed = parseCode(r.text, r.format, { TAG: true });
+              if (parsed) recordHit(parsed, r.format, r.position, 0, top, scale, scale);
+            }
+          }
+          if (top + h >= H) break;
+          await yieldStep();
+        }
+      }
+      return { detections: [...hitsByKey.values()], candidateLabels };
+    }
+    return {
+      grab: grab2,
+      lanczosGray: lanczosGray2,
+      redChannel: redChannel2,
+      unsharp1D: unsharp1D2,
+      invGamma: invGamma2,
+      measureHorizSharpness: measureHorizSharpness2,
+      gammaContrast,
+      padWhite,
+      detectCandidateLabels,
+      estimateSlabBox,
+      scanMultiSlabCanvas
+    };
+  }
+  function createMultiSlabScanner(env = {}) {
+    return createMultiSlabScannerRaw({
+      createKernels: createImageKernels,
+      parseBarcode: parseScannerBarcode,
+      certUrl: defaultCertUrl,
+      yieldDecode: () => Promise.resolve(),
+      ...env
+    });
+  }
+  var pureScannerInstance = null;
+  function getPureScanner() {
+    if (!pureScannerInstance) {
+      pureScannerInstance = createMultiSlabScanner({
+        drawRegion: () => {
+          throw new Error("drawRegion is required for grab/scanMultiSlabCanvas");
+        }
+      });
+    }
+    return pureScannerInstance;
+  }
+  function measureHorizSharpness(imgData) {
+    return getPureScanner().measureHorizSharpness(imgData);
+  }
+  function buildMultiSlabWorkerScript(zxingJsCode) {
+    const workerMain = (createScannerFn, createKernelsFn, parseCodeFn) => {
+      let owork = null;
+      let owctx = null;
+      let hasOffscreen2d = false;
+      try {
+        if (typeof OffscreenCanvas === "function") {
+          owork = new OffscreenCanvas(1, 1);
+          owctx = owork.getContext("2d", { willReadFrequently: true });
+          hasOffscreen2d = !!owctx;
+        }
+      } catch {
+        owork = null;
+        owctx = null;
+        hasOffscreen2d = false;
+      }
+      function drawFromRgba(src, sx, sy, sw, sh, dw, dh) {
+        const SW = src.width;
+        const SH = src.height;
+        const s = src.data;
+        const out = new ImageData(dw, dh);
+        const d = out.data;
+        if (sw === dw && sh === dh && sx >= 0 && sy >= 0 && sx + sw <= SW && sy + sh <= SH && (sx | 0) === sx && (sy | 0) === sy) {
+          const rowBytes = dw * 4;
+          for (let y = 0; y < dh; y++) {
+            const srcOff = ((sy + y) * SW + sx) * 4;
+            d.set(s.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+          }
+          return out;
+        }
+        const scaleX = sw / dw;
+        const scaleY = sh / dh;
+        for (let y = 0; y < dh; y++) {
+          const fy = sy + (y + 0.5) * scaleY - 0.5;
+          const y0 = Math.max(0, Math.min(SH - 1, Math.floor(fy)));
+          const y1 = Math.min(SH - 1, y0 + 1);
+          const wy = Math.max(0, Math.min(1, fy - y0));
+          const iy = 1 - wy;
+          const r0 = y0 * SW;
+          const r1 = y1 * SW;
+          let di = y * dw * 4;
+          for (let x = 0; x < dw; x++, di += 4) {
+            const fx = sx + (x + 0.5) * scaleX - 0.5;
+            const x0 = Math.max(0, Math.min(SW - 1, Math.floor(fx)));
+            const x1 = Math.min(SW - 1, x0 + 1);
+            const wx = Math.max(0, Math.min(1, fx - x0));
+            const ix = 1 - wx;
+            const i00 = (r0 + x0) * 4;
+            const i10 = (r0 + x1) * 4;
+            const i01 = (r1 + x0) * 4;
+            const i11 = (r1 + x1) * 4;
+            const w00 = ix * iy;
+            const w10 = wx * iy;
+            const w01 = ix * wy;
+            const w11 = wx * wy;
+            d[di] = Math.round(s[i00] * w00 + s[i10] * w10 + s[i01] * w01 + s[i11] * w11);
+            d[di + 1] = Math.round(s[i00 + 1] * w00 + s[i10 + 1] * w10 + s[i01 + 1] * w01 + s[i11 + 1] * w11);
+            d[di + 2] = Math.round(s[i00 + 2] * w00 + s[i10 + 2] * w10 + s[i01 + 2] * w01 + s[i11 + 2] * w11);
+            d[di + 3] = 255;
+          }
+        }
+        return out;
+      }
+      function drawRegionWorker(src, sx, sy, sw, sh, dw, dh, smooth) {
+        if (src && src._rgba) return drawFromRgba(src, sx, sy, sw, sh, dw, dh);
+        owork.width = dw;
+        owork.height = dh;
+        if (smooth) {
+          owctx.imageSmoothingEnabled = true;
+          owctx.imageSmoothingQuality = "high";
+        }
+        owctx.drawImage(src, sx, sy, sw, sh, 0, 0, dw, dh);
+        return owctx.getImageData(0, 0, dw, dh);
+      }
+      const scanner = createScannerFn({
+        drawRegion: drawRegionWorker,
+        createKernels: createKernelsFn,
+        parseBarcode: parseCodeFn,
+        yieldDecode: () => Promise.resolve()
+      });
+      let dec = null;
+      let jobChain = Promise.resolve();
+      self.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === "init") {
+          (async () => {
+            const zx = typeof ZXingWASM !== "undefined" && ZXingWASM || self.ZXingWASM;
+            if (!zx || typeof zx.prepareZXingModule !== "function") {
+              throw new Error("ZXingWASM unavailable in multi-slab worker");
+            }
+            const baseOpts = msg.zxOptions || {};
+            await zx.prepareZXingModule({ overrides: { wasmBinary: msg.wasmBinary }, fireImmediately: true });
+            dec = {
+              readDetailed: async (imageData, extra) => {
+                const res = await zx.readBarcodes(imageData, { ...baseOpts, ...extra });
+                return res.map((r) => ({
+                  text: r.text,
+                  format: r.format || "",
+                  lineCount: r.lineCount || 0,
+                  position: r.position || null
+                }));
+              }
+            };
+            self.postMessage({ type: "ready", offscreen2d: hasOffscreen2d });
+          })().catch((err) => {
+            self.postMessage({ type: "initError", message: err && err.message || String(err) });
+          });
+          return;
+        }
+        if (msg.type === "scan") {
+          jobChain = jobChain.then(async () => {
+            try {
+              if (!dec) throw new Error("multi-slab worker decoder not initialized");
+              const src = msg.bmp || { _rgba: true, width: msg.w, height: msg.h, data: new Uint8ClampedArray(msg.rgba) };
+              const res = await scanner.scanMultiSlabCanvas(dec, src, msg.opts || {});
+              self.postMessage({
+                type: "result",
+                id: msg.id,
+                detections: res.detections,
+                candidateLabels: res.candidateLabels
+              });
+            } catch (err) {
+              self.postMessage({ type: "error", id: msg.id, message: err && err.message || String(err) });
+            } finally {
+              if (msg.bmp && typeof msg.bmp.close === "function") {
+                try {
+                  msg.bmp.close();
+                } catch {
+                }
+              }
+              if (owork) {
+                owork.width = 0;
+                owork.height = 0;
+              }
+            }
+          });
+        }
+      };
+    };
+    const preamble = [
+      `const PSA_CERT_URL_RE = new RegExp(${JSON.stringify(PSA_CERT_URL_RE.source)}, 'i');`,
+      `const TAG_CERT_URL_RE = new RegExp(${JSON.stringify(TAG_CERT_URL_RE.source)}, 'i');`,
+      `const CGC_CERT_URL_RE = new RegExp(${JSON.stringify(CGC_CERT_URL_RE.source)}, 'i');`,
+      `const ACE_CERT_URL_RE = new RegExp(${JSON.stringify(ACE_CERT_URL_RE.source)}, 'i');`,
+      `const BGS_CERT_URL_RE = new RegExp(${JSON.stringify(BGS_CERT_URL_RE.source)}, 'i');`,
+      `const SGC_CERT_URL_RE = new RegExp(${JSON.stringify(SGC_CERT_URL_RE.source)}, 'i');`,
+      `const parseBarcode = (${parseBarcode.toString()});`,
+      `const __parseScannerBarcode = (${parseScannerBarcode.toString()});`,
+      `const __createImageKernels = (${createImageKernels.toString()});`,
+      `const __createMultiSlabScanner = (${createMultiSlabScannerRaw.toString()});`
+    ].join("\n");
+    return `${zxingJsCode}
+;(() => {
+${preamble}
+;(${workerMain.toString()})(__createMultiSlabScanner, __createImageKernels, __parseScannerBarcode);
+})();
+`;
+  }
+  function extractRgbaBuffer(src) {
+    if (src && src.data instanceof Uint8ClampedArray) {
+      const copy = new Uint8ClampedArray(src.data);
+      return { buf: copy.buffer, w: src.width, h: src.height };
+    }
+    const w = src.naturalWidth || src.width;
+    const h = src.naturalHeight || src.height;
+    const imgData = drawRegionMainThread(src, 0, 0, w, h, w, h, false);
+    releaseWorkCanvas();
+    return { buf: imgData.data.buffer, w, h };
+  }
+  function createMultiSlabWorkerBridge(options = {}) {
+    const loadJs = options.loadZxingJs || loadZxingJs;
+    const loadBin = options.loadWasm || loadWasm;
+    const getMainDecoder = options.getDecoder || getDecoder;
+    const initTimeoutMs = options.initTimeoutMs || WORKER_INIT_TIMEOUT_MS;
+    const jobTimeoutMs = options.jobTimeoutMs || WORKER_JOB_TIMEOUT_MS;
+    let workerPromise2 = null;
+    let workerDisabled2 = false;
+    let activeWorker2 = null;
+    let nextId = 1;
+    const pending = /* @__PURE__ */ new Map();
+    const mainScanner = createMultiSlabScanner({
+      drawRegion: (src, sx, sy, sw, sh, dw, dh, smooth) => {
+        if (src && src.data instanceof Uint8ClampedArray) {
+          if (sx === 0 && sy === 0 && sw === src.width && sh === src.height && dw === src.width && dh === src.height) {
+            return new ImageData(new Uint8ClampedArray(src.data), dw, dh);
+          }
+          const out = new ImageData(dw, dh);
+          const sxScale = sw / dw;
+          const syScale = sh / dh;
+          for (let y = 0; y < dh; y++) {
+            const y0 = Math.max(0, Math.min(src.height - 1, Math.floor(sy + y * syScale)));
+            for (let x = 0; x < dw; x++) {
+              const x0 = Math.max(0, Math.min(src.width - 1, Math.floor(sx + x * sxScale)));
+              const si = (y0 * src.width + x0) * 4;
+              const di = (y * dw + x) * 4;
+              out.data[di] = src.data[si];
+              out.data[di + 1] = src.data[si + 1];
+              out.data[di + 2] = src.data[si + 2];
+              out.data[di + 3] = 255;
+            }
+          }
+          return out;
+        }
+        return drawRegionMainThread(src, sx, sy, sw, sh, dw, dh, smooth);
+      },
+      yieldDecode
+    });
+    function terminate(reason) {
+      if (activeWorker2) {
+        try {
+          activeWorker2.terminate();
+        } catch {
+        }
+        activeWorker2 = null;
+      }
+      for (const [, entry] of pending) {
+        clearTimeout(entry.timer);
+        const err = new Error(reason || "multi-slab worker terminated");
+        err._workerFatal = true;
+        entry.reject(err);
+      }
+      pending.clear();
+      if (reason) log("multi-slab worker disabled, using main-thread fallback:", reason);
+    }
+    function ensureWorker() {
+      if (workerDisabled2) return Promise.resolve(null);
+      if (workerPromise2) return workerPromise2;
+      if (typeof Worker !== "function" || typeof Blob !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+        workerDisabled2 = true;
+        return Promise.resolve(null);
+      }
+      workerPromise2 = (async () => {
+        let worker = null;
+        let blobUrl = null;
+        try {
+          const [zxingJsCode, wasmBinary] = await Promise.all([loadJs(), loadBin()]);
+          const script = buildMultiSlabWorkerScript(zxingJsCode);
+          blobUrl = URL.createObjectURL(new Blob([script], { type: "application/javascript" }));
+          worker = new Worker(blobUrl);
+          URL.revokeObjectURL(blobUrl);
+          blobUrl = null;
+          const caps = await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("multi-slab worker init timed out")), initTimeoutMs);
+            const onMsg = (ev) => {
+              const d = ev.data;
+              if (!d) return;
+              if (d.type === "ready") {
+                clearTimeout(timer);
+                worker.removeEventListener("message", onMsg);
+                worker.removeEventListener("error", onErr);
+                resolve({ offscreen2d: !!d.offscreen2d });
+              } else if (d.type === "initError") {
+                clearTimeout(timer);
+                worker.removeEventListener("message", onMsg);
+                worker.removeEventListener("error", onErr);
+                reject(new Error(d.message || "multi-slab worker init error"));
+              }
+            };
+            const onErr = (ev) => {
+              clearTimeout(timer);
+              worker.removeEventListener("message", onMsg);
+              worker.removeEventListener("error", onErr);
+              reject(new Error(ev && ev.message || "multi-slab worker error during init"));
+            };
+            worker.addEventListener("message", onMsg);
+            worker.addEventListener("error", onErr);
+            const wasmCopy = wasmBinary.slice(0);
+            worker.postMessage({ type: "init", wasmBinary: wasmCopy, zxOptions: MULTI_SLAB_ZX_OPTIONS }, [wasmCopy]);
+          });
+          activeWorker2 = worker;
+          const failAll = (msg) => {
+            workerDisabled2 = true;
+            workerPromise2 = Promise.resolve(null);
+            terminate(msg);
+          };
+          worker.addEventListener("message", (ev) => {
+            const d = ev.data;
+            if (!d || d.id == null) return;
+            const entry = pending.get(d.id);
+            if (!entry) return;
+            pending.delete(d.id);
+            clearTimeout(entry.timer);
+            if (d.type === "result") {
+              entry.resolve({
+                detections: d.detections || [],
+                candidateLabels: d.candidateLabels || [],
+                backend: "worker"
+              });
+            } else {
+              entry.reject(new Error(d.message || "multi-slab worker scan error"));
+            }
+          });
+          worker.addEventListener("error", (ev) => failAll(ev && ev.message || "multi-slab worker crashed"));
+          worker.addEventListener("messageerror", () => failAll("multi-slab worker messageerror"));
+          return { worker, caps };
+        } catch (e) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          if (worker) {
+            try {
+              worker.terminate();
+            } catch {
+            }
+          }
+          workerDisabled2 = true;
+          workerPromise2 = Promise.resolve(null);
+          log("multi-slab worker unavailable, falling back to main thread", e);
+          return null;
+        }
+      })();
+      return workerPromise2;
+    }
+    async function scanOnMainThread(src, scanOpts) {
+      const dec = await getMainDecoder();
+      try {
+        const res = await mainScanner.scanMultiSlabCanvas(dec, src, {
+          allowed: ALL_SCANNER_GRADERS,
+          ...scanOpts
+        });
+        return { ...res, backend: "main" };
+      } finally {
+        releaseWorkCanvas();
+      }
+    }
+    async function scan(src, scanOpts = {}) {
+      const opts = {
+        allowed: scanOpts.allowed || ALL_SCANNER_GRADERS,
+        thorough: scanOpts.thorough !== false,
+        scanLabels: scanOpts.scanLabels !== false,
+        detectLabels: Boolean(scanOpts.detectLabels)
+      };
+      const wc = await ensureWorker().catch(() => null);
+      if (wc && activeWorker2 && !workerDisabled2) {
+        const id = nextId++;
+        const isBitmap = typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap;
+        try {
+          return await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              workerDisabled2 = true;
+              workerPromise2 = Promise.resolve(null);
+              terminate("multi-slab worker scan timed out");
+            }, jobTimeoutMs);
+            pending.set(id, { resolve, reject, timer });
+            try {
+              if (wc.caps.offscreen2d && isBitmap) {
+                activeWorker2.postMessage({ type: "scan", id, bmp: src, w: src.width, h: src.height, opts }, [src]);
+              } else {
+                const { buf, w, h } = extractRgbaBuffer(src);
+                activeWorker2.postMessage({ type: "scan", id, rgba: buf, w, h, opts }, [buf]);
+              }
+            } catch (e) {
+              pending.delete(id);
+              clearTimeout(timer);
+              const err = new Error(e && e.message || "multi-slab worker postMessage failed");
+              err._workerFatal = true;
+              reject(err);
+            }
+          });
+        } catch (e) {
+          if (!e || !e._workerFatal) throw e;
+          warn("multi-slab worker failed, falling back to main thread", e);
+          if (isBitmap) throw e;
+        }
+      }
+      return scanOnMainThread(src, scanOpts);
+    }
+    return {
+      warm: () => ensureWorker().then((wc) => wc ? "worker" : getMainDecoder().then(() => "main")),
+      scan,
+      terminate: () => {
+        workerDisabled2 = true;
+        workerPromise2 = Promise.resolve(null);
+        terminate();
+      },
+      isWorkerActive: () => Boolean(activeWorker2 && !workerDisabled2)
+    };
+  }
+
+  // src/scanner/video.js
+  function fourcc(u8, off) {
+    return String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]);
+  }
+  function hex2(n) {
+    return (n & 255).toString(16).padStart(2, "0").toUpperCase();
+  }
+  function bitReverse32(v) {
+    let r = 0;
+    for (let i = 0; i < 32; i++) {
+      r = r << 1 | v >>> i & 1;
+    }
+    return r >>> 0;
+  }
+  function readBoxes(dv, u8, start2, end) {
+    const out = [];
+    let pos = start2;
+    while (pos + 8 <= end) {
+      let size = dv.getUint32(pos, false);
+      const type = fourcc(u8, pos + 4);
+      let hdr = 8;
+      if (size === 1) {
+        if (pos + 16 > end) break;
+        const hi = dv.getUint32(pos + 8, false);
+        const lo = dv.getUint32(pos + 12, false);
+        size = hi * 4294967296 + lo;
+        hdr = 16;
+      } else if (size === 0) {
+        size = end - pos;
+      }
+      if (size < hdr || pos + size > end) break;
+      out.push({ type, start: pos, dataStart: pos + hdr, end: pos + size });
+      pos += size;
+    }
+    return out;
+  }
+  function findBox(boxes, type) {
+    return boxes.find((b) => b.type === type) || null;
+  }
+  function buildHevcCodec(format, hvcc) {
+    if (!hvcc || hvcc.length < 13) return `${format}.1.6.L120.90`;
+    const b1 = hvcc[1];
+    const space = ["", "A", "B", "C"][b1 >> 6 & 3];
+    const tier = b1 & 32 ? "H" : "L";
+    const profileIdc = b1 & 31;
+    const compatRaw = (hvcc[2] << 24 | hvcc[3] << 16 | hvcc[4] << 8 | hvcc[5]) >>> 0;
+    const compatRev = bitReverse32(compatRaw).toString(16).toUpperCase();
+    const levelIdc = hvcc[12];
+    const constraints = [];
+    for (let i = 6; i < 12; i++) constraints.push(hvcc[i]);
+    while (constraints.length > 1 && constraints[constraints.length - 1] === 0) constraints.pop();
+    const constrStr = constraints.map((c) => c.toString(16).toUpperCase()).join(".");
+    return `${format}.${space}${profileIdc}.${compatRev}.${tier}${levelIdc}.${constrStr}`;
+  }
+  function buildAvcCodec(format, avcc) {
+    if (!avcc || avcc.length < 4) return `${format}.640028`;
+    return `${format}.${hex2(avcc[1])}${hex2(avcc[2])}${hex2(avcc[3])}`;
+  }
+  function parseTkhdRotation(dv, box) {
+    if (!dv || !box || box.dataStart + 4 > box.end) return 0;
+    const version = dv.getUint8(box.dataStart);
+    const matrixOff = box.dataStart + 4 + (version === 1 ? 32 : 20) + 16;
+    if (matrixOff + 36 > box.end) return 0;
+    const a = dv.getInt32(matrixOff, false) / 65536;
+    const b = dv.getInt32(matrixOff + 4, false) / 65536;
+    if (a === 0 && b === 0) return 0;
+    const deg = Math.round(Math.atan2(b, a) * 180 / Math.PI);
+    return (deg % 360 + 360) % 360;
+  }
+  function demuxMp4(input) {
+    if (!input) return null;
+    let u8;
+    let dv;
+    if (input instanceof ArrayBuffer) {
+      if (input.byteLength < 8) return null;
+      u8 = new Uint8Array(input);
+      dv = new DataView(input);
+    } else if (ArrayBuffer.isView(input) && input.byteLength >= 8) {
+      u8 = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      dv = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    } else {
+      return null;
+    }
+    const top = readBoxes(dv, u8, 0, u8.length);
+    const moov = findBox(top, "moov");
+    if (!moov) return null;
+    const moovChildren = readBoxes(dv, u8, moov.dataStart, moov.end);
+    for (const trak of moovChildren) {
+      if (trak.type !== "trak") continue;
+      const trakChildren = readBoxes(dv, u8, trak.dataStart, trak.end);
+      const tkhd = findBox(trakChildren, "tkhd");
+      const mdia = findBox(trakChildren, "mdia");
+      if (!mdia) continue;
+      const mdiaChildren = readBoxes(dv, u8, mdia.dataStart, mdia.end);
+      const hdlr = findBox(mdiaChildren, "hdlr");
+      if (!hdlr || hdlr.dataStart + 12 > hdlr.end) continue;
+      if (fourcc(u8, hdlr.dataStart + 8) !== "vide") continue;
+      const mdhd = findBox(mdiaChildren, "mdhd");
+      const minf = findBox(mdiaChildren, "minf");
+      if (!mdhd || !minf || mdhd.dataStart + 1 > mdhd.end) continue;
+      const mdhdVer = dv.getUint8(mdhd.dataStart);
+      const minMdhdBytes = mdhdVer === 1 ? 32 : 20;
+      if (mdhd.dataStart + minMdhdBytes > mdhd.end) continue;
+      const timescale = dv.getUint32(mdhd.dataStart + 4 + (mdhdVer === 1 ? 16 : 8), false) || 3e4;
+      const mdhdDur = mdhdVer === 1 ? dv.getUint32(mdhd.dataStart + 24, false) * 4294967296 + dv.getUint32(mdhd.dataStart + 28, false) : dv.getUint32(mdhd.dataStart + 16, false);
+      const minfChildren = readBoxes(dv, u8, minf.dataStart, minf.end);
+      const stbl = findBox(minfChildren, "stbl");
+      if (!stbl) continue;
+      const stblChildren = readBoxes(dv, u8, stbl.dataStart, stbl.end);
+      const stsd = findBox(stblChildren, "stsd");
+      const stts = findBox(stblChildren, "stts");
+      const ctts = findBox(stblChildren, "ctts");
+      const stss = findBox(stblChildren, "stss");
+      const stsc = findBox(stblChildren, "stsc");
+      const stsz = findBox(stblChildren, "stsz");
+      const stco = findBox(stblChildren, "stco");
+      const co64 = findBox(stblChildren, "co64");
+      if (!stsd || !stts || !stsc || !stsz || !stco && !co64) continue;
+      const entryOff = stsd.dataStart + 8;
+      if (entryOff + 86 > stsd.end) continue;
+      const entrySize = dv.getUint32(entryOff, false);
+      const format = fourcc(u8, entryOff + 4);
+      const codedWidth = dv.getUint16(entryOff + 8 + 24, false);
+      const codedHeight = dv.getUint16(entryOff + 8 + 26, false);
+      const entryEnd = Math.min(stsd.end, entryOff + entrySize);
+      const entryChildren = readBoxes(dv, u8, entryOff + 86, entryEnd);
+      let codec = null;
+      let description = null;
+      if (format === "hvc1" || format === "hev1") {
+        const hvccBox = findBox(entryChildren, "hvcC");
+        if (!hvccBox) continue;
+        description = u8.slice(hvccBox.dataStart, hvccBox.end);
+        codec = buildHevcCodec(format, description);
+      } else if (format === "avc1" || format === "avc3") {
+        const avccBox = findBox(entryChildren, "avcC");
+        if (!avccBox) continue;
+        description = u8.slice(avccBox.dataStart, avccBox.end);
+        codec = buildAvcCodec(format, description);
+      } else {
+        continue;
+      }
+      if (stsz.dataStart + 12 > stsz.end) continue;
+      const uniformSize = dv.getUint32(stsz.dataStart + 4, false);
+      const sampleCount = dv.getUint32(stsz.dataStart + 8, false);
+      if (!sampleCount || sampleCount > 5e4) continue;
+      const sizes = new Uint32Array(sampleCount);
+      if (uniformSize > 0) {
+        sizes.fill(uniformSize);
+      } else {
+        if (stsz.dataStart + 12 + sampleCount * 4 > stsz.end) continue;
+        for (let i = 0; i < sampleCount; i++) {
+          sizes[i] = dv.getUint32(stsz.dataStart + 12 + i * 4, false);
+        }
+      }
+      const chunkOffsets = [];
+      if (stco) {
+        if (stco.dataStart + 8 > stco.end) continue;
+        const n = dv.getUint32(stco.dataStart + 4, false);
+        if (stco.dataStart + 8 + n * 4 > stco.end) continue;
+        for (let i = 0; i < n; i++) chunkOffsets.push(dv.getUint32(stco.dataStart + 8 + i * 4, false));
+      } else if (co64) {
+        if (co64.dataStart + 8 > co64.end) continue;
+        const n = dv.getUint32(co64.dataStart + 4, false);
+        if (co64.dataStart + 8 + n * 8 > co64.end) continue;
+        for (let i = 0; i < n; i++) {
+          const hi = dv.getUint32(co64.dataStart + 8 + i * 8, false);
+          const lo = dv.getUint32(co64.dataStart + 12 + i * 8, false);
+          chunkOffsets.push(hi * 4294967296 + lo);
+        }
+      }
+      if (stsc.dataStart + 8 > stsc.end) continue;
+      const stscCount = dv.getUint32(stsc.dataStart + 4, false);
+      if (!stscCount || stsc.dataStart + 8 + stscCount * 12 > stsc.end) continue;
+      const stscEntries = [];
+      for (let i = 0; i < stscCount; i++) {
+        stscEntries.push({
+          firstChunk: dv.getUint32(stsc.dataStart + 8 + i * 12, false),
+          samplesPerChunk: dv.getUint32(stsc.dataStart + 12 + i * 12, false)
+        });
+      }
+      const offsets = new Float64Array(sampleCount);
+      let sIdx = 0;
+      for (let c = 0; c < chunkOffsets.length && sIdx < sampleCount; c++) {
+        const chunkNum = c + 1;
+        let spc = stscEntries[0].samplesPerChunk;
+        for (let e = 0; e < stscEntries.length; e++) {
+          if (stscEntries[e].firstChunk <= chunkNum) spc = stscEntries[e].samplesPerChunk;
+          else break;
+        }
+        let off = chunkOffsets[c];
+        for (let k = 0; k < spc && sIdx < sampleCount; k++) {
+          offsets[sIdx] = off;
+          off += sizes[sIdx];
+          sIdx++;
+        }
+      }
+      if (stts.dataStart + 8 > stts.end) continue;
+      const sttsCount = dv.getUint32(stts.dataStart + 4, false);
+      if (stts.dataStart + 8 + sttsCount * 8 > stts.end) continue;
+      const dts = new Float64Array(sampleCount);
+      const durs = new Uint32Array(sampleCount);
+      let curDts = 0;
+      let idx = 0;
+      for (let i = 0; i < sttsCount && idx < sampleCount; i++) {
+        const cnt = dv.getUint32(stts.dataStart + 8 + i * 8, false);
+        const delta = dv.getUint32(stts.dataStart + 12 + i * 8, false);
+        for (let k = 0; k < cnt && idx < sampleCount; k++) {
+          dts[idx] = curDts;
+          durs[idx] = delta;
+          curDts += delta;
+          idx++;
+        }
+      }
+      const pts = new Float64Array(sampleCount);
+      pts.set(dts);
+      if (ctts && ctts.dataStart + 8 <= ctts.end) {
+        const cttsCount = dv.getUint32(ctts.dataStart + 4, false);
+        if (ctts.dataStart + 8 + cttsCount * 8 <= ctts.end) {
+          let ci = 0;
+          for (let i = 0; i < cttsCount && ci < sampleCount; i++) {
+            const cnt = dv.getUint32(ctts.dataStart + 8 + i * 8, false);
+            const off = dv.getInt32(ctts.dataStart + 12 + i * 8, false);
+            for (let k = 0; k < cnt && ci < sampleCount; k++) {
+              pts[ci] = dts[ci] + off;
+              ci++;
+            }
+          }
+        }
+      }
+      let minPts = pts[0] || 0;
+      for (let i = 1; i < sampleCount; i++) if (pts[i] < minPts) minPts = pts[i];
+      const keySet = /* @__PURE__ */ new Set();
+      if (stss && stss.dataStart + 8 <= stss.end) {
+        const n = dv.getUint32(stss.dataStart + 4, false);
+        const safeN = Math.min(n, Math.floor((stss.end - (stss.dataStart + 8)) / 4));
+        for (let i = 0; i < safeN; i++) keySet.add(dv.getUint32(stss.dataStart + 8 + i * 4, false) - 1);
+      } else {
+        for (let i = 0; i < sampleCount; i++) keySet.add(i);
+      }
+      const samples = new Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        samples[i] = {
+          offset: offsets[i],
+          size: sizes[i],
+          isKey: keySet.has(i),
+          timestampUs: Math.round((pts[i] - minPts) / timescale * 1e6),
+          durationUs: Math.round(durs[i] / timescale * 1e6)
+        };
+      }
+      const rotation = tkhd ? parseTkhdRotation(dv, tkhd) : 0;
+      const swap = rotation === 90 || rotation === 270;
+      const width = swap ? codedHeight : codedWidth;
+      const height = swap ? codedWidth : codedHeight;
+      const durationSec = mdhdDur > 0 ? mdhdDur / timescale : curDts / timescale;
+      return {
+        codec,
+        description,
+        codedWidth,
+        codedHeight,
+        width,
+        height,
+        rotation,
+        durationSec,
+        samples,
+        u8
+      };
+    }
+    return null;
+  }
+  function drawRotatedFrame(ctx, frame, dstW, dstH, rotation) {
+    if (!rotation) {
+      ctx.drawImage(frame, 0, 0, dstW, dstH);
+      return;
+    }
+    ctx.save();
+    if (rotation === 90) {
+      ctx.translate(dstW, 0);
+      ctx.rotate(Math.PI * 0.5);
+      ctx.drawImage(frame, 0, 0, dstH, dstW);
+    } else if (rotation === 180) {
+      ctx.translate(dstW, dstH);
+      ctx.rotate(Math.PI);
+      ctx.drawImage(frame, 0, 0, dstW, dstH);
+    } else if (rotation === 270) {
+      ctx.translate(0, dstH);
+      ctx.rotate(-Math.PI * 0.5);
+      ctx.drawImage(frame, 0, 0, dstH, dstW);
+    } else {
+      ctx.drawImage(frame, 0, 0, dstW, dstH);
+    }
+    ctx.restore();
+  }
+  async function decodeVideoWithWebCodecs(file, { onMeta, onFrame, isCancelled } = {}) {
+    const VideoDecoderCtor = globalThis.VideoDecoder;
+    const EncodedVideoChunkCtor = globalThis.EncodedVideoChunk;
+    if (typeof VideoDecoderCtor !== "function" || typeof EncodedVideoChunkCtor !== "function") {
+      return { ok: false, reason: "WebCodecs unavailable" };
+    }
+    let buffer;
+    try {
+      buffer = await file.arrayBuffer();
+    } catch (e) {
+      return { ok: false, reason: `read failed: ${e.message}` };
+    }
+    const track = demuxMp4(buffer);
+    if (!track || !track.samples.length) {
+      return { ok: false, reason: "Not a supported MP4/MOV track" };
+    }
+    const baseConfig = {
+      codec: track.codec,
+      codedWidth: track.codedWidth,
+      codedHeight: track.codedHeight,
+      description: track.description
+    };
+    let supportedConfig = null;
+    for (const hw of ["prefer-hardware", "no-preference"]) {
+      try {
+        const res = await VideoDecoderCtor.isConfigSupported({ ...baseConfig, hardwareAcceleration: hw });
+        if (res && res.supported) {
+          supportedConfig = res.config;
+          break;
+        }
+      } catch {
+      }
+    }
+    if (!supportedConfig) {
+      return { ok: false, reason: `Codec ${track.codec} not supported by VideoDecoder` };
+    }
+    if (onMeta) {
+      onMeta({
+        width: track.width,
+        height: track.height,
+        durationSec: track.durationSec,
+        totalSamples: track.samples.length,
+        codec: track.codec
+      });
+    }
+    let decodeErr = null;
+    let decodedCount = 0;
+    const totalSamples = track.samples.length;
+    const decoder = new VideoDecoderCtor({
+      output(frame) {
+        try {
+          if (isCancelled && isCancelled()) {
+            frame.close();
+            return;
+          }
+          const tSec = Math.max(0, (frame.timestamp || 0) / 1e6);
+          const idx = decodedCount++;
+          const drawFn = (ctx, w, h) => drawRotatedFrame(ctx, frame, w, h, track.rotation);
+          if (onFrame) onFrame(tSec, drawFn, idx, totalSamples);
+        } catch (err) {
+          decodeErr = decodeErr || err;
+        } finally {
+          try {
+            frame.close();
+          } catch {
+          }
+        }
+      },
+      error(err) {
+        decodeErr = decodeErr || err;
+      }
+    });
+    try {
+      decoder.configure(supportedConfig);
+      for (let i = 0; i < totalSamples; i++) {
+        if (decodeErr || isCancelled && isCancelled()) break;
+        const s = track.samples[i];
+        if (s.offset + s.size > track.u8.length) continue;
+        if (i === 0 && !s.isKey) continue;
+        while (decoder.decodeQueueSize >= 8 && !decodeErr && !(isCancelled && isCancelled())) {
+          await sleep(1);
+        }
+        if (decodeErr || isCancelled && isCancelled()) break;
+        const data = track.u8.subarray(s.offset, s.offset + s.size);
+        decoder.decode(new EncodedVideoChunkCtor({
+          type: s.isKey ? "key" : "delta",
+          timestamp: s.timestampUs,
+          duration: s.durationUs,
+          data
+        }));
+        if ((i & 15) === 15) await sleep(0);
+      }
+      if (!decodeErr && !(isCancelled && isCancelled())) {
+        await decoder.flush();
+      }
+    } catch (e) {
+      decodeErr = decodeErr || e;
+    } finally {
+      try {
+        decoder.close();
+      } catch {
+      }
+    }
+    if (decodeErr || decodedCount < 4) {
+      return { ok: false, reason: decodeErr ? decodeErr.message : "Too few frames decoded" };
+    }
+    return {
+      ok: true,
+      decodedCount,
+      width: track.width,
+      height: track.height,
+      durationSec: track.durationSec,
+      codec: track.codec
+    };
+  }
+  function computeLuckyWindowPlan(durationSec, opts = {}) {
+    const dur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 1;
+    const minWindows = opts.minWindows || 8;
+    const maxWindows = opts.maxWindows || 44;
+    const targetWindowSec = opts.targetWindowSec || 0.42;
+    const winCount = Math.max(minWindows, Math.min(maxWindows, Math.round(dur / targetWindowSec)));
+    const winSec = dur / winCount;
+    return { winCount, winSec, durationSec: dur };
+  }
+  function createLuckyFrameSelector(durationSec, opts = {}) {
+    const plan = computeLuckyWindowPlan(durationSec, opts);
+    const upgradeRatio = opts.upgradeRatio || 1.05;
+    const windows = /* @__PURE__ */ new Map();
+    function consider(timeSec, hSharp, extra = {}) {
+      const t = Math.max(0, Number(timeSec) || 0);
+      const wIdx = Math.max(0, Math.min(plan.winCount - 1, Math.floor(t / plan.winSec)));
+      const prev = windows.get(wIdx);
+      if (prev && hSharp <= prev.hSharp * upgradeRatio) {
+        return { upgraded: false, winIdx: wIdx, replaced: null, entry: prev };
+      }
+      if (prev) prev.cancelled = true;
+      const entry = { winIdx: wIdx, timeSec: t, hSharp, cancelled: false, ...extra };
+      windows.set(wIdx, entry);
+      return { upgraded: true, winIdx: wIdx, replaced: prev || null, entry };
+    }
+    function selectCrispWindows({ minKeep = 10, sharpFloor = 35, requireBlob = false } = {}) {
+      const allWins = [...windows.values()].filter((w) => !w.cancelled && (!requireBlob || Boolean(w.blob)));
+      if (!allWins.length) return [];
+      const sharpRank = [...allWins].sort((a, b) => b.hSharp - a.hSharp);
+      const anchor = sharpRank[Math.min(sharpRank.length - 1, Math.max(0, minKeep - 1))];
+      const minKeepSharp = anchor ? Math.min(sharpFloor, anchor.hSharp) : 0;
+      return allWins.filter((w) => w.hSharp >= minKeepSharp).sort((a, b) => a.timeSec - b.timeSec);
+    }
+    return {
+      plan,
+      windows,
+      consider,
+      selectCrispWindows,
+      size: () => windows.size,
+      clear: () => {
+        for (const w of windows.values()) w.cancelled = true;
+        windows.clear();
+      }
+    };
+  }
+  function seekVideo(video, timeSec, timeoutMs = 8e3) {
+    return new Promise((resolve, reject) => {
+      const target = Math.max(0, Math.min(Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.02) : timeSec, timeSec));
+      let done = false;
+      const finish = (err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        video.removeEventListener("seeked", onSeeked);
+        video.removeEventListener("error", onError);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onSeeked = () => finish(null);
+      const onError = () => finish(new Error("Video seek failed"));
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      video.addEventListener("seeked", onSeeked, { once: true });
+      video.addEventListener("error", onError, { once: true });
+      try {
+        video.currentTime = target;
+      } catch (e) {
+        finish(e);
+      }
+    });
+  }
+  async function extractLuckyVideoFrames(file, opts = {}) {
+    const isCancelled = opts.isCancelled || (() => false);
+    const onMeta = opts.onMeta || null;
+    const onProgress = opts.onProgress || null;
+    const jpegQuality = opts.jpegQuality || 0.95;
+    let blobUrl = null;
+    let video = null;
+    let sharpCanvas = null;
+    let sharpCtx = null;
+    let sharpW = 0;
+    let sharpH = 0;
+    let origW = 0;
+    let origH = 0;
+    let dur = 0;
+    let selector = null;
+    const pendingEncodes = [];
+    const initPipeline = (w, h, durationSec) => {
+      origW = w;
+      origH = h;
+      dur = durationSec;
+      selector = createLuckyFrameSelector(dur, opts);
+      sharpW = Math.max(240, Math.round(origW * 0.5));
+      sharpH = Math.min(240, origH);
+      sharpCanvas = document.createElement("canvas");
+      sharpCanvas.width = sharpW;
+      sharpCanvas.height = sharpH;
+      sharpCtx = sharpCanvas.getContext("2d", { willReadFrequently: true });
+      if (onMeta) onMeta({ width: origW, height: origH, durationSec: dur, winCount: selector.plan.winCount });
+    };
+    const probeHorizSharpness = (drawFn) => {
+      drawFn(sharpCtx, sharpW, sharpH);
+      return measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH)).global;
+    };
+    const considerWindowFrame = (tSec, drawFn, hSharp) => {
+      const res = selector.consider(tSec, hSharp, { blob: null });
+      if (!res.upgraded) return false;
+      if (res.replaced) res.replaced.blob = null;
+      const entry = res.entry;
+      const snap = document.createElement("canvas");
+      snap.width = origW;
+      snap.height = origH;
+      drawFn(snap.getContext("2d"), origW, origH);
+      const p = new Promise((resolve) => {
+        snap.toBlob((blob) => {
+          if (blob && !entry.cancelled) entry.blob = blob;
+          snap.width = 0;
+          snap.height = 0;
+          resolve();
+        }, "image/jpeg", jpegQuality);
+      });
+      pendingEncodes.push(p);
+      return true;
+    };
+    try {
+      let backend = "";
+      if (typeof globalThis.VideoDecoder === "function") {
+        let lastPreviewIdx = -10;
+        const wcRes = await decodeVideoWithWebCodecs(file, {
+          onMeta: ({ width, height, durationSec }) => initPipeline(width, height, durationSec),
+          onFrame: (tSec, drawFn, idx, totalSamples) => {
+            const hSharp = probeHorizSharpness(drawFn);
+            const upgraded = considerWindowFrame(tSec, drawFn, hSharp);
+            if (onProgress && (upgraded || idx - lastPreviewIdx >= 15)) {
+              lastPreviewIdx = idx;
+              onProgress({
+                phase: "webcodecs",
+                current: idx + 1,
+                total: totalSamples,
+                timeSec: tSec,
+                durationSec: dur,
+                selectedCount: selector.size(),
+                drawPreview: drawFn
+              });
+            }
+          },
+          isCancelled
+        });
+        if (wcRes && wcRes.ok) {
+          backend = `WebCodecs (${wcRes.decodedCount} frames)`;
+        } else {
+          if (selector) selector.clear();
+          pendingEncodes.length = 0;
+        }
+      }
+      if (isCancelled()) return { ok: false, cancelled: true, frames: [] };
+      if (!backend) {
+        blobUrl = URL.createObjectURL(file);
+        video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        video.style.width = "2px";
+        video.style.height = "2px";
+        if (opts.stageElement) opts.stageElement.append(video);
+        video.src = blobUrl;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Video load timed out")), 2e4);
+          video.onloadedmetadata = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          video.onerror = () => {
+            clearTimeout(timer);
+            reject(new Error("Browser could not decode this video format"));
+          };
+        });
+        await seekVideo(video, 0.05);
+        if (!video.videoWidth || !video.videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) {
+          throw new Error("Invalid video dimensions or duration");
+        }
+        initPipeline(video.videoWidth, video.videoHeight, video.duration);
+        const drawVideo = (ctx, w, h) => ctx.drawImage(video, 0, 0, w, h);
+        let usedSequential = false;
+        if (typeof video.requestVideoFrameCallback === "function") {
+          try {
+            considerWindowFrame(0.05, drawVideo, probeHorizSharpness(drawVideo));
+            try {
+              video.playbackRate = 2.5;
+            } catch {
+              try {
+                video.playbackRate = 2;
+              } catch {
+              }
+            }
+            await video.play();
+            const seqOk = await new Promise((resolve) => {
+              let scored = 1;
+              let finished = false;
+              const done = (ok) => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(stallTimer);
+                clearTimeout(guardTimer);
+                try {
+                  video.pause();
+                } catch {
+                }
+                resolve(ok);
+              };
+              video.addEventListener("ended", () => done(scored >= 4), { once: true });
+              let stallTimer = setTimeout(() => done(false), 1500);
+              const guardTimer = setTimeout(() => done(scored >= 4), Math.max(15e3, dur * 1200));
+              const onFrame = (_now, meta) => {
+                if (finished || isCancelled()) {
+                  done(false);
+                  return;
+                }
+                clearTimeout(stallTimer);
+                stallTimer = setTimeout(() => done(scored >= 4), 2500);
+                try {
+                  const t = meta.mediaTime;
+                  scored++;
+                  const hSharp = probeHorizSharpness(drawVideo);
+                  const upgraded = considerWindowFrame(t, drawVideo, hSharp);
+                  if (onProgress && (upgraded || (scored & 7) === 0)) {
+                    onProgress({
+                      phase: "streaming",
+                      current: scored,
+                      total: 0,
+                      timeSec: t,
+                      durationSec: dur,
+                      selectedCount: selector.size(),
+                      drawPreview: drawVideo
+                    });
+                  }
+                  if (video.ended || t >= dur - 0.04) done(scored >= 4);
+                  else video.requestVideoFrameCallback(onFrame);
+                } catch {
+                  done(false);
+                }
+              };
+              video.requestVideoFrameCallback(onFrame);
+            });
+            usedSequential = seqOk;
+            if (seqOk) backend = "Streaming";
+          } catch {
+            usedSequential = false;
+          }
+        }
+        if (!usedSequential && !isCancelled()) {
+          const targetFrames = Math.max(10, Math.min(40, Math.round(dur * 2.2)));
+          for (let i = 0; i < targetFrames; i++) {
+            if (isCancelled()) return { ok: false, cancelled: true, frames: [] };
+            const t = targetFrames === 1 ? 0.05 : 0.05 + (dur - 0.1) * i / (targetFrames - 1);
+            await seekVideo(video, t);
+            const hSharp = probeHorizSharpness(drawVideo);
+            considerWindowFrame(t, drawVideo, hSharp);
+            if (onProgress) {
+              onProgress({
+                phase: "seek",
+                current: i + 1,
+                total: targetFrames,
+                timeSec: t,
+                durationSec: dur,
+                selectedCount: selector.size(),
+                drawPreview: drawVideo
+              });
+            }
+            await sleep(0);
+          }
+          backend = "Seek fallback";
+        }
+      }
+      await Promise.all(pendingEncodes);
+      if (isCancelled()) return { ok: false, cancelled: true, frames: [] };
+      const frames = selector ? selector.selectCrispWindows({
+        minKeep: opts.minKeep || 10,
+        sharpFloor: opts.sharpFloor || 35,
+        requireBlob: true
+      }) : [];
+      return {
+        ok: true,
+        backend,
+        width: origW,
+        height: origH,
+        durationSec: dur,
+        frames
+      };
+    } finally {
+      if (sharpCanvas) {
+        sharpCanvas.width = 0;
+        sharpCanvas.height = 0;
+      }
+      if (video) {
+        try {
+          video.pause();
+        } catch {
+        }
+        try {
+          video.removeAttribute("src");
+          video.load();
+        } catch {
+        }
+        try {
+          video.remove();
+        } catch {
+        }
+      }
+      if (blobUrl) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+        }
+      }
+    }
+  }
+
+  // src/scanner/overlay-styles.js
+  var SCANNER_WORKSPACE_CSS = `
+:host {
+  all: initial;
+  display: block;
+  width: 100%;
+  flex: 1 1 auto;
+  font-family: Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  color: var(--ws-fg, #f0f6fc);
+  background: var(--ws-bg, #13151b);
+  -webkit-font-smoothing: antialiased;
+  --ws-bg: #13151b;
+  --ws-fg: #f0f6fc;
+  --ws-muted: #9ca3af;
+  --ws-card: #1b1f29;
+  --ws-surface: rgba(255, 255, 255, 0.05);
+  --ws-surface-hover: rgba(255, 255, 255, 0.09);
+  --ws-border: rgba(255, 255, 255, 0.11);
+  --ws-active: rgba(52, 190, 139, 0.14);
+  --ws-input-bg: rgba(255, 255, 255, 0.06);
+  --ws-input-border: rgba(255, 255, 255, 0.16);
+  --ws-accent: #34be8b;
+  --ws-accent-hover: #3fd09a;
+  --ws-accent-fg: #062117;
+  --ws-warn-bg: rgba(245, 158, 11, 0.15);
+  --ws-warn-border: rgba(245, 158, 11, 0.4);
+  --ws-warn-fg: #fbbf24;
+  --ws-err-bg: rgba(239, 68, 68, 0.15);
+  --ws-err-border: rgba(239, 68, 68, 0.42);
+  --ws-err-fg: #f87171;
+}
+:host([data-theme="light"]) {
+  --ws-bg: #ffffff;
+  --ws-fg: #09090b;
+  --ws-muted: #64748b;
+  --ws-card: #ffffff;
+  --ws-surface: #f4f5f7;
+  --ws-surface-hover: #e7e7ea;
+  --ws-border: #e2e4e9;
+  --ws-active: #e5fdf4;
+  --ws-input-bg: #ffffff;
+  --ws-input-border: #c2c2c7;
+  --ws-warn-bg: rgba(245, 158, 11, 0.12);
+  --ws-warn-border: rgba(217, 119, 6, 0.35);
+  --ws-warn-fg: #b45309;
+  --ws-err-bg: rgba(239, 68, 68, 0.1);
+  --ws-err-border: rgba(220, 38, 38, 0.35);
+  --ws-err-fg: #b91c1c;
+}
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+.ws-root {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  color: var(--ws-fg);
+}
+.ws-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ws-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ws-title-wrap svg {
+  width: 22px;
+  height: 22px;
+  color: var(--ws-accent);
+  flex-shrink: 0;
+}
+.ws-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+.ws-status-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--ws-active);
+  color: var(--ws-accent);
+  border: 1px solid rgba(52, 190, 139, 0.35);
+  white-space: nowrap;
+}
+.ws-status-pill[data-state="paused"] {
+  background: var(--ws-surface);
+  color: var(--ws-muted);
+  border-color: var(--ws-border);
+}
+.ws-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-scanner-card {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  background: var(--ws-card);
+  border: 1px solid var(--ws-border);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.ws-scanner-card[hidden] {
+  display: none;
+}
+.ws-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 360px;
+  min-height: 200px;
+  background: #07090e;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ws-video[hidden] {
+  display: none;
+}
+.ws-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ws-box-hit {
+  fill: rgba(46, 204, 113, 0.14);
+  stroke: #2ecc71;
+  stroke-width: 3;
+}
+.ws-box-unread {
+  fill: rgba(245, 158, 11, 0.1);
+  stroke: #f59e0b;
+  stroke-width: 2.5;
+  stroke-dasharray: 8 5;
+}
+.ws-box-tag {
+  font-size: 13px;
+  font-weight: 700;
+  fill: #ffffff;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.85);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.ws-hint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 28px);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(11, 14, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #e6edf3;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-hint[data-tone="warn"] {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fcd34d;
+}
+.ws-hint[data-tone="ok"] {
+  border-color: rgba(52, 190, 139, 0.65);
+  color: #6ee7b7;
+}
+.ws-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: #9da7b3;
+  max-width: 360px;
+}
+.ws-fallback[hidden] {
+  display: none;
+}
+.ws-fallback svg {
+  width: 36px;
+  height: 36px;
+  color: #6e7681;
+}
+.ws-fallback-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #e6edf3;
+}
+.ws-fallback-sub {
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ws-progress {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(11, 14, 20, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.ws-progress[hidden] {
+  display: none;
+}
+.ws-progress-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e6edf3;
+  margin-bottom: 5px;
+}
+.ws-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.ws-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--ws-accent);
+  transition: width 0.12s ease;
+}
+.ws-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-top: 1px solid var(--ws-border);
+  background: var(--ws-card);
+  flex-wrap: wrap;
+}
+.ws-file-input {
+  display: none;
+}
+.ws-notice {
+  padding: 9px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--ws-warn-bg);
+  border: 1px solid var(--ws-warn-border);
+  color: var(--ws-warn-fg);
+}
+.ws-notice[data-tone="error"] {
+  background: var(--ws-err-bg);
+  border-color: var(--ws-err-border);
+  color: var(--ws-err-fg);
+}
+.ws-notice[data-tone="ok"] {
+  background: var(--ws-active);
+  border-color: rgba(52, 190, 139, 0.45);
+  color: var(--ws-accent);
+}
+.ws-notice[hidden] {
+  display: none;
+}
+.ws-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-surface);
+  color: var(--ws-fg);
+  font: 600 13px/1.2 inherit;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+  white-space: nowrap;
+}
+.ws-btn:hover:not(:disabled) {
+  background: var(--ws-surface-hover);
+}
+.ws-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ws-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.ws-btn-primary {
+  background: var(--ws-accent);
+  border-color: var(--ws-accent);
+  color: var(--ws-accent-fg);
+  font-weight: 700;
+}
+.ws-btn-primary:hover:not(:disabled) {
+  background: var(--ws-accent-hover);
+  border-color: var(--ws-accent-hover);
+}
+.ws-btn-stop {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: var(--ws-err-fg);
+}
+.ws-btn-stop:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.24);
+}
+.ws-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ws-muted);
+  padding: 8px 10px;
+}
+.ws-btn-ghost:hover:not(:disabled) {
+  color: var(--ws-fg);
+  background: var(--ws-surface);
+}
+.ws-summary-card {
+  background: var(--ws-card);
+  border: 1px solid var(--ws-border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ws-summary-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ws-metrics {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.ws-count {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ws-fg);
+}
+.ws-total {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ws-accent);
+  font-variant-numeric: tabular-nums;
+}
+.ws-skipped {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-warn-fg);
+}
+.ws-skipped[hidden] {
+  display: none;
+}
+.ws-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-defaults {
+  display: grid;
+  grid-template-columns: minmax(110px, 150px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.ws-input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-input-bg);
+  color: var(--ws-fg);
+  font: 500 13px/1.2 inherit;
+}
+.ws-input::placeholder {
+  color: var(--ws-muted);
+}
+.ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ws-empty {
+  padding: 36px 20px;
+  border-radius: 14px;
+  border: 1px dashed var(--ws-border);
+  text-align: center;
+  color: var(--ws-muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.ws-row {
+  background: var(--ws-card);
+  border: 1px solid var(--ws-border);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.12s ease;
+}
+.ws-row[data-expanded="true"] {
+  border-color: rgba(52, 190, 139, 0.5);
+}
+.ws-row[data-unsupported="true"] {
+  border-color: var(--ws-warn-border);
+}
+.ws-row-head {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+.ws-row-head:hover {
+  background: var(--ws-surface);
+}
+.ws-thumb-wrap {
+  width: 44px;
+  height: 60px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ws-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ws-thumb-ph {
+  color: var(--ws-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-thumb-ph svg {
+  width: 18px;
+  height: 18px;
+}
+.ws-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ws-row-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ws-fg);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.ws-row-title[data-loading="true"] {
+  color: var(--ws-muted);
+  font-weight: 600;
+}
+.ws-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-grader {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1f6feb;
+  color: #fff;
+  letter-spacing: 0.02em;
+}
+.ws-grader[data-grader="PSA"] { background: #cf222e; }
+.ws-grader[data-grader="CGC"] { background: #1f6feb; }
+.ws-grader[data-grader="BGS"] { background: #9a6700; }
+.ws-grader[data-grader="SGC"] { background: #24292f; border: 1px solid rgba(255,255,255,0.28); }
+.ws-grader[data-grader="TAG"] { background: #6e7681; }
+.ws-grader[data-grader="ACE"] { background: #6e7681; }
+.ws-grade-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--ws-active);
+  color: var(--ws-accent);
+  border: 1px solid rgba(52, 190, 139, 0.35);
+}
+.ws-cert {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-tag-note {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ws-warn-fg);
+}
+.ws-chips-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ws-grade-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  color: var(--ws-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ws-grade-chip[data-active="true"] {
+  background: var(--ws-active);
+  border-color: rgba(52, 190, 139, 0.45);
+  color: var(--ws-accent);
+  font-weight: 700;
+}
+.ws-row-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ws-val-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 72px;
+}
+.ws-val-main {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ws-accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ws-val-main[data-empty="true"] {
+  color: var(--ws-muted);
+  font-weight: 600;
+}
+.ws-val-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
+.ws-icon-link, .ws-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ws-muted);
+  cursor: pointer;
+  text-decoration: none;
+  flex-shrink: 0;
+}
+.ws-icon-link:hover, .ws-icon-btn:hover {
+  background: var(--ws-surface-hover);
+  color: var(--ws-fg);
+}
+.ws-icon-link svg, .ws-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.ws-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ws-muted);
+  transition: transform 0.15s ease;
+}
+.ws-row[data-expanded="true"] .ws-chevron {
+  transform: rotate(180deg);
+}
+.ws-row-body {
+  border-top: 1px solid var(--ws-border);
+  padding: 12px 14px 14px;
+  background: var(--ws-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ws-row-body[hidden] {
+  display: none;
+}
+.ws-pop-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ws-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ws-pop-stats strong {
+  color: var(--ws-fg);
+}
+.ws-pop-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ws-pop-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ws-border);
+}
+.ws-pop-table th:not(:first-child),
+.ws-pop-table td:not(:first-child) {
+  text-align: right;
+}
+.ws-pop-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ws-border);
+  color: var(--ws-fg);
+}
+.ws-pop-table tr:last-child td {
+  border-bottom: 0;
+}
+.ws-pop-table tr[data-scanned="true"] td {
+  background: var(--ws-active);
+  font-weight: 700;
+  color: var(--ws-accent);
+}
+.ws-body-links {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.ws-text-link {
+  color: var(--ws-accent);
+  text-decoration: none;
+  font-weight: 700;
+}
+.ws-text-link:hover {
+  text-decoration: underline;
+}
+@media (max-width: 640px) {
+  .ws-root {
+    padding: 16px 14px 36px;
+    gap: 14px;
+  }
+  .ws-title {
+    font-size: 20px;
+  }
+  .ws-stage {
+    max-height: 270px;
+  }
+  .ws-defaults {
+    grid-template-columns: 1fr;
+  }
+  .ws-row-head {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+  .ws-thumb-wrap {
+    width: 40px;
+    height: 54px;
+  }
+  .ws-val-col {
+    min-width: 58px;
+  }
+  .ws-val-main {
+    font-size: 14px;
+  }
+}
+`;
+
+  // src/cardladder/api.js
+  var CL_FUNCTIONS_BASE = "https://us-central1-cardladder-71d53.cloudfunctions.net";
+  var CL_FIREBASE_APP_ID = "1:596818502949:web:25bbe6643409101bd8e6cc";
+  var CL_FIREBASE_APP_NAME = "[DEFAULT]";
+  var CL_AUTH_IDB_NAME = "firebaseLocalStorageDb";
+  var CL_AUTH_IDB_STORE = "firebaseLocalStorage";
+  var CL_APPCHECK_IDB_NAME = "firebase-app-check-database";
+  var CL_APPCHECK_IDB_STORE = "firebase-app-check-store";
+  var CL_APPCHECK_COMPOSITE_KEY = `${CL_FIREBASE_APP_ID}-${CL_FIREBASE_APP_NAME}`;
+  var PROFILE_CACHE_TTL_MS = 10 * 60 * 1e3;
+  var DEFAULT_CALLABLE_TIMEOUT_MS = 12e3;
+  var TOKEN_EXPIRY_SKEW_MS = 15e3;
+  var profileCache = /* @__PURE__ */ new Map();
+  var inflightProfiles = /* @__PURE__ */ new Map();
+  function openExistingIdb(idb2, dbName) {
+    if (!idb2 || typeof idb2.open !== "function") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let created = false;
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      let req;
+      try {
+        req = idb2.open(dbName);
+      } catch {
+        finish(null);
+        return;
+      }
+      req.onupgradeneeded = (ev) => {
+        const oldVer = ev && typeof ev.oldVersion === "number" ? ev.oldVersion : 0;
+        if (oldVer === 0) {
+          created = true;
+          try {
+            if (req.transaction && typeof req.transaction.abort === "function") {
+              req.transaction.abort();
+            }
+          } catch {
+          }
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result || null;
+        if (created) {
+          try {
+            if (db && typeof db.close === "function") db.close();
+          } catch {
+          }
+          finish(null);
+          return;
+        }
+        finish(db);
+      };
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
+    });
+  }
+  function readAllFromStore(db, storeName) {
+    if (!db) return Promise.resolve([]);
+    return new Promise((resolve) => {
+      let closed = false;
+      const safeClose = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          if (typeof db.close === "function") db.close();
+        } catch {
+        }
+      };
+      try {
+        if (db.objectStoreNames && typeof db.objectStoreNames.contains === "function" && !db.objectStoreNames.contains(storeName)) {
+          safeClose();
+          resolve([]);
+          return;
+        }
+        const tx = db.transaction(storeName, "readonly");
+        const store2 = tx.objectStore(storeName);
+        if (typeof store2.getAll === "function") {
+          const req = store2.getAll();
+          req.onsuccess = () => {
+            const res = Array.isArray(req.result) ? req.result : [];
+            safeClose();
+            resolve(res);
+          };
+          req.onerror = () => {
+            safeClose();
+            resolve([]);
+          };
+        } else if (typeof store2.openCursor === "function") {
+          const out = [];
+          const req = store2.openCursor();
+          req.onsuccess = (ev) => {
+            const cursor = ev && ev.target && ev.target.result || req.result;
+            if (cursor) {
+              out.push(cursor.value);
+              cursor.continue();
+            } else {
+              safeClose();
+              resolve(out);
+            }
+          };
+          req.onerror = () => {
+            safeClose();
+            resolve([]);
+          };
+        } else {
+          safeClose();
+          resolve([]);
+        }
+      } catch {
+        safeClose();
+        resolve([]);
+      }
+    });
+  }
+  function readKeyFromStore(db, storeName, key) {
+    if (!db) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      try {
+        if (db.objectStoreNames && typeof db.objectStoreNames.contains === "function" && !db.objectStoreNames.contains(storeName)) {
+          resolve(null);
+          return;
+        }
+        const tx = db.transaction(storeName, "readonly");
+        const store2 = tx.objectStore(storeName);
+        const req = store2.get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  async function readFirebaseAuthToken(opts = {}) {
+    const idb2 = opts.indexedDB !== void 0 ? opts.indexedDB : typeof indexedDB !== "undefined" ? indexedDB : null;
+    const now = typeof opts.now === "function" ? opts.now() : Date.now();
+    const db = await openExistingIdb(idb2, CL_AUTH_IDB_NAME);
+    if (!db) return null;
+    const rows = await readAllFromStore(db, CL_AUTH_IDB_STORE);
+    let fallback = null;
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const val = row.value && typeof row.value === "object" ? row.value : row;
+      const mgr = val && val.stsTokenManager && typeof val.stsTokenManager === "object" ? val.stsTokenManager : null;
+      const token = mgr && typeof mgr.accessToken === "string" && mgr.accessToken.trim() ? mgr.accessToken.trim() : null;
+      if (!token) continue;
+      const exp = Number(mgr.expirationTime);
+      if (Number.isFinite(exp) && exp > 0) {
+        if (now + TOKEN_EXPIRY_SKEW_MS < exp) return token;
+        continue;
+      }
+      if (!fallback) fallback = token;
+    }
+    return fallback;
+  }
+  async function readFirebaseAppCheckToken(opts = {}) {
+    const idb2 = opts.indexedDB !== void 0 ? opts.indexedDB : typeof indexedDB !== "undefined" ? indexedDB : null;
+    const now = typeof opts.now === "function" ? opts.now() : Date.now();
+    const db = await openExistingIdb(idb2, CL_APPCHECK_IDB_NAME);
+    if (!db) return null;
+    const extractValid = (entry) => {
+      if (!entry || typeof entry !== "object") return null;
+      const val = entry.value && typeof entry.value === "object" ? entry.value : entry;
+      const token = typeof val.token === "string" && val.token.trim() ? val.token.trim() : null;
+      if (!token) return null;
+      const exp = Number(val.expireTimeMillis);
+      if (Number.isFinite(exp) && exp > 0 && now + TOKEN_EXPIRY_SKEW_MS >= exp) {
+        return null;
+      }
+      return token;
+    };
+    try {
+      const direct = await readKeyFromStore(db, CL_APPCHECK_IDB_STORE, CL_APPCHECK_COMPOSITE_KEY);
+      const directToken = extractValid(direct);
+      if (directToken) {
+        try {
+          if (typeof db.close === "function") db.close();
+        } catch {
+        }
+        return directToken;
+      }
+    } catch {
+    }
+    const rows = await readAllFromStore(db, CL_APPCHECK_IDB_STORE);
+    for (const row of rows) {
+      const tok = extractValid(row);
+      if (tok) return tok;
+    }
+    return null;
+  }
+  async function readCardLadderTokens(opts = {}) {
+    const [authRes, appCheckRes] = await Promise.allSettled([
+      readFirebaseAuthToken(opts),
+      readFirebaseAppCheckToken(opts)
+    ]);
+    return {
+      authToken: authRes.status === "fulfilled" ? authRes.value : null,
+      appCheckToken: appCheckRes.status === "fulfilled" ? appCheckRes.value : null
+    };
+  }
+  async function callCardLadderFunction(name, payload, opts = {}) {
+    const fetchFn = opts.fetch || (typeof fetch === "function" ? fetch : null);
+    if (!fetchFn) {
+      throw Object.assign(new Error("fetch is unavailable"), { code: "unavailable" });
+    }
+    const tokens = opts.tokens || await readCardLadderTokens(opts);
+    const headers = { "Content-Type": "application/json" };
+    if (tokens && tokens.authToken) {
+      headers.Authorization = `Bearer ${tokens.authToken}`;
+    }
+    if (tokens && tokens.appCheckToken) {
+      headers["X-Firebase-AppCheck"] = tokens.appCheckToken;
+    }
+    const base = opts.baseUrl || CL_FUNCTIONS_BASE;
+    const url = `${base}/${encodeURIComponent(name)}`;
+    const timeoutMs = opts.timeoutMs || DEFAULT_CALLABLE_TIMEOUT_MS;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetchFn(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ data: payload == null ? {} : payload }),
+        signal: controller ? controller.signal : void 0
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    let json = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    if (!res.ok) {
+      const errMsg = json && json.error && json.error.message || `HTTP ${res.status}`;
+      const errCode = json && json.error && json.error.status || `http_${res.status}`;
+      throw Object.assign(new Error(errMsg), { status: res.status, code: errCode });
+    }
+    if (json && json.error) {
+      throw Object.assign(new Error(json.error.message || "Callable error"), {
+        status: res.status,
+        code: json.error.status || "callable_error"
+      });
+    }
+    if (!json || typeof json !== "object") {
+      throw Object.assign(new Error("Empty callable response"), { status: res.status, code: "invalid_response" });
+    }
+    const data = json.result !== void 0 ? json.result : json.data;
+    if (data === void 0) {
+      throw Object.assign(new Error("Missing result in callable response"), { status: res.status, code: "invalid_response" });
+    }
+    return data;
+  }
+  function parseGradeRank(grade, label = "") {
+    const raw = String(label || grade || "").trim();
+    const m = raw.match(/^(?:g|psa|bgs|cgc|sgc)?\s*(\d+(?:\.\d+)?)\b/i);
+    if (m) return parseFloat(m[1]);
+    if (/^a(?:uth)?$/i.test(raw)) return -1;
+    return -2;
+  }
+  function formatGradeLabel(grade, label = "", qualifierType = null, autographGrade = null) {
+    let base = String(label || "").trim();
+    if (!base) {
+      const raw = String(grade == null ? "" : grade).trim();
+      const m = raw.match(/^g(\d+(?:\.\d+)?)$/i);
+      base = m ? m[1] : /^a$/i.test(raw) ? "Auth" : raw.toUpperCase();
+    }
+    const parts = [base];
+    if (qualifierType) parts.push(String(qualifierType).trim().toUpperCase());
+    if (autographGrade) {
+      const ag = String(autographGrade).trim().replace(/^g/i, "");
+      parts.push(`Auto ${ag}`);
+    }
+    return parts.filter(Boolean).join(" ");
+  }
+  function toFinitePositive(val) {
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  function toFiniteNonNegInt(val) {
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+  }
+  function normalizeProfileGradeEntry(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    const grade = entry.grade == null ? "" : String(entry.grade).trim();
+    if (!grade && !entry.label) return null;
+    const label = formatGradeLabel(grade, entry.label);
+    return {
+      grade,
+      label,
+      rank: parseGradeRank(grade, label),
+      clValue: toFinitePositive(entry.clValue),
+      lastSold: toFinitePositive(entry.price),
+      pop: toFiniteNonNegInt(entry.value)
+    };
+  }
+  function selectKeyGrades(allGrades, scannedGrade = "", maxCount = 3) {
+    if (!Array.isArray(allGrades) || !allGrades.length) return [];
+    const normScanned = String(scannedGrade || "").trim().toLowerCase();
+    const valued = allGrades.filter((g) => g && (g.clValue != null || g.lastSold != null));
+    const pool = valued.length ? valued : allGrades;
+    const picked = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (item) => {
+      if (!item || picked.length >= maxCount) return;
+      const key = String(item.grade || item.label).toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      picked.push(item);
+    };
+    for (const targetRank of [10, 9.5, 9, 8]) {
+      const hit = pool.find((g) => g.rank === targetRank);
+      if (hit) add(hit);
+    }
+    if (normScanned) {
+      const scannedEntry = pool.find((g) => String(g.grade || "").toLowerCase() === normScanned);
+      if (scannedEntry && !seen.has(String(scannedEntry.grade || scannedEntry.label).toLowerCase())) {
+        if (picked.length < maxCount) add(scannedEntry);
+        else if (picked.length > 0) picked[picked.length - 1] = scannedEntry;
+      }
+    }
+    for (const g of pool) {
+      if (picked.length >= maxCount) break;
+      add(g);
+    }
+    picked.sort((a, b) => b.rank - a.rank);
+    return picked;
+  }
+  function resolveProfileImage(profile, clGrader, grade, popType = "base") {
+    if (!profile || typeof profile !== "object") return null;
+    const combo = profile.comboImages;
+    if (combo && typeof combo === "object" && clGrader && grade != null && grade !== "") {
+      const g = String(clGrader).toLowerCase();
+      const gr = String(grade);
+      const exactKey = `${g}|${gr}|${popType || "base"}`;
+      if (typeof combo[exactKey] === "string" && combo[exactKey]) return combo[exactKey];
+      const baseKey = `${g}|${gr}|base`;
+      if (typeof combo[baseKey] === "string" && combo[baseKey]) return combo[baseKey];
+    }
+    return typeof profile.image === "string" && profile.image ? profile.image : null;
+  }
+  function buildFallbackLabel(profile, certRes) {
+    if (profile && typeof profile.label === "string" && profile.label.trim()) {
+      return profile.label.trim();
+    }
+    if (certRes && typeof certRes.label === "string" && certRes.label.trim()) {
+      return certRes.label.trim();
+    }
+    if (profile && typeof profile === "object") {
+      const parts = [
+        profile.year,
+        profile.set,
+        profile.subject,
+        profile.variation,
+        profile.number ? `#${profile.number}` : ""
+      ].filter((p) => p != null && String(p).trim() !== "");
+      if (parts.length) return parts.map((p) => String(p).trim()).join(" ");
+    }
+    return "";
+  }
+  async function fetchProfileCached(profileId, opts = {}) {
+    const key = String(profileId || "").trim();
+    if (!key) return null;
+    const now = typeof opts.now === "function" ? opts.now() : Date.now();
+    const useCache = opts.useCache !== false;
+    if (useCache) {
+      const cached = profileCache.get(key);
+      if (cached && now - cached.cachedAt < PROFILE_CACHE_TTL_MS) {
+        return cached.data;
+      }
+      const inflight2 = inflightProfiles.get(key);
+      if (inflight2) return inflight2;
+    }
+    const req = callCardLadderFunction("httpprofile", { profileId: key }, opts).then((data) => {
+      if (useCache && data && typeof data === "object") {
+        profileCache.set(key, { data, cachedAt: typeof opts.now === "function" ? opts.now() : Date.now() });
+      }
+      return data;
+    }).finally(() => {
+      inflightProfiles.delete(key);
+    });
+    if (useCache) inflightProfiles.set(key, req);
+    return req;
+  }
+  async function lookupCardLadderSlab(grader, cert, opts = {}) {
+    const cleanGrader = String(grader || "").trim().toUpperCase();
+    const cleanCert = String(cert == null ? "" : cert).trim();
+    const clGrader = cardLadderCertGrader(cleanGrader);
+    if (!clGrader) {
+      return { ok: false, reason: "unsupported_grader", grader: cleanGrader, cert: cleanCert };
+    }
+    if (!isValidCardLadderCert(clGrader, cleanCert)) {
+      return { ok: false, reason: "invalid_cert", grader: cleanGrader, cert: cleanCert, clGrader };
+    }
+    try {
+      const tokens = opts.tokens || await readCardLadderTokens(opts);
+      const callOpts = { ...opts, tokens };
+      const certRes = await callCardLadderFunction(
+        "httpcertlookup",
+        { cert: cleanCert, grader: clGrader, includeProfile: true },
+        callOpts
+      );
+      if (!certRes || typeof certRes !== "object") {
+        return { ok: false, reason: "not_found", grader: cleanGrader, cert: cleanCert, clGrader };
+      }
+      const profileId = certRes.profile && certRes.profile.canonicalProfileId || certRes.profileId || null;
+      const rawGrade = certRes.grade == null ? "" : String(certRes.grade).trim();
+      const qualifierType = certRes.qualifierType || null;
+      const autographGrade = certRes.autographGrade || null;
+      const popType = qualifierType ? "qualifier" : autographGrade ? "autograph" : "base";
+      let profile = certRes.profile && typeof certRes.profile === "object" ? certRes.profile : null;
+      if (profileId) {
+        try {
+          const fullProfile = await fetchProfileCached(profileId, callOpts);
+          if (fullProfile && typeof fullProfile === "object") {
+            profile = fullProfile;
+          }
+        } catch {
+        }
+      }
+      const gradersArr = profile && Array.isArray(profile.graders) ? profile.graders : [];
+      const graderSection = gradersArr.find((g) => g && String(g.grader || "").toLowerCase() === clGrader) || null;
+      const rawGradesList = graderSection ? popType === "qualifier" && Array.isArray(graderSection.qualifierGrades) && graderSection.qualifierGrades.length ? graderSection.qualifierGrades : popType === "autograph" && Array.isArray(graderSection.autoGrades) && graderSection.autoGrades.length ? graderSection.autoGrades : Array.isArray(graderSection.grades) ? graderSection.grades : [] : [];
+      const allGrades = rawGradesList.map(normalizeProfileGradeEntry).filter(Boolean).sort((a, b) => b.rank - a.rank);
+      const normRawGrade = rawGrade.toLowerCase();
+      const matchedGrade = allGrades.find((g) => g.grade.toLowerCase() === normRawGrade) || null;
+      const gradeLabel = formatGradeLabel(
+        rawGrade,
+        matchedGrade ? matchedGrade.label : "",
+        qualifierType,
+        autographGrade
+      );
+      const label = buildFallbackLabel(profile, certRes);
+      if (!label && !profileId && !rawGrade) {
+        return { ok: false, reason: "not_found", grader: cleanGrader, cert: cleanCert, clGrader };
+      }
+      const gemRate = profile && Number.isFinite(Number(profile.gemRate)) ? Number(profile.gemRate) : null;
+      const totalPopulation = profile ? toFiniteNonNegInt(profile.totalPopulation) : null;
+      const totalGems = profile ? toFiniteNonNegInt(profile.totalGems) : null;
+      return {
+        ok: true,
+        grader: cleanGrader,
+        clGrader,
+        cert: cleanCert,
+        label: label || `${cleanGrader} #${cleanCert}`,
+        grade: rawGrade,
+        gradeLabel,
+        qualifierType,
+        autographGrade,
+        popType,
+        clValue: matchedGrade ? matchedGrade.clValue : null,
+        lastSold: matchedGrade ? matchedGrade.lastSold : null,
+        pop: matchedGrade ? matchedGrade.pop : null,
+        totalPopulation,
+        totalGems,
+        gemRate,
+        imageUrl: resolveProfileImage(profile, clGrader, rawGrade, popType),
+        profileId,
+        keyGrades: selectKeyGrades(allGrades, rawGrade, 3),
+        allGrades
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: err && err.code || "lookup_failed",
+        error: err && err.message || String(err),
+        grader: cleanGrader,
+        clGrader,
+        cert: cleanCert
+      };
+    }
+  }
+
+  // src/scanner/overlay.js
+  var WORKSPACE_HOST_ID = "psa-cf-cl-scanner-workspace";
+  var CAMERA_CONSTRAINTS_LADDER = [
+    { video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false },
+    { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+    { video: { facingMode: { ideal: "environment" } }, audio: false },
+    { video: true, audio: false }
+  ];
+  var LOOKUP_CONCURRENCY = 3;
+  function makeIcon(paths, size = 18) {
+    return svgEl(
+      "svg",
+      {
+        viewBox: "0 0 24 24",
+        width: String(size),
+        height: String(size),
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true"
+      },
+      ...paths.map(([tag, attrs]) => svgEl(tag, attrs))
+    );
+  }
+  function makeScanBarcodeIcon(size = 18) {
+    return makeIcon([
+      ["path", { d: "M3 7V5a2 2 0 0 1 2-2h2" }],
+      ["path", { d: "M17 3h2a2 2 0 0 1 2 2v2" }],
+      ["path", { d: "M21 17v2a2 2 0 0 1-2 2h-2" }],
+      ["path", { d: "M7 21H5a2 2 0 0 1-2-2v-2" }],
+      ["path", { d: "M8 7v10" }],
+      ["path", { d: "M12 7v10" }],
+      ["path", { d: "M16 7v10" }]
+    ], size);
+  }
+  function makeCameraIcon() {
+    return makeIcon([
+      ["path", { d: "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" }],
+      ["circle", { cx: "12", cy: "13", r: "3" }]
+    ], 16);
+  }
+  function makeStopIcon() {
+    return makeIcon([
+      ["rect", { x: "6", y: "6", width: "12", height: "12", rx: "2" }]
+    ], 15);
+  }
+  function makeVideoIcon() {
+    return makeIcon([
+      ["path", { d: "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" }],
+      ["rect", { x: "2", y: "6", width: "14", height: "12", rx: "2" }]
+    ], 16);
+  }
+  function makeUploadIcon() {
+    return makeIcon([
+      ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
+      ["polyline", { points: "17 8 12 3 7 8" }],
+      ["line", { x1: "12", x2: "12", y1: "3", y2: "15" }]
+    ], 15);
+  }
+  function makeDownloadIcon() {
+    return makeIcon([
+      ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
+      ["polyline", { points: "7 10 12 15 17 10" }],
+      ["line", { x1: "12", x2: "12", y1: "15", y2: "3" }]
+    ], 15);
+  }
+  function makeExternalIcon() {
+    return makeIcon([
+      ["path", { d: "M15 3h6v6" }],
+      ["path", { d: "M10 14 21 3" }],
+      ["path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }]
+    ], 14);
+  }
+  function makeChevronIcon() {
+    return makeIcon([
+      ["polyline", { points: "6 9 12 15 18 9" }]
+    ], 16);
+  }
+  function makeCloseIcon(size = 16) {
+    return makeIcon([
+      ["path", { d: "M18 6 6 18" }],
+      ["path", { d: "m6 6 12 12" }]
+    ], size);
+  }
+  function checkCardLadderSupport(grader, cert) {
+    const clGrader = cardLadderCertGrader(grader);
+    if (!clGrader) return { ok: false, clGrader: null };
+    return { ok: isValidCardLadderCert(clGrader, String(cert || "").trim()), clGrader };
+  }
+  function formatCurrency(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return "—";
+    const hasCents = n < 100 && Math.abs(n - Math.round(n)) >= 5e-3;
+    const fixed = hasCents ? n.toFixed(2) : String(Math.round(n));
+    const [intPart, decPart] = fixed.split(".");
+    const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return decPart ? `$${withCommas}.${decPart}` : `$${withCommas}`;
+  }
+  function formatPop(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0) return "—";
+    return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  function formatPercent(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0) return "—";
+    const pct = n <= 1 ? n * 100 : n;
+    return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
+  }
+  async function decodeImageFile(file) {
+    if (typeof createImageBitmap === "function") {
+      const bmp = await createImageBitmap(file);
+      return {
+        src: bmp,
+        w: bmp.width,
+        h: bmp.height,
+        release: () => {
+          try {
+            bmp.close();
+          } catch {
+          }
+        }
+      };
+    }
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const node = new Image();
+        node.onload = () => resolve(node);
+        node.onerror = () => reject(new Error("Could not decode image"));
+        node.src = url;
+      });
+      return {
+        src: img,
+        w: img.naturalWidth || img.width,
+        h: img.naturalHeight || img.height,
+        release: () => {
+          img.src = "";
+          URL.revokeObjectURL(url);
+        }
+      };
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      throw err;
+    }
+  }
+  async function acquireCameraStream(getUserMediaFn) {
+    let lastErr = null;
+    for (const constraints of CAMERA_CONSTRAINTS_LADDER) {
+      try {
+        return await getUserMediaFn(constraints);
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.name === "NotAllowedError" || err.name === "SecurityError")) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr || new Error("Camera unavailable");
+  }
+  function triggerCsvDownload(csvText, filename = "cardladder-scanned-slabs.csv") {
+    if (typeof Blob !== "function" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      throw new Error("CSV download is not supported in this browser.");
+    }
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = el("a", { href: url, download: filename });
+    link.style.display = "none";
+    (document.body || document.documentElement).appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+        }
+      }, 1e3);
+    }
+  }
+  function clearChildren(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+  function buildSalesHistoryCertUrl(clGrader, cert) {
+    if (!clGrader || !cert) return null;
+    return `https://app.cardladder.com/sales-history?cert=${encodeURIComponent(cert)}&grader=${encodeURIComponent(clGrader)}&psa_cf_profile=1`;
+  }
+  function buildGraderCertUrl(grader, cert) {
+    const g = SCANNER_GRADER_MAP[grader];
+    return g && typeof g.certUrl === "function" ? g.certUrl(cert) : null;
+  }
+  function createScannerWorkspace(options = {}) {
+    const mountContainer = options.mountContainer || typeof document !== "undefined" && (document.getElementById("content") || document.body || document.documentElement);
+    const allowedGraders = options.allowedGraders || ALL_SCANNER_GRADERS;
+    const onSaveToCollection = typeof options.onSaveToCollection === "function" ? options.onSaveToCollection : null;
+    const onExportCsv = typeof options.onExportCsv === "function" ? options.onExportCsv : null;
+    const onClose = typeof options.onClose === "function" ? options.onClose : null;
+    const onItemsChange = typeof options.onItemsChange === "function" ? options.onItemsChange : null;
+    const lookupSlabFn = options.lookupSlab || lookupCardLadderSlab;
+    const bridge = options.bridge || createMultiSlabWorkerBridge();
+    const extractVideoFn = options.extractVideo || extractLuckyVideoFrames;
+    const getUserMediaFn = options.getUserMedia !== void 0 ? options.getUserMedia : typeof navigator !== "undefined" && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function" ? (c) => navigator.mediaDevices.getUserMedia(c) : null;
+    let closed = false;
+    let cameraActive = options.autoStartCamera !== false;
+    let saving = false;
+    let busyFile = false;
+    let stream = null;
+    let scanTimer = null;
+    let scanInFlight = false;
+    let sharpCanvas = null;
+    let sharpCtx = null;
+    let frameCanvas = null;
+    let frameCtx = null;
+    let lastFrameW = 0;
+    let lastFrameH = 0;
+    let activeLookups = 0;
+    const lookupQueue = [];
+    const expandedKeys = /* @__PURE__ */ new Set();
+    const itemsByKey = /* @__PURE__ */ new Map();
+    if (Array.isArray(options.initialItems)) {
+      for (let i = options.initialItems.length - 1; i >= 0; i--) {
+        const raw = options.initialItems[i];
+        if (!raw || !raw.grader || !raw.cert) continue;
+        const key = `${String(raw.grader).toUpperCase()}:${String(raw.cert).trim()}`;
+        if (!itemsByKey.has(key)) {
+          itemsByKey.set(key, { ...raw, key });
+        }
+      }
+    }
+    const host = el("div", { id: WORKSPACE_HOST_ID });
+    const shadow = host.attachShadow({ mode: "open" });
+    const styleNode = el("style", {}, SCANNER_WORKSPACE_CSS);
+    const statusPill = el("span", { className: "ws-status-pill" }, cameraActive ? "Camera Live" : "Camera Paused");
+    const stopCameraBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-stop",
+      "aria-label": "Stop camera and review scanned cards"
+    }, makeStopIcon(), "Stop Camera");
+    const resumeCameraBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-primary",
+      hidden: true,
+      "aria-label": "Resume live camera scanning"
+    }, makeCameraIcon(), "Resume Scanning");
+    const closeWorkspaceBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-ghost",
+      "aria-label": "Close Scan Slabs workspace",
+      title: "Close workspace"
+    }, makeCloseIcon(16), "Close");
+    const header = el(
+      "div",
+      { className: "ws-header" },
+      el(
+        "div",
+        { className: "ws-title-wrap" },
+        makeScanBarcodeIcon(22),
+        el("h1", { className: "ws-title" }, "Scan Slabs"),
+        statusPill
+      ),
+      el("div", { className: "ws-header-actions" }, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn)
+    );
+    const videoEl = el("video", { className: "ws-video", playsinline: "", muted: "", autoplay: "" });
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.autoplay = true;
+    const overlaySvg = svgEl("svg", { class: "ws-svg", preserveAspectRatio: "xMidYMid slice" });
+    const hintPill = el("div", { className: "ws-hint" }, "Starting camera…");
+    const fallbackBox = el(
+      "div",
+      { className: "ws-fallback", hidden: true },
+      makeCameraIcon(),
+      el("div", { className: "ws-fallback-title" }, "Live camera unavailable"),
+      el("div", { className: "ws-fallback-sub" }, "Use Photo or Video Sweep below to scan slabs.")
+    );
+    const progressLabel = el("div", { className: "ws-progress-label" }, "");
+    const progressFill = el("div", { className: "ws-progress-fill" });
+    const progressBox = el(
+      "div",
+      { className: "ws-progress", hidden: true },
+      progressLabel,
+      el("div", { className: "ws-progress-track" }, progressFill)
+    );
+    const stage = el("div", { className: "ws-stage" }, videoEl, overlaySvg, hintPill, fallbackBox, progressBox);
+    const photoInput = el("input", {
+      type: "file",
+      accept: "image/*",
+      capture: "environment",
+      className: "ws-file-input",
+      "aria-label": "Take photo or upload slab image"
+    });
+    const photoBtn = el("button", { type: "button", className: "ws-btn" }, makeCameraIcon(), "Photo");
+    photoBtn.addEventListener("click", () => photoInput.click());
+    const videoInput = el("input", {
+      type: "file",
+      accept: "video/*",
+      className: "ws-file-input",
+      "aria-label": "Upload slab video sweep"
+    });
+    const videoBtn = el("button", { type: "button", className: "ws-btn" }, makeVideoIcon(), "Video Sweep");
+    videoBtn.addEventListener("click", () => videoInput.click());
+    const controlsStopBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-stop"
+    }, makeStopIcon(), "Done Scanning");
+    const controls = el("div", { className: "ws-controls" }, photoBtn, photoInput, videoBtn, videoInput, controlsStopBtn);
+    const scannerCard = el("div", { className: "ws-scanner-card" }, stage, controls);
+    const noticeBar = el("div", { className: "ws-notice", hidden: true, role: "status" });
+    const countLabel = el("span", { className: "ws-count" }, "0 slabs scanned");
+    const totalLabel = el("span", { className: "ws-total" }, "Total CL Value: —");
+    const skippedLabel = el("span", { className: "ws-skipped", hidden: true }, "");
+    const saveBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-primary ws-btn-save",
+      disabled: true
+    }, makeUploadIcon(), "Save to Collection");
+    const exportBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-export",
+      disabled: true
+    }, makeDownloadIcon(), "Export CSV");
+    const clearBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-ghost ws-btn-clear",
+      disabled: true
+    }, "Clear");
+    const investmentInput = el("input", {
+      type: "text",
+      inputmode: "decimal",
+      className: "ws-input",
+      placeholder: "Default investment ($)",
+      "aria-label": "Default investment",
+      value: options.initialInvestment || ""
+    });
+    const notesInput = el("input", {
+      type: "text",
+      className: "ws-input",
+      placeholder: "Default notes (optional)",
+      "aria-label": "Default notes",
+      value: options.initialNotes || ""
+    });
+    const summaryCard = el(
+      "div",
+      { className: "ws-summary-card" },
+      el(
+        "div",
+        { className: "ws-summary-top" },
+        el("div", { className: "ws-metrics" }, countLabel, totalLabel, skippedLabel),
+        el("div", { className: "ws-action-row" }, saveBtn, exportBtn, clearBtn)
+      ),
+      el("div", { className: "ws-defaults" }, investmentInput, notesInput)
+    );
+    const listWrap = el("div", { className: "ws-list" });
+    const root = el("div", { className: "ws-root" }, header, scannerCard, noticeBar, summaryCard, listWrap);
+    shadow.append(styleNode, root);
+    if (mountContainer) mountContainer.appendChild(host);
+    function setTheme(theme) {
+      if (!theme || typeof theme !== "object") return;
+      if (theme.mode === "light" || theme.mode === "dark") {
+        host.setAttribute("data-theme", theme.mode);
+      }
+      const varMap = [
+        ["bg", "--ws-bg"],
+        ["fg", "--ws-fg"],
+        ["card", "--ws-card"],
+        ["border", "--ws-border"],
+        ["active", "--ws-active"],
+        ["inputBg", "--ws-input-bg"],
+        ["inputBorder", "--ws-input-border"]
+      ];
+      for (const [k, cssVar] of varMap) {
+        if (theme[k] && host.style && typeof host.style.setProperty === "function") {
+          host.style.setProperty(cssVar, String(theme[k]));
+        }
+      }
+    }
+    if (options.theme) setTheme(options.theme);
+    function setHint(text, tone = "") {
+      hintPill.textContent = text;
+      if (tone) hintPill.setAttribute("data-tone", tone);
+      else hintPill.removeAttribute("data-tone");
+    }
+    function showNotice(text, tone = "warn") {
+      if (!text) {
+        noticeBar.hidden = true;
+        noticeBar.textContent = "";
+        noticeBar.removeAttribute("data-tone");
+        return;
+      }
+      noticeBar.textContent = text;
+      noticeBar.setAttribute("data-tone", tone);
+      noticeBar.hidden = false;
+    }
+    function setProgress(visible, label = "", pct = 0) {
+      progressBox.hidden = !visible;
+      progressLabel.textContent = label;
+      progressFill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+    }
+    function notifyItemsChange() {
+      if (onItemsChange) onItemsChange(getOrderedItems());
+    }
+    function getOrderedItems() {
+      return [...itemsByKey.values()].reverse();
+    }
+    function renderCameraUiState() {
+      scannerCard.hidden = !cameraActive;
+      stopCameraBtn.hidden = !cameraActive;
+      resumeCameraBtn.hidden = cameraActive;
+      statusPill.textContent = cameraActive ? "Camera Live" : itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : "Camera Paused";
+      statusPill.setAttribute("data-state", cameraActive ? "live" : "paused");
+    }
+    function renderSvgOverlay(w, h, detections, candidateLabels) {
+      clearChildren(overlaySvg);
+      if (!w || !h) return;
+      overlaySvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      const hitBoxes = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const det of detections || []) {
+        const box = det.slabBox || det.barcodeBox;
+        if (!box) continue;
+        const key = det.grader && det.cert ? `${det.grader}:${det.cert}` : null;
+        if (key) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        hitBoxes.push(box);
+        overlaySvg.append(
+          svgEl("rect", {
+            class: "ws-box-hit",
+            x: String(Math.round(box.x)),
+            y: String(Math.round(box.y)),
+            width: String(Math.round(box.w)),
+            height: String(Math.round(box.h)),
+            rx: "8"
+          }),
+          svgEl("text", {
+            class: "ws-box-tag",
+            x: String(Math.round(box.x + 8)),
+            y: String(Math.max(18, Math.round(box.y + 20)))
+          }, `${det.grader} #${det.cert}`)
+        );
+      }
+      for (const lbl of candidateLabels || []) {
+        const cx = lbl.x + lbl.w * 0.5;
+        const cy = lbl.y + lbl.h * 0.5;
+        const covered = hitBoxes.some((b) => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h);
+        if (covered) continue;
+        overlaySvg.append(
+          svgEl("rect", {
+            class: "ws-box-unread",
+            x: String(Math.round(lbl.x)),
+            y: String(Math.round(lbl.y)),
+            width: String(Math.round(lbl.w)),
+            height: String(Math.round(lbl.h)),
+            rx: "6"
+          })
+        );
+      }
+    }
+    function buildPopReportBody(item) {
+      const body = el("div", {
+        className: "ws-row-body",
+        hidden: !expandedKeys.has(item.key)
+      });
+      const d = item.details;
+      if (d && d.ok) {
+        const statNodes = [];
+        if (d.totalPopulation != null) {
+          statNodes.push(el("span", {}, "Total Pop: ", el("strong", {}, formatPop(d.totalPopulation))));
+        }
+        if (d.gemRate != null) {
+          statNodes.push(el("span", {}, "Gem Rate: ", el("strong", {}, formatPercent(d.gemRate))));
+        }
+        if (d.pop != null) {
+          statNodes.push(el("span", {}, `Grade ${d.gradeLabel || d.grade} Pop: `, el("strong", {}, formatPop(d.pop))));
+        }
+        if (statNodes.length) {
+          body.append(el("div", { className: "ws-pop-stats" }, ...statNodes));
+        }
+        if (Array.isArray(d.allGrades) && d.allGrades.length) {
+          const thead = el(
+            "thead",
+            {},
+            el(
+              "tr",
+              {},
+              el("th", {}, "Grade"),
+              el("th", {}, "CL Value"),
+              el("th", {}, "Last Sold"),
+              el("th", {}, "Pop")
+            )
+          );
+          const tbody = el("tbody");
+          const scannedNorm = String(d.grade || "").toLowerCase();
+          for (const g of d.allGrades) {
+            const isScanned = Boolean(scannedNorm && String(g.grade || "").toLowerCase() === scannedNorm);
+            tbody.append(
+              el(
+                "tr",
+                { dataset: { scanned: isScanned ? "true" : "false" } },
+                el("td", {}, `${item.grader} ${g.label}`),
+                el("td", {}, formatCurrency(g.clValue)),
+                el("td", {}, formatCurrency(g.lastSold)),
+                el("td", {}, formatPop(g.pop))
+              )
+            );
+          }
+          body.append(el("table", { className: "ws-pop-table" }, thead, tbody));
+        }
+      } else if (item.status === "loading") {
+        body.append(el("div", { className: "ws-pop-stats" }, "Fetching Card Ladder Pop Report…"));
+      } else if (!item.importable) {
+        body.append(
+          el("div", { className: "ws-pop-stats" }, `${item.grader} is not supported on Card Ladder (PSA, CGC, BGS, and SGC only).`)
+        );
+      } else {
+        body.append(
+          el("div", { className: "ws-pop-stats" }, "Live Card Ladder details unavailable for this cert — it can still be saved via Cert CSV.")
+        );
+      }
+      const links = [];
+      if (d && d.profileId) {
+        links.push(el("a", {
+          className: "ws-text-link",
+          href: `https://app.cardladder.com/profiles/${encodeURIComponent(d.profileId)}`,
+          target: "_blank",
+          rel: "noopener noreferrer"
+        }, "Open Card Ladder Pop Report ↗"));
+      } else if (item.clGrader) {
+        const shUrl = buildSalesHistoryCertUrl(item.clGrader, item.cert);
+        if (shUrl) {
+          links.push(el("a", {
+            className: "ws-text-link",
+            href: shUrl,
+            target: "_blank",
+            rel: "noopener noreferrer"
+          }, "Search Cert on Card Ladder ↗"));
+        }
+      }
+      const graderUrl = buildGraderCertUrl(item.grader, item.cert);
+      if (graderUrl) {
+        links.push(el("a", {
+          className: "ws-text-link",
+          href: graderUrl,
+          target: "_blank",
+          rel: "noopener noreferrer"
+        }, `Verify on ${item.grader} ↗`));
+      }
+      if (links.length) {
+        body.append(el("div", { className: "ws-body-links" }, ...links));
+      }
+      return body;
+    }
+    function renderList() {
+      const items = getOrderedItems();
+      const importable = items.filter((c) => c.importable);
+      const skipped = items.filter((c) => !c.importable);
+      let totalClValue = 0;
+      let valuedCount = 0;
+      for (const item of items) {
+        const v = item.details && item.details.ok ? item.details.clValue : null;
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+          totalClValue += v;
+          valuedCount++;
+        }
+      }
+      countLabel.textContent = items.length === 1 ? "1 slab scanned" : `${items.length} slabs scanned`;
+      totalLabel.textContent = valuedCount > 0 ? `Total CL Value: ${formatCurrency(totalClValue)}` : "Total CL Value: —";
+      if (skipped.length > 0) {
+        const names = [...new Set(skipped.map((s) => s.grader))].join("/");
+        skippedLabel.textContent = `· ${skipped.length} non-CL (${names})`;
+        skippedLabel.hidden = false;
+      } else {
+        skippedLabel.hidden = true;
+        skippedLabel.textContent = "";
+      }
+      saveBtn.disabled = saving || importable.length === 0;
+      clearChildren(saveBtn);
+      saveBtn.append(
+        makeUploadIcon(),
+        document.createTextNode(
+          saving ? "Saving…" : importable.length ? `Save ${importable.length} to Collection` : "Save to Collection"
+        )
+      );
+      exportBtn.disabled = importable.length === 0;
+      clearBtn.disabled = items.length === 0;
+      renderCameraUiState();
+      clearChildren(listWrap);
+      if (!items.length) {
+        listWrap.append(
+          el(
+            "div",
+            { className: "ws-empty" },
+            "Point your camera at graded slabs, snap a photo, or upload a video sweep. Each card appears here with live Card Ladder values and Pop Report grades."
+          )
+        );
+        return;
+      }
+      for (const item of items) {
+        const d = item.details && item.details.ok ? item.details : null;
+        const expanded = expandedKeys.has(item.key);
+        const thumbWrap = el("div", { className: "ws-thumb-wrap" });
+        const makePlaceholder = () => el("div", { className: "ws-thumb-ph" }, makeScanBarcodeIcon(18));
+        if (d && d.imageUrl) {
+          const img = el("img", {
+            className: "ws-thumb",
+            src: d.imageUrl,
+            alt: d.label || `${item.grader} #${item.cert}`,
+            loading: "lazy"
+          });
+          img.addEventListener("error", () => {
+            clearChildren(thumbWrap);
+            thumbWrap.append(makePlaceholder());
+          });
+          thumbWrap.append(img);
+        } else {
+          thumbWrap.append(makePlaceholder());
+        }
+        const titleText = d ? d.label : item.status === "loading" ? `Looking up ${item.grader} #${item.cert}…` : `${item.grader} #${item.cert}`;
+        const titleEl = el("div", {
+          className: "ws-row-title",
+          dataset: { loading: item.status === "loading" ? "true" : "false" }
+        }, titleText);
+        const metaChildren = [
+          el("span", { className: "ws-grader", dataset: { grader: item.grader } }, item.grader)
+        ];
+        if (d && d.gradeLabel) {
+          metaChildren.push(el("span", { className: "ws-grade-pill" }, d.gradeLabel));
+        }
+        metaChildren.push(el("span", { className: "ws-cert" }, `#${item.cert}`));
+        if (!item.importable) {
+          metaChildren.push(el("span", { className: "ws-tag-note" }, "Not on Card Ladder"));
+        } else if (item.status === "error") {
+          metaChildren.push(el("span", { className: "ws-tag-note" }, "Lookup unavailable"));
+        }
+        const metaEl = el("div", { className: "ws-row-meta" }, ...metaChildren);
+        const mainChildren = [titleEl, metaEl];
+        if (d && Array.isArray(d.keyGrades) && d.keyGrades.length) {
+          const scannedNorm = String(d.grade || "").toLowerCase();
+          const chips = d.keyGrades.map((g) => {
+            const valStr = g.clValue != null ? formatCurrency(g.clValue) : formatCurrency(g.lastSold);
+            const isActive = Boolean(scannedNorm && String(g.grade || "").toLowerCase() === scannedNorm);
+            return el(
+              "span",
+              { className: "ws-grade-chip", dataset: { active: isActive ? "true" : "false" } },
+              `${g.label}: ${valStr}`
+            );
+          });
+          mainChildren.push(el("div", { className: "ws-chips-row" }, ...chips));
+        }
+        const mainCol = el("div", { className: "ws-row-main" }, ...mainChildren);
+        const primaryVal = d && d.clValue != null ? formatCurrency(d.clValue) : d && d.lastSold != null ? formatCurrency(d.lastSold) : "—";
+        const valSubText = d && d.clValue != null ? "CL Value" : d && d.lastSold != null ? "Last Sold" : item.status === "loading" ? "Loading…" : "No Value";
+        const valCol = el(
+          "div",
+          { className: "ws-val-col" },
+          el("span", { className: "ws-val-main", dataset: { empty: primaryVal === "—" ? "true" : "false" } }, primaryVal),
+          el("span", { className: "ws-val-sub" }, valSubText)
+        );
+        const extHref = d && d.profileId ? `https://app.cardladder.com/profiles/${encodeURIComponent(d.profileId)}` : item.clGrader ? buildSalesHistoryCertUrl(item.clGrader, item.cert) : buildGraderCertUrl(item.grader, item.cert);
+        const extLink = extHref ? el("a", {
+          className: "ws-icon-link ws-pop-link",
+          href: extHref,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          title: d && d.profileId ? "Open Card Ladder Pop Report" : `Look up ${item.grader} #${item.cert}`,
+          "aria-label": d && d.profileId ? "Open Pop Report" : "Open cert lookup"
+        }, makeExternalIcon()) : null;
+        if (extLink) {
+          extLink.addEventListener("click", (ev) => {
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+          });
+        }
+        const chevron = el("span", { className: "ws-chevron", "aria-hidden": "true" }, makeChevronIcon());
+        const rmBtn = el("button", {
+          type: "button",
+          className: "ws-icon-btn ws-row-rm",
+          title: `Remove ${item.grader} #${item.cert}`,
+          "aria-label": `Remove ${item.grader} ${item.cert}`
+        }, makeCloseIcon(15));
+        rmBtn.addEventListener("click", (ev) => {
+          if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+          itemsByKey.delete(item.key);
+          expandedKeys.delete(item.key);
+          renderList();
+          notifyItemsChange();
+        });
+        const rightCol = el("div", { className: "ws-row-right" }, valCol, extLink, chevron, rmBtn);
+        const rowHead = el("div", {
+          className: "ws-row-head",
+          role: "button",
+          tabindex: "0",
+          "aria-expanded": expanded ? "true" : "false"
+        }, thumbWrap, mainCol, rightCol);
+        const rowBody = buildPopReportBody(item);
+        const row = el(
+          "div",
+          {
+            className: "ws-row",
+            dataset: {
+              key: item.key,
+              expanded: expanded ? "true" : "false",
+              unsupported: item.importable ? "false" : "true"
+            }
+          },
+          rowHead,
+          rowBody
+        );
+        const toggleExpand = () => {
+          if (expandedKeys.has(item.key)) expandedKeys.delete(item.key);
+          else expandedKeys.add(item.key);
+          const nowExp = expandedKeys.has(item.key);
+          row.dataset.expanded = nowExp ? "true" : "false";
+          rowHead.setAttribute("aria-expanded", nowExp ? "true" : "false");
+          rowBody.hidden = !nowExp;
+        };
+        rowHead.addEventListener("click", toggleExpand);
+        rowHead.addEventListener("keydown", (ev) => {
+          if (ev && (ev.key === "Enter" || ev.key === " ")) {
+            if (typeof ev.preventDefault === "function") ev.preventDefault();
+            toggleExpand();
+          }
+        });
+        listWrap.append(row);
+      }
+    }
+    function pumpLookupQueue() {
+      while (!closed && activeLookups < LOOKUP_CONCURRENCY && lookupQueue.length > 0) {
+        const key = lookupQueue.shift();
+        const item = itemsByKey.get(key);
+        if (!item || item.status !== "loading") continue;
+        activeLookups++;
+        Promise.resolve().then(() => lookupSlabFn(item.grader, item.cert)).then((res) => {
+          const cur = itemsByKey.get(key);
+          if (!cur) return;
+          if (res && res.ok) {
+            cur.status = "loaded";
+            cur.details = res;
+          } else {
+            cur.status = "error";
+            cur.details = res || { ok: false, reason: "lookup_failed" };
+          }
+          if (!closed) renderList();
+          notifyItemsChange();
+        }).catch(() => {
+          const cur = itemsByKey.get(key);
+          if (!cur) return;
+          cur.status = "error";
+          cur.details = { ok: false, reason: "lookup_failed" };
+          if (!closed) renderList();
+          notifyItemsChange();
+        }).finally(() => {
+          activeLookups--;
+          pumpLookupQueue();
+        });
+      }
+    }
+    function addDetections(detections, candidateLabels = [], frameW = 0, frameH = 0) {
+      if (closed) return 0;
+      const detList = detections || [];
+      const candList = candidateLabels || [];
+      if (frameW && frameH) {
+        lastFrameW = frameW;
+        lastFrameH = frameH;
+        renderSvgOverlay(frameW, frameH, detList, candList);
+      }
+      let addedCount = 0;
+      let unsupportedSeen = null;
+      for (const det of detList) {
+        if (!det || !det.grader || !det.cert) continue;
+        const grader = String(det.grader).trim().toUpperCase();
+        const cert = String(det.cert).trim();
+        const support = checkCardLadderSupport(grader, cert);
+        const key = `${grader}:${cert}`;
+        if (!itemsByKey.has(key)) {
+          const record = {
+            key,
+            grader,
+            cert,
+            importable: support.ok,
+            clGrader: support.clGrader,
+            status: support.ok ? "loading" : "unsupported",
+            details: null
+          };
+          itemsByKey.set(key, record);
+          addedCount++;
+          if (support.ok) lookupQueue.push(key);
+        }
+        if (!support.ok) unsupportedSeen = grader;
+      }
+      if (addedCount > 0) {
+        renderList();
+        notifyItemsChange();
+        setHint(`Scanned ${itemsByKey.size} ${itemsByKey.size === 1 ? "slab" : "slabs"}`, "ok");
+        pumpLookupQueue();
+      }
+      if (unsupportedSeen) {
+        showNotice(`${unsupportedSeen} slabs aren't supported on Card Ladder and will be skipped when saving to Collection.`, "warn");
+      }
+      return addedCount;
+    }
+    async function handlePhotoFile(file) {
+      if (!file || closed || busyFile) return;
+      busyFile = true;
+      showNotice("");
+      setProgress(true, "Scanning photo…", 35);
+      let photo = null;
+      try {
+        photo = await decodeImageFile(file);
+        const res = await bridge.scan(photo.src, {
+          allowed: allowedGraders,
+          thorough: true,
+          scanLabels: true,
+          detectLabels: true
+        });
+        if (closed) return;
+        const added = addDetections(res.detections, res.candidateLabels, photo.w, photo.h);
+        if (closed) return;
+        if (!res.detections.length) {
+          showNotice("No readable slab barcodes found in that photo. Try a sharper angle or closer crop.", "warn");
+        } else if (added === 0) {
+          setHint("All slabs in photo already in list", "ok");
+        }
+      } catch (err) {
+        if (!closed) showNotice(`Photo scan failed: ${err && err.message || String(err)}`, "error");
+      } finally {
+        if (photo) photo.release();
+        busyFile = false;
+        if (!closed) setProgress(false);
+        photoInput.value = "";
+      }
+    }
+    async function handleVideoFile(file) {
+      if (!file || closed || busyFile) return;
+      busyFile = true;
+      showNotice("");
+      setProgress(true, "Selecting sharpest frames from video…", 8);
+      try {
+        const extracted = await extractVideoFn(file, {
+          isCancelled: () => closed,
+          onProgress: (p) => {
+            if (closed) return;
+            const frac = p.total > 0 ? p.current / p.total : p.durationSec > 0 ? p.timeSec / p.durationSec : 0.25;
+            setProgress(true, `Analyzing video (${p.selectedCount} sharp frames)…`, 8 + frac * 42);
+          }
+        });
+        if (closed) return;
+        if (!extracted || !extracted.ok || !extracted.frames || !extracted.frames.length) {
+          showNotice("Could not extract usable frames from that video.", "warn");
+          return;
+        }
+        let totalFound = 0;
+        for (let i = 0; i < extracted.frames.length; i++) {
+          if (closed) return;
+          const f = extracted.frames[i];
+          setProgress(
+            true,
+            `Scanning sharp frame ${i + 1} / ${extracted.frames.length}…`,
+            50 + (i + 1) / extracted.frames.length * 50
+          );
+          let frameObj = null;
+          try {
+            frameObj = f.src ? { src: f.src, w: f.src.width || extracted.width, h: f.src.height || extracted.height, release: () => {
+            } } : await decodeImageFile(f.blob);
+            const res = await bridge.scan(frameObj.src, {
+              allowed: allowedGraders,
+              thorough: false,
+              scanLabels: (f.hSharp || 0) >= 30,
+              detectLabels: true
+            });
+            if (closed) return;
+            totalFound += res.detections.length;
+            addDetections(res.detections, res.candidateLabels, frameObj.w, frameObj.h);
+            if (closed) return;
+          } finally {
+            if (frameObj) frameObj.release();
+          }
+        }
+        if (!closed && totalFound === 0) {
+          showNotice("No readable slab barcodes found in that video sweep. Pan slower and hold steady over labels.", "warn");
+        }
+      } catch (err) {
+        if (!closed) showNotice(`Video sweep failed: ${err && err.message || String(err)}`, "error");
+      } finally {
+        busyFile = false;
+        if (!closed) setProgress(false);
+        videoInput.value = "";
+      }
+    }
+    async function tickLiveCamera() {
+      if (closed || !cameraActive || !stream || scanInFlight || busyFile) return;
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      if (!vw || !vh) return;
+      scanInFlight = true;
+      try {
+        const sW = Math.max(240, Math.round(vw * 0.4));
+        const sH = Math.min(200, vh);
+        if (!sharpCanvas) {
+          sharpCanvas = document.createElement("canvas");
+          sharpCtx = sharpCanvas.getContext("2d", { willReadFrequently: true });
+        }
+        sharpCanvas.width = sW;
+        sharpCanvas.height = sH;
+        sharpCtx.drawImage(videoEl, 0, 0, sW, sH);
+        const sharp = measureHorizSharpness(sharpCtx.getImageData(0, 0, sW, sH)).global;
+        if (sharp < 18) {
+          setHint("Hold steady — camera moving or out of focus", "warn");
+          return;
+        }
+        setHint("Pan slowly across slabs…");
+        let src = null;
+        let releaseBmp = null;
+        if (typeof createImageBitmap === "function") {
+          try {
+            src = await createImageBitmap(videoEl);
+            releaseBmp = () => {
+              try {
+                src.close();
+              } catch {
+              }
+            };
+          } catch {
+            src = null;
+          }
+        }
+        if (!src) {
+          if (!frameCanvas) {
+            frameCanvas = document.createElement("canvas");
+            frameCtx = frameCanvas.getContext("2d", { willReadFrequently: true });
+          }
+          frameCanvas.width = vw;
+          frameCanvas.height = vh;
+          frameCtx.drawImage(videoEl, 0, 0, vw, vh);
+          src = frameCanvas;
+        }
+        try {
+          const res = await bridge.scan(src, {
+            allowed: allowedGraders,
+            thorough: false,
+            scanLabels: sharp >= 28,
+            detectLabels: true
+          });
+          if (!closed && cameraActive) addDetections(res.detections, res.candidateLabels, vw, vh);
+        } finally {
+          if (releaseBmp) releaseBmp();
+        }
+      } catch {
+      } finally {
+        scanInFlight = false;
+      }
+    }
+    function stopCamera() {
+      cameraActive = false;
+      if (scanTimer) {
+        clearInterval(scanTimer);
+        scanTimer = null;
+      }
+      if (stream) {
+        const tracks = typeof stream.getTracks === "function" ? stream.getTracks() : [];
+        for (const track of tracks) {
+          try {
+            track.stop();
+          } catch {
+          }
+        }
+        stream = null;
+      }
+      videoEl.srcObject = null;
+      if (sharpCanvas) {
+        sharpCanvas.width = 0;
+        sharpCanvas.height = 0;
+        sharpCanvas = null;
+        sharpCtx = null;
+      }
+      if (frameCanvas) {
+        frameCanvas.width = 0;
+        frameCanvas.height = 0;
+        frameCanvas = null;
+        frameCtx = null;
+      }
+      clearChildren(overlaySvg);
+      renderCameraUiState();
+    }
+    async function startCamera() {
+      if (closed) return;
+      cameraActive = true;
+      renderCameraUiState();
+      videoEl.hidden = false;
+      fallbackBox.hidden = true;
+      setHint("Starting camera…");
+      if (!getUserMediaFn) {
+        videoEl.hidden = true;
+        fallbackBox.hidden = false;
+        setHint("Use Photo or Video Sweep below", "warn");
+        return;
+      }
+      try {
+        bridge.warm().catch(() => {
+        });
+        const mediaStream = await acquireCameraStream(getUserMediaFn);
+        if (closed || !cameraActive) {
+          for (const t of mediaStream.getTracks ? mediaStream.getTracks() : []) {
+            try {
+              t.stop();
+            } catch {
+            }
+          }
+          return;
+        }
+        stream = mediaStream;
+        videoEl.srcObject = stream;
+        if (typeof videoEl.play === "function") {
+          try {
+            await videoEl.play();
+          } catch {
+          }
+        }
+        if (closed || !cameraActive) return;
+        setHint("Pan slowly across slabs");
+        if (scanTimer) clearInterval(scanTimer);
+        scanTimer = setInterval(tickLiveCamera, 280);
+      } catch {
+        if (closed || !cameraActive) return;
+        videoEl.hidden = true;
+        fallbackBox.hidden = false;
+        setHint("Camera unavailable — use Photo or Video below", "warn");
+      }
+    }
+    function buildCurrentCsv() {
+      const cards = getOrderedItems().map((c) => ({ grader: c.grader, cert: c.cert }));
+      const investment = investmentInput.value.trim();
+      const notes = notesInput.value.trim();
+      return {
+        ...buildCardLadderCertCsv(cards, { investment, notes }),
+        investment,
+        notes
+      };
+    }
+    photoInput.addEventListener("change", () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (file) handlePhotoFile(file);
+    });
+    videoInput.addEventListener("change", () => {
+      const file = videoInput.files && videoInput.files[0];
+      if (file) handleVideoFile(file);
+    });
+    stopCameraBtn.addEventListener("click", () => stopCamera());
+    controlsStopBtn.addEventListener("click", () => stopCamera());
+    resumeCameraBtn.addEventListener("click", () => startCamera());
+    closeWorkspaceBtn.addEventListener("click", () => close());
+    clearBtn.addEventListener("click", () => {
+      itemsByKey.clear();
+      expandedKeys.clear();
+      showNotice("");
+      renderList();
+      notifyItemsChange();
+    });
+    exportBtn.addEventListener("click", () => {
+      const built = buildCurrentCsv();
+      if (!built.imported.length) {
+        showNotice("No Card Ladder-supported slabs to export.", "warn");
+        return;
+      }
+      try {
+        if (onExportCsv) {
+          onExportCsv(built);
+        } else {
+          triggerCsvDownload(built.csv, "cardladder-scanned-slabs.csv");
+        }
+        showNotice(`Exported ${built.imported.length} ${built.imported.length === 1 ? "slab" : "slabs"} to CSV.`, "ok");
+      } catch (err) {
+        showNotice(err && err.message || "Could not export CSV.", "error");
+      }
+    });
+    saveBtn.addEventListener("click", async () => {
+      if (saving || closed) return;
+      const built = buildCurrentCsv();
+      if (!built.imported.length) {
+        showNotice("No Card Ladder-supported slabs to save to Collection.", "warn");
+        return;
+      }
+      saving = true;
+      showNotice("");
+      renderList();
+      try {
+        if (onSaveToCollection) {
+          await onSaveToCollection({
+            cards: built.imported,
+            csv: built.csv,
+            imported: built.imported,
+            skipped: built.skipped,
+            investment: built.investment,
+            notes: built.notes
+          });
+        }
+        saving = false;
+        if (!closed) renderList();
+      } catch (err) {
+        saving = false;
+        if (!closed) {
+          renderList();
+          showNotice(err && err.message || "Failed to hand off CSV to Card Ladder Collection.", "error");
+        }
+      }
+    });
+    function close() {
+      if (closed) return;
+      closed = true;
+      stopCamera();
+      try {
+        bridge.terminate();
+      } catch {
+      }
+      if (host.parentNode) host.remove();
+      if (onClose) onClose({ items: getOrderedItems(), investment: investmentInput.value.trim(), notes: notesInput.value.trim() });
+    }
+    for (const item of itemsByKey.values()) {
+      if (item.importable && item.status === "loading") {
+        lookupQueue.push(item.key);
+      }
+    }
+    renderList();
+    if (lookupQueue.length) pumpLookupQueue();
+    if (cameraActive) startCamera();
+    return {
+      host,
+      shadowRoot: shadow,
+      close,
+      stopCamera,
+      startCamera,
+      resumeScanning: startCamera,
+      addDetections,
+      handlePhotoFile,
+      handleVideoFile,
+      setTheme,
+      showNotice,
+      getState: () => ({
+        closed,
+        cameraActive,
+        items: getOrderedItems(),
+        lastFrameW,
+        lastFrameH,
+        investment: investmentInput.value.trim(),
+        notes: notesInput.value.trim()
+      })
+    };
+  }
+
+  // src/cardladder/collection-scanner.js
+  function isCollectionPath(pathname) {
+    return /^\/collection(?:\/|$)/i.test(String(pathname || ""));
+  }
+  function findCollectionAddButton(doc = document) {
+    if (!doc || typeof doc.querySelector !== "function") return null;
+    return doc.querySelector(".collection-view button.add-card, .collection-view .add-card");
+  }
+  function findCertCsvOption(doc = document) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return null;
+    const cards = doc.querySelectorAll('.cta-card, button, [role="button"]');
+    for (const node of cards) {
+      const heading = typeof node.querySelector === "function" ? node.querySelector("h5, h4, h3") : null;
+      if (heading && /^\s*Cert CSV\s*$/i.test(heading.textContent || "")) {
+        return node;
+      }
+      if (/^\s*Cert CSV\s*$/i.test(node.textContent || "")) {
+        return node;
+      }
+    }
+    return null;
+  }
+  function findCertCsvFileInput(doc = document) {
+    if (!doc || typeof doc.querySelector !== "function") return null;
+    return doc.querySelector('.file-upload input[type="file"][accept*=".csv"], input[type="file"][accept*=".csv"]');
+  }
+  function waitForElement(finder, timeoutMs = 3500, pollMs = 50) {
+    const immediate = finder();
+    if (immediate) return Promise.resolve(immediate);
+    return new Promise((resolve) => {
+      const start2 = Date.now();
+      const timer = setInterval(() => {
+        const hit = finder();
+        if (hit) {
+          clearInterval(timer);
+          resolve(hit);
+        } else if (Date.now() - start2 >= timeoutMs) {
+          clearInterval(timer);
+          resolve(null);
+        }
+      }, pollMs);
+    });
+  }
+  async function automateCardLadderCertCsvUpload(csvText, opts = {}) {
+    const doc = opts.document || document;
+    const timeoutMs = opts.timeoutMs || 3500;
+    const pollMs = opts.pollMs || 40;
+    const filename = opts.filename || "scanned-slabs.csv";
+    if (!findCertCsvFileInput(doc) && !findCertCsvOption(doc)) {
+      const addBtn = findCollectionAddButton(doc);
+      if (!addBtn) {
+        throw new Error("Could not find Card Ladder Add Card button on /collection.");
+      }
+      addBtn.click();
+    }
+    if (!findCertCsvFileInput(doc)) {
+      const certCsvBtn = await waitForElement(() => findCertCsvOption(doc), timeoutMs, pollMs);
+      if (!certCsvBtn) {
+        throw new Error('Could not find Card Ladder "Cert CSV" option in the Add Card modal.');
+      }
+      certCsvBtn.click();
+    }
+    const fileInput = await waitForElement(() => findCertCsvFileInput(doc), timeoutMs, pollMs);
+    if (!fileInput) {
+      throw new Error("Could not find Card Ladder Cert CSV file upload input.");
+    }
+    const FileCtor = opts.File || globalThis.File;
+    const DataTransferCtor = opts.DataTransfer || globalThis.DataTransfer;
+    if (typeof FileCtor !== "function" || typeof DataTransferCtor !== "function") {
+      throw new Error("This browser does not support programmatic File/DataTransfer CSV upload.");
+    }
+    const file = new FileCtor([csvText], filename, { type: "text/csv" });
+    const dt = new DataTransferCtor();
+    dt.items.add(file);
+    fileInput.files = dt.files;
+    const EventCtor = opts.Event || globalThis.Event || ((type, init) => ({ type, ...init }));
+    const changeEv = typeof EventCtor === "function" ? new EventCtor("change", { bubbles: true }) : { type: "change", bubbles: true };
+    fileInput.dispatchEvent(changeEv);
+    return { ok: true, filename, file, input: fileInput };
+  }
+
+  // src/cardladder/sidebar-scanner.js
+  var SIDEBAR_SCAN_BTN_ID = "psa-cf-cl-nav-scan-btn";
+  var SIDEBAR_SCAN_STYLE_ID = "psa-cf-cl-nav-scan-style";
+  var SIDEBAR_NAV_CSS = `
+#${SIDEBAR_SCAN_BTN_ID}{width:100%;display:flex;align-items:center;justify-content:space-between;
+  padding:10px;color:var(--theme-color,inherit);text-decoration:none!important;border-radius:7px;
+  margin-bottom:5px;background-color:transparent;border:none;text-align:left;cursor:pointer;
+  line-height:24px;font-family:inherit;font-size:16px;box-sizing:border-box}
+#${SIDEBAR_SCAN_BTN_ID}:hover{background-color:var(--theme-highlight,rgba(128,128,128,.08))}
+#${SIDEBAR_SCAN_BTN_ID}.psa-cf-cl-nav-active{background-color:var(--theme-active,rgba(52,190,139,.14))}
+#${SIDEBAR_SCAN_BTN_ID} .psa-cf-cl-nav-icon{width:24px;height:24px;margin-right:15px;color:#34be8b;flex-shrink:0;display:block}
+#${SIDEBAR_SCAN_BTN_ID} .text-wrapper{flex:1;min-width:0}
+#${SIDEBAR_SCAN_BTN_ID} .text{font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#${SIDEBAR_SCAN_BTN_ID} .psa-cf-cl-nav-count{font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;
+  background:rgba(52,190,139,.18);color:#34be8b;line-height:1.4}
+#${SIDEBAR_SCAN_BTN_ID} .psa-cf-cl-nav-count[hidden]{display:none}
+@media (min-width:900px){
+  #${SIDEBAR_SCAN_BTN_ID}.collapsed{justify-content:center}
+  #${SIDEBAR_SCAN_BTN_ID}.collapsed .psa-cf-cl-nav-icon{margin-right:0}
+  #${SIDEBAR_SCAN_BTN_ID}.collapsed .text-wrapper,
+  #${SIDEBAR_SCAN_BTN_ID}.collapsed .slot-wrapper{display:none}
+}
+`;
+  function injectSidebarScanCss(doc = document) {
+    if (!doc || doc.getElementById(SIDEBAR_SCAN_STYLE_ID)) return;
+    const style = doc.createElement("style");
+    style.id = SIDEBAR_SCAN_STYLE_ID;
+    style.textContent = SIDEBAR_NAV_CSS;
+    (doc.head || doc.documentElement).appendChild(style);
+  }
+  function findSidebarNav(doc = document) {
+    if (!doc || typeof doc.querySelector !== "function") return null;
+    return doc.querySelector("#app > nav, nav");
+  }
+  function findCollectionNavLink(doc = document) {
+    if (!doc || typeof doc.querySelector !== "function") return null;
+    return doc.querySelector('#app > nav a.nav-item[href*="/collection"], nav a.nav-item[href*="/collection"]');
+  }
+  function findContentContainer(doc = document) {
+    if (!doc || typeof doc.getElementById !== "function") return null;
+    return doc.getElementById("content") || (typeof doc.querySelector === "function" ? doc.querySelector("main section#content, section#content") : null);
+  }
+  function readCardLadderTheme(doc = document) {
+    const body = doc && doc.body;
+    const isDark = Boolean(body && body.classList && body.classList.contains("dark"));
+    const theme = { mode: isDark ? "dark" : "light" };
+    if (body && typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(body);
+        if (cs && typeof cs.getPropertyValue === "function") {
+          const readVar = (name) => (cs.getPropertyValue(name) || "").trim();
+          const bg = readVar("--theme-background");
+          const fg = readVar("--theme-color");
+          const card = readVar("--theme-card");
+          const border = readVar("--theme-border");
+          const active = readVar("--theme-active");
+          const inputBg = readVar("--theme-input");
+          const inputBorder = readVar("--theme-input-border");
+          if (bg) theme.bg = bg;
+          if (fg) theme.fg = fg;
+          if (card) theme.card = card;
+          if (border) theme.border = border;
+          if (active) theme.active = active;
+          if (inputBg) theme.inputBg = inputBg;
+          if (inputBorder) theme.inputBorder = inputBorder;
+        }
+      } catch {
+      }
+    }
+    return theme;
+  }
+  function isSidebarCollapsed(doc, nav) {
+    const app = doc && typeof doc.getElementById === "function" ? doc.getElementById("app") : null;
+    if (app && app.classList && app.classList.contains("nav-collapsed")) return true;
+    if (nav && typeof nav.querySelector === "function") {
+      const collapsedSibling = nav.querySelector("a.nav-item.collapsed");
+      if (collapsedSibling) return true;
+    }
+    return false;
+  }
+  function dismissMobileDrawer(doc, nav) {
+    if (!nav || !nav.classList || !nav.classList.contains("open")) return;
+    const mask = doc.querySelector("#content > .mask, .mask");
+    if (mask && typeof mask.click === "function") {
+      mask.click();
+      return;
+    }
+    const menuBtn = doc.querySelector("header button.menu, header .menu");
+    if (menuBtn && typeof menuBtn.click === "function") {
+      menuBtn.click();
+    }
+  }
+  function mountSidebarScanner(opts = {}) {
+    const createWorkspace = opts.createWorkspace || createScannerWorkspace;
+    const automate = opts.automateUpload || automateCardLadderCertCsvUpload;
+    const timeoutMs = opts.timeoutMs || 5e3;
+    const pollMs = opts.pollMs || 50;
+    let navBtn = null;
+    let navCountBadge = null;
+    let boundNav = null;
+    let workspace = null;
+    let hiddenPanelView = null;
+    let prevPanelDisplay = "";
+    let preservedItems = [];
+    let preservedInvestment = "";
+    let preservedNotes = "";
+    let tornDown = false;
+    let mo = null;
+    function updateNavCount() {
+      if (!navCountBadge) return;
+      const count = workspace ? workspace.getState().items.length : preservedItems.length;
+      if (count > 0) {
+        navCountBadge.textContent = String(count);
+        navCountBadge.hidden = false;
+      } else {
+        navCountBadge.textContent = "";
+        navCountBadge.hidden = true;
+      }
+    }
+    function restorePanelView() {
+      if (hiddenPanelView) {
+        hiddenPanelView.style.display = prevPanelDisplay;
+        hiddenPanelView = null;
+        prevPanelDisplay = "";
+      }
+    }
+    function closeWorkspace() {
+      if (!workspace) return;
+      const cur = workspace;
+      workspace = null;
+      const snap = cur.getState();
+      preservedItems = snap.items;
+      preservedInvestment = snap.investment;
+      preservedNotes = snap.notes;
+      cur.close();
+      restorePanelView();
+      if (navBtn) navBtn.classList.remove("psa-cf-cl-nav-active");
+      updateNavCount();
+    }
+    async function handleSaveToCollection(payload) {
+      const csv = payload && payload.csv;
+      if (!csv) throw new Error("No Cert CSV data to save.");
+      const backupItems = workspace ? workspace.getState().items : [...preservedItems];
+      const backupInv = payload.investment || "";
+      const backupNotes = payload.notes || "";
+      closeWorkspace();
+      if (!isCollectionPath(location.pathname)) {
+        const colLink = findCollectionNavLink(document);
+        if (colLink && typeof colLink.click === "function") {
+          colLink.click();
+        } else {
+          location.assign("/collection");
+        }
+        const addBtn = await waitForElement(() => findCollectionAddButton(document), timeoutMs, pollMs);
+        if (!addBtn) {
+          preservedItems = backupItems;
+          preservedInvestment = backupInv;
+          preservedNotes = backupNotes;
+          openWorkspace({ autoStartCamera: false });
+          if (workspace) {
+            workspace.showNotice("Could not reach Card Ladder Collection page — your scanned list is still safe here.", "error");
+          }
+          throw new Error("Could not find Card Ladder Add Card button on /collection.");
+        }
+      }
+      try {
+        await automate(csv, opts);
+        preservedItems = [];
+        preservedInvestment = "";
+        preservedNotes = "";
+        updateNavCount();
+      } catch (err) {
+        preservedItems = backupItems;
+        preservedInvestment = backupInv;
+        preservedNotes = backupNotes;
+        openWorkspace({ autoStartCamera: false });
+        if (workspace) {
+          workspace.showNotice(err && err.message || "Failed to hand off CSV to Card Ladder Collection.", "error");
+        }
+        throw err;
+      }
+    }
+    function openWorkspace(extraOpts = {}) {
+      if (tornDown) return null;
+      const nav = findSidebarNav(document);
+      dismissMobileDrawer(document, nav);
+      if (workspace) {
+        if (extraOpts.autoStartCamera !== false && !workspace.getState().cameraActive) {
+          workspace.resumeScanning();
+        }
+        return workspace;
+      }
+      const content = findContentContainer(document);
+      if (!content) return null;
+      const panelView = content.querySelector(".panel-view");
+      if (panelView) {
+        hiddenPanelView = panelView;
+        prevPanelDisplay = panelView.style.display || "";
+        panelView.style.display = "none";
+      }
+      workspace = createWorkspace({
+        ...opts.workspaceOptions,
+        mountContainer: content,
+        theme: readCardLadderTheme(document),
+        initialItems: preservedItems,
+        initialInvestment: preservedInvestment,
+        initialNotes: preservedNotes,
+        autoStartCamera: extraOpts.autoStartCamera !== void 0 ? extraOpts.autoStartCamera : true,
+        onItemsChange: (items) => {
+          preservedItems = items;
+          updateNavCount();
+        },
+        onSaveToCollection: handleSaveToCollection,
+        onClose: (snap) => {
+          if (snap) {
+            preservedItems = snap.items || preservedItems;
+            preservedInvestment = snap.investment ?? preservedInvestment;
+            preservedNotes = snap.notes ?? preservedNotes;
+          }
+          workspace = null;
+          restorePanelView();
+          if (navBtn) navBtn.classList.remove("psa-cf-cl-nav-active");
+          updateNavCount();
+        }
+      });
+      if (navBtn) navBtn.classList.add("psa-cf-cl-nav-active");
+      updateNavCount();
+      return workspace;
+    }
+    function onNavCaptureClick(ev) {
+      if (!workspace || !ev || !ev.target) return;
+      const target = ev.target;
+      const clickedNavItem = typeof target.closest === "function" ? target.closest("a.nav-item") : null;
+      if (clickedNavItem && clickedNavItem.id !== SIDEBAR_SCAN_BTN_ID) {
+        closeWorkspace();
+      }
+    }
+    function syncNavBinding(nav) {
+      if (boundNav === nav) return;
+      if (boundNav) {
+        boundNav.removeEventListener("click", onNavCaptureClick, true);
+        boundNav = null;
+      }
+      if (nav) {
+        nav.addEventListener("click", onNavCaptureClick, true);
+        boundNav = nav;
+      }
+    }
+    function sync() {
+      if (tornDown) return;
+      const nav = findSidebarNav(document);
+      syncNavBinding(nav);
+      if (workspace) {
+        workspace.setTheme(readCardLadderTheme(document));
+      }
+      if (!nav) {
+        if (navBtn && !navBtn.isConnected) {
+          navBtn = null;
+          navCountBadge = null;
+        }
+        return;
+      }
+      const collapsed = isSidebarCollapsed(document, nav);
+      if (navBtn && navBtn.isConnected && navBtn.parentNode === nav) {
+        navBtn.classList.toggle("collapsed", collapsed);
+        navBtn.title = collapsed ? "Scan Slabs" : "";
+        return;
+      }
+      const existing = document.getElementById(SIDEBAR_SCAN_BTN_ID);
+      if (existing && existing !== navBtn) existing.remove();
+      injectSidebarScanCss(document);
+      const icon = makeScanBarcodeIcon(22);
+      icon.setAttribute("class", "icon psa-cf-cl-nav-icon");
+      navCountBadge = el("span", { className: "psa-cf-cl-nav-count", hidden: true });
+      navBtn = el(
+        "button",
+        {
+          id: SIDEBAR_SCAN_BTN_ID,
+          type: "button",
+          className: `nav-item psa-cf-cl-nav-item${collapsed ? " collapsed" : ""}${workspace ? " psa-cf-cl-nav-active" : ""}`,
+          title: collapsed ? "Scan Slabs" : "",
+          "aria-label": "Scan Slabs"
+        },
+        icon,
+        el("div", { className: "text-wrapper" }, el("div", { className: "text secondary-font" }, "Scan Slabs")),
+        el("span", { className: "slot-wrapper" }, navCountBadge)
+      );
+      navBtn.addEventListener("click", () => openWorkspace());
+      const colLink = findCollectionNavLink(document);
+      if (colLink && colLink.parentNode === nav) {
+        if (colLink.nextSibling) nav.insertBefore(navBtn, colLink.nextSibling);
+        else nav.appendChild(navBtn);
+      } else {
+        const collapseBtn = nav.querySelector("button.collapse-toggle");
+        if (collapseBtn && collapseBtn.parentNode === nav) {
+          nav.insertBefore(navBtn, collapseBtn);
+        } else {
+          nav.appendChild(navBtn);
+        }
+      }
+      updateNavCount();
+    }
+    const onPopState = () => {
+      if (workspace) closeWorkspace();
+      sync();
+    };
+    const onPageShow = () => sync();
+    const onPageHide = (ev) => {
+      if (!ev || !ev.persisted) teardown();
+    };
+    function teardown() {
+      if (tornDown) return;
+      tornDown = true;
+      closeWorkspace();
+      syncNavBinding(null);
+      if (navBtn && navBtn.parentNode) navBtn.remove();
+      navBtn = null;
+      navCountBadge = null;
+      if (mo) {
+        mo.disconnect();
+        mo = null;
+      }
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("pagehide", onPageHide);
+    }
+    const observeRoot = document.body || document.documentElement;
+    if (typeof MutationObserver === "function" && observeRoot) {
+      mo = new MutationObserver(() => sync());
+      mo.observe(observeRoot, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class"]
+      });
+    }
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("pagehide", onPageHide);
+    sync();
+    return {
+      sync,
+      openWorkspace,
+      closeWorkspace,
+      teardown,
+      getWorkspace: () => workspace,
+      getPreservedItems: () => [...preservedItems]
+    };
+  }
+
   // src/cardladder/page.js
   function runCardLadderPage() {
+    mountSidebarScanner();
     const CL_PENDING_KEY = "psaCfPendingProfile";
     const CL_PENDING_TTL_MS = 25e3;
     const isBailPath = () => /^\/(?:profiles|login|signup|forgot-password)\b/i.test(location.pathname);

@@ -7,7 +7,6 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:check": "node scripts/build.mjs --check",
-    "build:experimental": "node scripts/build.mjs --experimental",
     "test": "node --test test/*.test.mjs",
     "verify": "npm run build:check && node --check slab-toolkit.user.js && npm test"
   },

@@ -31,6 +31,3 @@ jobs:
 
       - name: Verify committed bundle and run tests
         run: npm run verify
-
-      - name: Verify experimental scanner build
-        run: npm run build:experimental && node --check dist/slab-toolkit.experimental.user.js

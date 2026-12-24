@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -9,22 +9,11 @@ const ROOT = resolve(__dirname, '..');
 const META_PATH = resolve(ROOT, 'src/meta.txt');
 const PKG_PATH = resolve(ROOT, 'package.json');
 const ENTRY_PATH = resolve(ROOT, 'src/index.js');
-const PROD_OUT_PATH = resolve(ROOT, 'slab-toolkit.user.js');
-const EXPERIMENTAL_OUT_PATH = resolve(ROOT, 'dist/slab-toolkit.experimental.user.js');
+const OUT_PATH = resolve(ROOT, 'slab-toolkit.user.js');
 
 const CHECK_MODE = process.argv.includes('--check');
-const EXPERIMENTAL_MODE = process.argv.includes('--experimental');
-
-export function buildFeatureDefines(experimental = false) {
-  const val = experimental ? 'true' : 'false';
-  return {
-    __FEATURE_CL_COLLECTION_SCANNER__: val,
-    __FEATURE_CL_QUICK_COMPS__: val,
-  };
-}
 
 export async function buildBundle(options = {}) {
-  const experimental = Boolean(options.experimental);
   const pkg = JSON.parse(await readFile(PKG_PATH, 'utf8'));
   const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
   if (!version) {
@@ -39,22 +28,8 @@ export async function buildBundle(options = {}) {
   if (!versionRe.test(rawMeta)) {
     throw new Error('src/meta.txt must include a "// @version ..." header line');
   }
-  let meta = rawMeta.replace(versionRe, `$1${version}`);
-  if (experimental) {
-    const nameRe = /^(\/\/\s*@name\s+).*$/m;
-    if (!nameRe.test(meta)) {
-      throw new Error('src/meta.txt must include a "// @name ..." header line');
-    }
-    meta = meta
-      .replace(nameRe, '$1Slab Toolkit (Experimental)')
-      .replace(/^\/\/\s*@(?:updateURL|downloadURL)\s+.*\n?/gm, '');
-  }
-
+  const meta = rawMeta.replace(versionRe, `$1${version}`);
   const banner = `${meta}\n\n/* global ZXingWASM, GM, GM_xmlhttpRequest, GM_getValue, GM_setValue */\n`;
-  const define = {
-    ...buildFeatureDefines(experimental),
-    ...(options.define || {}),
-  };
 
   const result = await esbuild.build({
     entryPoints: [options.entryPoint || ENTRY_PATH],
@@ -69,7 +44,7 @@ export async function buildBundle(options = {}) {
     legalComments: 'inline',
     charset: 'utf8',
     write: false,
-    define,
+    define: options.define || undefined,
     banner: { js: banner },
   });
 
@@ -122,19 +97,18 @@ function firstDiffSummary(expected, actual) {
 }
 
 async function main() {
-  const outPath = EXPERIMENTAL_MODE ? EXPERIMENTAL_OUT_PATH : PROD_OUT_PATH;
-  const relOut = relative(ROOT, outPath);
-  const built = await buildBundle({ experimental: EXPERIMENTAL_MODE });
+  const relOut = relative(ROOT, OUT_PATH);
+  const built = await buildBundle();
   if (CHECK_MODE) {
     let existing;
     try {
-      existing = (await readFile(outPath, 'utf8')).replace(/\r\n/g, '\n');
+      existing = (await readFile(OUT_PATH, 'utf8')).replace(/\r\n/g, '\n');
     } catch {
-      console.error(`FAIL: ${relOut} does not exist. Run \`npm run ${EXPERIMENTAL_MODE ? 'build:experimental' : 'build'}\`.`);
+      console.error(`FAIL: ${relOut} does not exist. Run \`npm run build\`.`);
       process.exit(1);
     }
     if (existing !== built) {
-      console.error(`FAIL: ${relOut} is out of date with src/. Run \`npm run ${EXPERIMENTAL_MODE ? 'build:experimental' : 'build'}\`.`);
+      console.error(`FAIL: ${relOut} is out of date with src/. Run \`npm run build\`.`);
       console.error(firstDiffSummary(built, existing));
       process.exit(1);
     }
@@ -143,8 +117,7 @@ async function main() {
     return;
   }
 
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, built, 'utf8');
+  await writeFile(OUT_PATH, built, 'utf8');
   const lineCount = built.split('\n').length - 1;
   console.log(`Built ${relOut} (${built.length} bytes, ${lineCount} lines).`);
 }
