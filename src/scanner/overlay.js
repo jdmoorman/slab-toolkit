@@ -931,6 +931,9 @@ export function createScannerWorkspace(options = {}) {
     return addedCount;
   }
 
+  let roiMissStreak = 0;
+  let lastMfsrFrames = 0;
+
   async function tickLiveCamera() {
     if (closed || !cameraActive || !stream || scanInFlight) return;
     const vw = videoEl.videoWidth;
@@ -976,6 +979,9 @@ export function createScannerWorkspace(options = {}) {
         src = frameCanvas;
       }
 
+      const accumulatingBurst = lastMfsrFrames >= 2 && lastMfsrFrames < 8;
+      const runFullFrame = (roiMissStreak >= 5 && !accumulatingBurst) || roiMissStreak >= 11;
+
       try {
         const res = await bridge.scan(src, {
           allowed: allowedGraders,
@@ -984,9 +990,18 @@ export function createScannerWorkspace(options = {}) {
           detectLabels: true,
           targetRoi: currentTargetRoi,
           seenKeys: [...itemsByKey.keys()],
+          runFullFrame,
         });
         if (!closed && cameraActive) {
           const dets = res && Array.isArray(res.detections) ? res.detections : [];
+          if (dets.length) {
+            roiMissStreak = 0;
+            lastMfsrFrames = 0;
+            if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
+          } else {
+            lastMfsrFrames = res && typeof res.mfsrFrames === 'number' ? res.mfsrFrames : 0;
+            roiMissStreak = runFullFrame ? 0 : roiMissStreak + 1;
+          }
           addDetections(dets, res && res.candidateLabels, vw, vh);
         }
       } finally {
@@ -1013,6 +1028,9 @@ export function createScannerWorkspace(options = {}) {
 
   function stopCamera() {
     cameraActive = false;
+    roiMissStreak = 0;
+    lastMfsrFrames = 0;
+    if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
     setScanHitActive(false);
     reticleLayer.hidden = true;
     if (scanTimer) {
@@ -1035,6 +1053,9 @@ export function createScannerWorkspace(options = {}) {
   async function startCamera() {
     if (closed) return;
     cameraActive = true;
+    roiMissStreak = 0;
+    lastMfsrFrames = 0;
+    if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
     renderCameraUiState();
     stage.removeAttribute('data-fallback');
     videoEl.hidden = false;
@@ -1069,7 +1090,7 @@ export function createScannerWorkspace(options = {}) {
       reticleLayer.hidden = false;
       setHint('Center barcode in frame or pan across slabs');
       if (scanTimer) clearInterval(scanTimer);
-      scanTimer = setInterval(tickLiveCamera, 280);
+      scanTimer = setInterval(tickLiveCamera, 70);
     } catch {
       if (closed || !cameraActive) return;
       stage.setAttribute('data-fallback', '1');

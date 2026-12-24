@@ -8059,6 +8059,1120 @@ meta {
     };
   }
 
+  // src/scanner/mfsr.js
+  function createMfsrEngine() {
+    function clamp(v, lo, hi) {
+      return v < lo ? lo : v > hi ? hi : v;
+    }
+    function rgbaToGrayLuma2(imgData, useRed) {
+      const d = imgData.data;
+      const n = imgData.width * imgData.height;
+      const out = new Uint8Array(n);
+      if (useRed) {
+        for (let i = 0, p = 0; p < n; i += 4, p++) out[p] = d[i];
+      } else {
+        for (let i = 0, p = 0; p < n; i += 4, p++) {
+          out[p] = 54 * d[i] + 183 * d[i + 1] + 19 * d[i + 2] + 128 >> 8;
+        }
+      }
+      return out;
+    }
+    function contrastStretchGray2(arr, pLo, pHi) {
+      const loFrac = pLo == null ? 0.02 : pLo;
+      const hiFrac = pHi == null ? 0.98 : pHi;
+      const hist = new Uint32Array(256);
+      const n = arr.length;
+      for (let i = 0; i < n; i++) {
+        const v = arr[i];
+        hist[v <= 0 ? 0 : v >= 255 ? 255 : v + 0.5 | 0]++;
+      }
+      let acc = 0;
+      let lo = 0;
+      let hi = 255;
+      let gotLo = false;
+      const loTarget = n * loFrac;
+      const hiTarget = n * hiFrac;
+      for (let i = 0; i < 256; i++) {
+        acc += hist[i];
+        if (!gotLo && acc >= loTarget) {
+          lo = i;
+          gotLo = true;
+        }
+        if (acc >= hiTarget) {
+          hi = i;
+          break;
+        }
+      }
+      const span = hi > lo ? hi - lo : 1;
+      const scale = 255 / span;
+      const out = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const v = (arr[i] - lo) * scale;
+        out[i] = v <= 0 ? 0 : v >= 255 ? 255 : v;
+      }
+      return { data: out, lo, hi };
+    }
+    function makeGaussianKernel1D(sigma) {
+      const s = Math.max(0.3, Number(sigma) || 0.85);
+      const rad = Math.max(1, Math.ceil(s * 2.5));
+      const ker = new Float32Array(rad * 2 + 1);
+      const inv2s2 = 1 / (2 * s * s);
+      let sum = 0;
+      for (let i = -rad; i <= rad; i++) {
+        const v = Math.exp(-(i * i) * inv2s2);
+        ker[i + rad] = v;
+        sum += v;
+      }
+      for (let i = 0; i < ker.length; i++) ker[i] /= sum;
+      return { ker, rad };
+    }
+    function convolve1DHorizontal(src, w, ker, rad, dst) {
+      for (let x = 0; x < w; x++) {
+        let acc = 0;
+        for (let i = -rad; i <= rad; i++) {
+          let xx = x + i;
+          if (xx < 0) xx = 0;
+          else if (xx >= w) xx = w - 1;
+          acc += src[xx] * ker[i + rad];
+        }
+        dst[x] = acc;
+      }
+    }
+    function deconv1DRL2(arr, w, h, sigma, iters) {
+      const width = Math.max(1, w | 0);
+      const height = Math.max(1, h | 0);
+      const iterations = Math.max(1, iters == null ? 10 : iters | 0);
+      const { ker, rad } = makeGaussianKernel1D(sigma == null ? 1.7 : sigma);
+      const out = new Float32Array(width * height);
+      const obs = new Float32Array(width);
+      const est = new Float32Array(width);
+      const blur = new Float32Array(width);
+      const ratio = new Float32Array(width);
+      const corr = new Float32Array(width);
+      for (let y = 0; y < height; y++) {
+        const row = y * width;
+        for (let x = 0; x < width; x++) {
+          const v = Number(arr[row + x]);
+          const safe = Number.isFinite(v) ? clamp(v, 1, 255) : 1;
+          obs[x] = safe;
+          est[x] = safe;
+        }
+        for (let it = 0; it < iterations; it++) {
+          convolve1DHorizontal(est, width, ker, rad, blur);
+          for (let x = 0; x < width; x++) {
+            ratio[x] = obs[x] / (blur[x] > 1e-3 ? blur[x] : 1e-3);
+          }
+          convolve1DHorizontal(ratio, width, ker, rad, corr);
+          for (let x = 0; x < width; x++) {
+            const nv = est[x] * corr[x];
+            est[x] = nv <= 0 ? 0 : nv >= 255 ? 255 : nv;
+          }
+        }
+        out.set(est, row);
+      }
+      return out;
+    }
+    function lanczos3(x) {
+      const ax = x < 0 ? -x : x;
+      if (ax < 1e-6) return 1;
+      if (ax >= 3) return 0;
+      const px = Math.PI * ax;
+      return 3 * Math.sin(px) * Math.sin(px / 3) / (px * px);
+    }
+    function upsample1DLanczos(src, sw, scale) {
+      const dw = Math.max(2, Math.round(sw * scale));
+      const out = new Float32Array(dw);
+      for (let x = 0; x < dw; x++) {
+        const sx = (x + 0.5) / scale - 0.5;
+        const i0 = Math.floor(sx) - 2;
+        const i1 = Math.floor(sx) + 3;
+        let acc = 0;
+        let wsum = 0;
+        for (let i = i0; i <= i1; i++) {
+          const k = lanczos3(sx - i);
+          const ci = i < 0 ? 0 : i >= sw ? sw - 1 : i;
+          acc += src[ci] * k;
+          wsum += k;
+        }
+        const v = acc / (wsum || 1);
+        out[x] = v <= 0 ? 0 : v >= 255 ? 255 : v;
+      }
+      return out;
+    }
+    function upsample2DLanczos(src, sw, sh, scale) {
+      const dw = Math.max(2, Math.round(sw * scale));
+      const dh = Math.max(2, Math.round(sh * scale));
+      const tmp = new Float32Array(dw * sh);
+      for (let x = 0; x < dw; x++) {
+        const sx = (x + 0.5) / scale - 0.5;
+        const i0 = Math.floor(sx) - 2;
+        const i1 = Math.floor(sx) + 3;
+        const idxs = [];
+        const wts = [];
+        let wsum = 0;
+        for (let i = i0; i <= i1; i++) {
+          const k = lanczos3(sx - i);
+          idxs.push(i < 0 ? 0 : i >= sw ? sw - 1 : i);
+          wts.push(k);
+          wsum += k;
+        }
+        const invW = 1 / (wsum || 1);
+        for (let y = 0; y < sh; y++) {
+          const row = y * sw;
+          let acc = 0;
+          for (let t = 0; t < idxs.length; t++) acc += src[row + idxs[t]] * wts[t];
+          tmp[y * dw + x] = acc * invW;
+        }
+      }
+      const out = new Float32Array(dw * dh);
+      for (let y = 0; y < dh; y++) {
+        const sy = (y + 0.5) / scale - 0.5;
+        const j0 = Math.floor(sy) - 2;
+        const j1 = Math.floor(sy) + 3;
+        const idxs = [];
+        const wts = [];
+        let wsum = 0;
+        for (let j = j0; j <= j1; j++) {
+          const k = lanczos3(sy - j);
+          idxs.push(j < 0 ? 0 : j >= sh ? sh - 1 : j);
+          wts.push(k);
+          wsum += k;
+        }
+        const invW = 1 / (wsum || 1);
+        const drow = y * dw;
+        for (let x = 0; x < dw; x++) {
+          let acc = 0;
+          for (let t = 0; t < idxs.length; t++) acc += tmp[idxs[t] * dw + x] * wts[t];
+          const v = acc * invW;
+          out[drow + x] = v <= 0 ? 0 : v >= 255 ? 255 : v;
+        }
+      }
+      return { data: out, width: dw, height: dh };
+    }
+    function toPaddedBarcodeImageData2(arr, w, h, padX, padY, threshold) {
+      const px = padX == null ? Math.max(20, Math.round(w * 0.08)) : padX;
+      const py = padY == null ? 10 : padY;
+      const ow = w + px * 2;
+      const oh = h + py * 2;
+      const out = new ImageData(ow, oh);
+      const d = out.data;
+      d.fill(255);
+      const hasThresh = threshold != null;
+      for (let y = 0; y < h; y++) {
+        const srow = y * w;
+        const drow = (y + py) * ow + px;
+        for (let x = 0; x < w; x++) {
+          let v = arr[srow + x];
+          if (hasThresh) v = v >= threshold ? 255 : 0;
+          else v = v <= 0 ? 0 : v >= 255 ? 255 : v + 0.5 | 0;
+          const o = (drow + x) * 4;
+          d[o] = v;
+          d[o + 1] = v;
+          d[o + 2] = v;
+          d[o + 3] = 255;
+        }
+      }
+      return out;
+    }
+    function profile1DToImageData2(prof, stripH, padX, padY, threshold) {
+      const w = prof.length;
+      const h = stripH || 40;
+      const px = padX == null ? Math.max(24, Math.round(w * 0.08)) : padX;
+      const py = padY == null ? 8 : padY;
+      const ow = w + px * 2;
+      const oh = h + py * 2;
+      const out = new ImageData(ow, oh);
+      const d = out.data;
+      d.fill(255);
+      const hasThresh = threshold != null;
+      const rowBytes = new Uint8ClampedArray(w * 4);
+      for (let x = 0; x < w; x++) {
+        let v = prof[x];
+        if (hasThresh) v = v >= threshold ? 255 : 0;
+        else v = v <= 0 ? 0 : v >= 255 ? 255 : v + 0.5 | 0;
+        const o = x * 4;
+        rowBytes[o] = v;
+        rowBytes[o + 1] = v;
+        rowBytes[o + 2] = v;
+        rowBytes[o + 3] = 255;
+      }
+      for (let y = 0; y < h; y++) {
+        d.set(rowBytes, ((y + py) * ow + px) * 4);
+      }
+      return out;
+    }
+    function locateBarcodePatchInRoi2(gray, w, h, maxCandidates) {
+      const maxOut = maxCandidates == null ? 2 : maxCandidates;
+      if (!gray || w < 64 || h < 20) return [];
+      const cw = w >= 900 ? 8 : w >= 420 ? 6 : 4;
+      const ch = h >= 320 ? 4 : h >= 160 ? 3 : 2;
+      const gw = Math.floor(w / cw);
+      const gh = Math.floor(h / ch);
+      if (gw < 8 || gh < 4) return [];
+      const cells = new Float32Array(gw * gh);
+      const stepX = cw >= 6 ? 2 : 1;
+      const stepY = ch >= 4 ? 2 : 1;
+      let maxCell = 0;
+      for (let gy = 0; gy < gh; gy++) {
+        const y0 = Math.max(1, gy * ch);
+        const y1 = Math.min(h - 2, (gy + 1) * ch);
+        for (let gx = 0; gx < gw; gx++) {
+          const x0 = Math.max(1, gx * cw);
+          const x1 = Math.min(w - 2, (gx + 1) * cw);
+          let acc = 0;
+          let cnt = 0;
+          for (let y = y0; y < y1; y += stepY) {
+            const row = y * w;
+            const rUp = row - w;
+            const rDn = row + w;
+            for (let x = x0; x < x1; x += stepX) {
+              const dx = gray[row + x + 1] - gray[row + x - 1];
+              const dy = gray[rDn + x] - gray[rUp + x];
+              const adx = dx < 0 ? -dx : dx;
+              const ady = dy < 0 ? -dy : dy;
+              const aniso = adx - 1.35 * ady;
+              if (aniso > 4) acc += aniso;
+              cnt++;
+            }
+          }
+          const val = cnt ? acc / cnt : 0;
+          cells[gy * gw + gx] = val;
+          if (val > maxCell) maxCell = val;
+        }
+      }
+      if (maxCell < 5.5) return [];
+      const smooth = new Float32Array(gw * gh);
+      let smoothMax = 0;
+      for (let gy = 0; gy < gh; gy++) {
+        const row = gy * gw;
+        for (let gx = 0; gx < gw; gx++) {
+          let s = cells[row + gx] * 2;
+          let wt = 2;
+          if (gx > 0) {
+            s += cells[row + gx - 1];
+            wt++;
+          }
+          if (gx + 1 < gw) {
+            s += cells[row + gx + 1];
+            wt++;
+          }
+          if (gx > 1) {
+            s += cells[row + gx - 2] * 0.5;
+            wt += 0.5;
+          }
+          if (gx + 2 < gw) {
+            s += cells[row + gx + 2] * 0.5;
+            wt += 0.5;
+          }
+          const v = s / wt;
+          smooth[row + gx] = v;
+          if (v > smoothMax) smoothMax = v;
+        }
+      }
+      const thresh = Math.max(4.5, smoothMax * 0.34);
+      const visited = new Uint8Array(gw * gh);
+      const rawBoxes = [];
+      const stackX = new Int32Array(gw * gh);
+      const stackY = new Int32Array(gw * gh);
+      for (let gy = 0; gy < gh; gy++) {
+        for (let gx = 0; gx < gw; gx++) {
+          const startIdx = gy * gw + gx;
+          if (visited[startIdx] || smooth[startIdx] < thresh) continue;
+          visited[startIdx] = 1;
+          let sp = 0;
+          stackX[sp] = gx;
+          stackY[sp] = gy;
+          sp++;
+          let minX = gx, maxX = gx, minY = gy, maxY = gy;
+          let sumScore = 0;
+          let cellCount = 0;
+          while (sp > 0) {
+            sp--;
+            const cx = stackX[sp];
+            const cy = stackY[sp];
+            const idx = cy * gw + cx;
+            sumScore += smooth[idx];
+            cellCount++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+            for (let dy = -1; dy <= 1; dy++) {
+              const ny = cy + dy;
+              if (ny < 0 || ny >= gh) continue;
+              const nRow = ny * gw;
+              for (let dx = -2; dx <= 2; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                if (dy !== 0 && (dx < -1 || dx > 1)) continue;
+                const nx = cx + dx;
+                if (nx < 0 || nx >= gw) continue;
+                const nIdx = nRow + nx;
+                if (!visited[nIdx] && smooth[nIdx] >= thresh * 0.85) {
+                  visited[nIdx] = 1;
+                  stackX[sp] = nx;
+                  stackY[sp] = ny;
+                  sp++;
+                }
+              }
+            }
+          }
+          const bx0 = minX * cw;
+          const by0 = minY * ch;
+          const bw0 = Math.min(w - bx0, (maxX - minX + 1) * cw);
+          const bh0 = Math.min(h - by0, (maxY - minY + 1) * ch);
+          const aspect = bw0 / (bh0 || 1);
+          const fill = cellCount / ((maxX - minX + 1) * (maxY - minY + 1));
+          if (bw0 < 72 || bh0 < 12 || bw0 > w * 0.88 || bh0 > h * 0.65) continue;
+          if (aspect < 2 || aspect > 15 || fill < 0.35) continue;
+          const meanAniso = sumScore / (cellCount || 1);
+          let lumaSum = 0;
+          let lumaCnt = 0;
+          const lyStep = Math.max(2, Math.floor(bh0 / 6));
+          const lxStep = Math.max(4, Math.floor(bw0 / 16));
+          for (let y = by0; y < by0 + bh0; y += lyStep) {
+            const row = y * w;
+            for (let x = bx0; x < bx0 + bw0; x += lxStep) {
+              lumaSum += gray[row + x];
+              lumaCnt++;
+            }
+          }
+          const meanLuma = lumaCnt ? lumaSum / lumaCnt : 0;
+          const brightBonus = clamp((meanLuma - 55) / 40, 0.4, 1.25);
+          const sizeFactor = Math.sqrt(Math.min(cellCount, 80));
+          rawBoxes.push({
+            x: bx0,
+            y: by0,
+            w: bw0,
+            h: bh0,
+            score: meanAniso * sizeFactor * Math.min(1.4, fill + 0.3) * brightBonus
+          });
+        }
+      }
+      if (!rawBoxes.length) return [];
+      rawBoxes.sort((a, b) => b.score - a.score);
+      const refined = [];
+      for (const cand of rawBoxes) {
+        if (refined.length >= maxOut) break;
+        let dup = false;
+        for (const prev of refined) {
+          const ix0 = Math.max(prev.barBox.x, cand.x);
+          const iy0 = Math.max(prev.barBox.y, cand.y);
+          const ix1 = Math.min(prev.barBox.x + prev.barBox.w, cand.x + cand.w);
+          const iy1 = Math.min(prev.barBox.y + prev.barBox.h, cand.y + cand.h);
+          if (ix1 > ix0 && iy1 > iy0) {
+            const inter = (ix1 - ix0) * (iy1 - iy0);
+            if (inter > 0.35 * Math.min(prev.barBox.w * prev.barBox.h, cand.w * cand.h)) {
+              dup = true;
+              break;
+            }
+          }
+        }
+        if (dup) continue;
+        const ry0 = Math.max(1, cand.y - 6);
+        const ry1 = Math.min(h - 2, cand.y + cand.h + 6);
+        const rx0 = Math.max(1, cand.x);
+        const rx1 = Math.min(w - 2, cand.x + cand.w);
+        const rowE = new Float32Array(ry1 - ry0 + 1);
+        let maxRowE = 0;
+        let peakRow = 0;
+        for (let y = ry0; y <= ry1; y++) {
+          const row = y * w;
+          const rUp = row - w;
+          const rDn = row + w;
+          let e = 0;
+          for (let x = rx0; x < rx1; x++) {
+            const dx = Math.abs(gray[row + x + 1] - gray[row + x - 1]);
+            const dy = Math.abs(gray[rDn + x] - gray[rUp + x]);
+            const a = dx - 1.3 * dy;
+            if (a > 3) e += a;
+          }
+          const idx = y - ry0;
+          rowE[idx] = e;
+          if (e > maxRowE) {
+            maxRowE = e;
+            peakRow = idx;
+          }
+        }
+        let topY = cand.y;
+        let botY = cand.y + cand.h - 1;
+        if (maxRowE > 0) {
+          const rowCut = maxRowE * 0.3;
+          let t = peakRow;
+          while (t > 0 && rowE[t - 1] >= rowCut) t--;
+          let b = peakRow;
+          while (b + 1 < rowE.length && rowE[b + 1] >= rowCut) b++;
+          topY = ry0 + t;
+          botY = ry0 + b;
+        }
+        const tightH = Math.max(14, botY - topY + 1);
+        const colStart = Math.max(1, cand.x - Math.round(cand.w * 0.08));
+        const colEnd = Math.min(w - 2, cand.x + cand.w + Math.round(cand.w * 0.08));
+        const colE = new Float32Array(colEnd - colStart + 1);
+        let maxColE = 0;
+        const yInner0 = topY + Math.floor(tightH * 0.15);
+        const yInner1 = botY - Math.floor(tightH * 0.15);
+        for (let x = colStart; x <= colEnd; x++) {
+          let e = 0;
+          for (let y = yInner0; y <= yInner1; y++) {
+            const dx = Math.abs(gray[y * w + x + 1] - gray[y * w + x - 1]);
+            e += dx;
+          }
+          colE[x - colStart] = e;
+          if (e > maxColE) maxColE = e;
+        }
+        let leftX = cand.x;
+        let rightX = cand.x + cand.w - 1;
+        if (maxColE > 0) {
+          const colCut = maxColE * 0.25;
+          let lx = 0;
+          while (lx < colE.length && colE[lx] < colCut) lx++;
+          let rx = colE.length - 1;
+          while (rx > lx && colE[rx] < colCut) rx--;
+          if (rx - lx >= 56) {
+            leftX = colStart + lx;
+            rightX = colStart + rx;
+          }
+        }
+        const barSpanW = Math.max(60, rightX - leftX + 1);
+        const qzX = Math.max(4, Math.min(12, Math.round(barSpanW * 0.05)));
+        const bx = Math.max(0, leftX - qzX);
+        const bw = Math.min(w - bx, barSpanW + qzX * 2);
+        const by = Math.max(0, topY - 2);
+        const bh = Math.min(h - by, tightH + 4);
+        const regPadX = w > 120 ? 14 : 2;
+        const regPadY = h > 80 ? 14 : 2;
+        const maxRegW = Math.max(32, w - regPadX * 2);
+        const maxRegH = Math.max(24, h - regPadY * 2);
+        const wantRegW = Math.min(maxRegW, Math.min(440, Math.max(bw + 60, Math.round(bw * 2.4))));
+        const wantRegH = Math.min(maxRegH, Math.min(170, Math.max(bh + 64, Math.round(bh * 4.5))));
+        const regX = clamp(Math.round(bx - Math.round(bw * 0.14)), regPadX, Math.max(regPadX, w - regPadX - wantRegW));
+        const regY = clamp(Math.round(by - Math.round(wantRegH * 0.72)), regPadY, Math.max(regPadY, h - regPadY - wantRegH));
+        const regW = Math.min(w - regX, wantRegW);
+        const regH = Math.min(h - regY, wantRegH);
+        refined.push({
+          barBox: { x: bx, y: by, w: bw, h: bh },
+          regBox: { x: regX, y: regY, w: regW, h: regH },
+          score: cand.score
+        });
+      }
+      return refined;
+    }
+    function measurePatchSharpness(gray, w, h, box) {
+      const x0 = Math.max(1, box.x);
+      const y0 = Math.max(1, box.y);
+      const x1 = Math.min(w - 2, box.x + box.w);
+      const y1 = Math.min(h - 2, box.y + box.h);
+      let sum = 0;
+      let cnt = 0;
+      for (let y = y0; y < y1; y += 2) {
+        const row = y * w;
+        for (let x = x0; x < x1; x += 2) {
+          const g = gray[row + x + 1] - gray[row + x - 1];
+          sum += g * g;
+          cnt++;
+        }
+      }
+      return cnt ? Math.sqrt(sum / cnt) : 0;
+    }
+    function sampleBilinearGray(gray, w, h, x, y) {
+      const x0 = Math.floor(x);
+      const y0 = Math.floor(y);
+      if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) {
+        return gray[clamp(Math.round(y), 0, h - 1) * w + clamp(Math.round(x), 0, w - 1)];
+      }
+      const fx = x - x0;
+      const fy = y - y0;
+      const r0 = y0 * w + x0;
+      const r1 = r0 + w;
+      return gray[r0] * (1 - fx) * (1 - fy) + gray[r0 + 1] * fx * (1 - fy) + gray[r1] * (1 - fx) * fy + gray[r1 + 1] * fx * fy;
+    }
+    function registerFrameToRef(refGray, curGray, w, h, regBox, searchRad, initTx, initTy) {
+      const rx = regBox.x;
+      const ry = regBox.y;
+      const rw = regBox.w;
+      const rh = regBox.h;
+      const rad = searchRad == null ? 14 : searchRad;
+      const baseTx = Math.round(initTx || 0);
+      const baseTy = Math.round(initTy || 0);
+      let bestDx = baseTx;
+      let bestDy = baseTy;
+      let bestSad = Infinity;
+      const coarseStride = rad > 6 ? 4 : 3;
+      for (let dy = baseTy - rad; dy <= baseTy + rad; dy += 2) {
+        if (ry + dy < 1 || ry + dy + rh >= h - 1) continue;
+        for (let dx = baseTx - rad; dx <= baseTx + rad; dx += 2) {
+          if (rx + dx < 1 || rx + dx + rw >= w - 1) continue;
+          let sad = 0;
+          for (let y = 0; y < rh; y += coarseStride) {
+            const r0 = (ry + y) * w + rx;
+            const r1 = (ry + y + dy) * w + rx + dx;
+            for (let x = 0; x < rw; x += coarseStride) {
+              const d = refGray[r0 + x] - curGray[r1 + x];
+              sad += d < 0 ? -d : d;
+            }
+          }
+          if (sad < bestSad) {
+            bestSad = sad;
+            bestDx = dx;
+            bestDy = dy;
+          }
+        }
+      }
+      let bDx = bestDx;
+      let bDy = bestDy;
+      bestSad = Infinity;
+      for (let dy = bDy - 2; dy <= bDy + 2; dy++) {
+        if (ry + dy < 1 || ry + dy + rh >= h - 1) continue;
+        for (let dx = bDx - 2; dx <= bDx + 2; dx++) {
+          if (rx + dx < 1 || rx + dx + rw >= w - 1) continue;
+          let sad = 0;
+          for (let y = 0; y < rh; y += 2) {
+            const r0 = (ry + y) * w + rx;
+            const r1 = (ry + y + dy) * w + rx + dx;
+            for (let x = 0; x < rw; x += 2) {
+              const d = refGray[r0 + x] - curGray[r1 + x];
+              sad += d < 0 ? -d : d;
+            }
+          }
+          if (sad < bestSad) {
+            bestSad = sad;
+            bestDx = dx;
+            bestDy = dy;
+          }
+        }
+      }
+      let tx = bestDx;
+      let ty = bestDy;
+      for (let it = 0; it < 6; it++) {
+        let sumT = 0;
+        let sumI = 0;
+        let cnt = 0;
+        for (let y = 2; y < rh - 2; y += 2) {
+          const r0 = (ry + y) * w + rx;
+          for (let x = 2; x < rw - 2; x += 2) {
+            sumT += refGray[r0 + x];
+            sumI += sampleBilinearGray(curGray, w, h, rx + x + tx, ry + y + ty);
+            cnt++;
+          }
+        }
+        const meanDiff = (sumI - sumT) / (cnt || 1);
+        let h00 = 0, h01 = 0, h11 = 0, g0 = 0, g1 = 0;
+        for (let y = 2; y < rh - 2; y += 2) {
+          const r0 = (ry + y) * w + rx;
+          for (let x = 2; x < rw - 2; x += 2) {
+            const gx = (refGray[r0 + x + 1] - refGray[r0 + x - 1]) * 0.5;
+            const gy = (refGray[r0 + x + w] - refGray[r0 + x - w]) * 0.5;
+            const iv = sampleBilinearGray(curGray, w, h, rx + x + tx, ry + y + ty);
+            const err = iv - meanDiff - refGray[r0 + x];
+            h00 += gx * gx;
+            h01 += gx * gy;
+            h11 += gy * gy;
+            g0 += gx * err;
+            g1 += gy * err;
+          }
+        }
+        const det = h00 * h11 - h01 * h01;
+        if (Math.abs(det) < 1e-5) break;
+        const dtx = -(h11 * g0 - h01 * g1) / det;
+        const dty = -(h00 * g1 - h01 * g0) / det;
+        if (!Number.isFinite(dtx) || !Number.isFinite(dty)) break;
+        tx += clamp(dtx, -2, 2);
+        ty += clamp(dty, -2, 2);
+        if (Math.hypot(dtx, dty) < 8e-3) break;
+      }
+      let sT = 0, sI = 0, sTT = 0, sII = 0, sTI = 0, n = 0;
+      for (let y = 2; y < rh - 2; y += 2) {
+        const r0 = (ry + y) * w + rx;
+        for (let x = 2; x < rw - 2; x += 2) {
+          const tv = refGray[r0 + x];
+          const iv = sampleBilinearGray(curGray, w, h, rx + x + tx, ry + y + ty);
+          sT += tv;
+          sI += iv;
+          sTT += tv * tv;
+          sII += iv * iv;
+          sTI += tv * iv;
+          n++;
+        }
+      }
+      const mT = sT / (n || 1);
+      const mI = sI / (n || 1);
+      const vT = sTT / (n || 1) - mT * mT;
+      const vI = sII / (n || 1) - mI * mI;
+      const ncc = vT > 1e-4 && vI > 1e-4 ? (sTI / (n || 1) - mT * mI) / Math.sqrt(vT * vI) : 0;
+      return { tx, ty, ncc };
+    }
+    function estimateBarTiltSlope(gray, w, h, barBox) {
+      const bx = barBox.x;
+      const by = barBox.y;
+      const bw = barBox.w;
+      const bh = barBox.h;
+      const yStart = Math.round(bh * 0.15);
+      const yEnd = Math.max(yStart, Math.round(bh * 0.85));
+      const yMid = (yStart + yEnd) * 0.5;
+      if (yEnd - yStart < 4 || bw < 40) return 0;
+      let bestSlope = 0;
+      let bestScore = -1;
+      const prof = new Float32Array(bw);
+      for (let si = -6; si <= 6; si++) {
+        const slope = si * 0.02;
+        for (let x = 0; x < bw; x++) {
+          let acc = 0;
+          let cnt = 0;
+          for (let ry = yStart; ry <= yEnd; ry += 2) {
+            const gy = by + ry;
+            if (gy < 0 || gy >= h) continue;
+            const fx = bx + x + (ry - yMid) * slope;
+            const x0 = Math.floor(fx);
+            if (x0 < 0 || x0 >= w - 1) continue;
+            const t = fx - x0;
+            const row = gy * w + x0;
+            acc += gray[row] * (1 - t) + gray[row + 1] * t;
+            cnt++;
+          }
+          prof[x] = cnt ? acc / cnt : 128;
+        }
+        let energy = 0;
+        for (let x = 1; x < bw; x++) {
+          const d = prof[x] - prof[x - 1];
+          energy += d * d;
+        }
+        if (energy > bestScore) {
+          bestScore = energy;
+          bestSlope = slope;
+        }
+      }
+      return bestSlope;
+    }
+    function buildSingleFrame1DRlProfile2(gray, w, h, barBox, scale) {
+      const s = scale || 3;
+      const bx = barBox.x;
+      const by = barBox.y;
+      const bw = barBox.w;
+      const bh = barBox.h;
+      const yStart = Math.round(bh * 0.15);
+      const yEnd = Math.max(yStart, Math.round(bh * 0.85));
+      const yMid = (yStart + yEnd) * 0.5;
+      const slope = estimateBarTiltSlope(gray, w, h, barBox);
+      const row1d = new Float32Array(bw);
+      for (let x = 0; x < bw; x++) {
+        let acc = 0;
+        let cnt = 0;
+        for (let ry = yStart; ry <= yEnd; ry++) {
+          const gy = by + ry;
+          if (gy < 0 || gy >= h) continue;
+          const fx = bx + x + (ry - yMid) * slope;
+          const x0 = Math.floor(fx);
+          if (x0 < 0 || x0 >= w - 1) continue;
+          const t = fx - x0;
+          const row = gy * w + x0;
+          acc += gray[row] * (1 - t) + gray[row + 1] * t;
+          cnt++;
+        }
+        row1d[x] = cnt ? acc / cnt : 128;
+      }
+      const up = upsample1DLanczos(row1d, bw, s);
+      const stretched = contrastStretchGray2(up, 0.02, 0.98).data;
+      const deconv = deconv1DRL2(stretched, stretched.length, 1, 0.88 * s, 10);
+      return contrastStretchGray2(deconv, 0.01, 0.99).data;
+    }
+    function fuse1DBarcodeIbp2(alignedFrames, w, h, barBox, scale) {
+      const s = scale || 3;
+      const bx = barBox.x;
+      const by = barBox.y;
+      const bw = barBox.w;
+      const bh = barBox.h;
+      const hw = bw * s;
+      const acc = new Float32Array(hw);
+      const wAcc = new Float32Array(hw);
+      const yStart = Math.round(bh * 0.15);
+      const yEnd = Math.max(yStart, Math.round(bh * 0.85));
+      const yMid = (yStart + yEnd) * 0.5;
+      const slope = estimateBarTiltSlope(alignedFrames[0].gray, w, h, barBox);
+      const refGray = alignedFrames[0].gray;
+      const refRow = new Float32Array(bw);
+      for (let x = 0; x < bw; x++) {
+        let ra = 0;
+        let rc = 0;
+        for (let ry = yStart; ry <= yEnd; ry++) {
+          const gy = by + ry;
+          if (gy < 0 || gy >= h) continue;
+          const fx = bx + x + (ry - yMid) * slope;
+          const x0 = Math.floor(fx);
+          if (x0 < 0 || x0 >= w - 1) continue;
+          const t = fx - x0;
+          const row = gy * w + x0;
+          ra += refGray[row] * (1 - t) + refGray[row + 1] * t;
+          rc++;
+        }
+        refRow[x] = rc ? ra / rc : 128;
+      }
+      const refUp = upsample1DLanczos(refRow, bw, s);
+      const rowCount = yEnd - yStart + 1;
+      const maxObs = alignedFrames.length * rowCount * bw;
+      const obsU = new Float32Array(maxObs);
+      const obsV = new Float32Array(maxObs);
+      const obsW = new Float32Array(maxObs);
+      let obsN = 0;
+      const splatSigma = 0.65;
+      const splatRad = 2;
+      const inv2s2 = 1 / (2 * splatSigma * splatSigma);
+      for (let k = 0; k < alignedFrames.length; k++) {
+        const f = alignedFrames[k];
+        const gray = f.gray;
+        const dx = f.tx;
+        const dy = f.ty;
+        const wt = f.weight || 1;
+        for (let ry = yStart; ry <= yEnd; ry++) {
+          const cy = Math.round(by + ry + dy);
+          if (cy < 0 || cy >= h) continue;
+          const shearX = (ry - yMid) * slope;
+          const row = cy * w;
+          for (let rx = 0; rx < bw; rx++) {
+            const cxi = Math.round(bx + rx + dx + shearX);
+            if (cxi < 0 || cxi >= w) continue;
+            const u = (cxi - dx - shearX - bx + 0.5) * s - 0.5;
+            if (u < 0 || u > hw - 1) continue;
+            const val = gray[row + cxi];
+            obsU[obsN] = u;
+            obsV[obsN] = val;
+            obsW[obsN] = wt;
+            obsN++;
+            const u0 = Math.max(0, Math.floor(u - splatRad));
+            const u1 = Math.min(hw - 1, Math.ceil(u + splatRad));
+            for (let uu = u0; uu <= u1; uu++) {
+              const du = uu - u;
+              const kk = Math.exp(-(du * du) * inv2s2) * wt;
+              acc[uu] += val * kk;
+              wAcc[uu] += kk;
+            }
+          }
+        }
+      }
+      const prof = new Float32Array(hw);
+      for (let x = 0; x < hw; x++) prof[x] = wAcc[x] > 1e-5 ? acc[x] / wAcc[x] : refUp[x];
+      const { ker: kPsf, rad: rPsf } = makeGaussianKernel1D(0.8 * s);
+      const { ker: kBp, rad: rBp } = makeGaussianKernel1D(0.55 * s);
+      const blur = new Float32Array(hw);
+      const eAcc = new Float32Array(hw);
+      const eW = new Float32Array(hw);
+      const delta = new Float32Array(hw);
+      const bp = new Float32Array(hw);
+      for (let it = 0; it < 8; it++) {
+        convolve1DHorizontal(prof, hw, kPsf, rPsf, blur);
+        eAcc.fill(0);
+        eW.fill(0);
+        for (let j = 0; j < obsN; j++) {
+          const u = obsU[j];
+          const u0 = u | 0;
+          const fu = u - u0;
+          const u1 = u0 + 1 < hw ? u0 + 1 : hw - 1;
+          const sim = blur[u0] * (1 - fu) + blur[u1] * fu;
+          const diff = clamp(obsV[j] - sim, -25, 25);
+          const wt = obsW[j];
+          eAcc[u0] += diff * (1 - fu) * wt;
+          eW[u0] += (1 - fu) * wt;
+          eAcc[u1] += diff * fu * wt;
+          eW[u1] += fu * wt;
+        }
+        for (let x = 0; x < hw; x++) delta[x] = eW[x] > 1e-5 ? eAcc[x] / eW[x] : 0;
+        convolve1DHorizontal(delta, hw, kBp, rBp, bp);
+        for (let x = 0; x < hw; x++) prof[x] = clamp(prof[x] + 0.5 * bp[x], 0, 255);
+      }
+      const stretched = contrastStretchGray2(prof, 0.02, 0.98).data;
+      const rl = deconv1DRL2(stretched, hw, 1, 0.88 * s, 10);
+      return contrastStretchGray2(rl, 0.01, 0.99).data;
+    }
+    function gaussianBlur2D(src, w, h, sigma) {
+      const { ker, rad } = makeGaussianKernel1D(sigma);
+      const tmp = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          let s = 0;
+          for (let i = -rad; i <= rad; i++) {
+            let xx = x + i;
+            if (xx < 0) xx = 0;
+            else if (xx >= w) xx = w - 1;
+            s += src[row + xx] * ker[i + rad];
+          }
+          tmp[row + x] = s;
+        }
+      }
+      const out = new Float32Array(w * h);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          let s = 0;
+          for (let i = -rad; i <= rad; i++) {
+            let yy = y + i;
+            if (yy < 0) yy = 0;
+            else if (yy >= h) yy = h - 1;
+            s += tmp[yy * w + x] * ker[i + rad];
+          }
+          out[y * w + x] = s;
+        }
+      }
+      return out;
+    }
+    function blurRowsHorizontal(src, w, h, ker, rad, dst) {
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          let s = 0;
+          for (let i = -rad; i <= rad; i++) {
+            let xx = x + i;
+            if (xx < 0) xx = 0;
+            else if (xx >= w) xx = w - 1;
+            s += src[row + xx] * ker[i + rad];
+          }
+          dst[row + x] = s;
+        }
+      }
+    }
+    function fuse2DBarcodeIbp2(alignedFrames, w, h, barBox, scale) {
+      const s = scale || 2;
+      const bx = barBox.x;
+      const bw = barBox.w;
+      const bh = Math.min(barBox.h, 28);
+      const by = barBox.y + Math.floor((barBox.h - bh) * 0.5);
+      const hw = bw * s;
+      const hh = bh * s;
+      const nHr = hw * hh;
+      const acc = new Float32Array(nHr);
+      const wAcc = new Float32Array(nHr);
+      const refGray = alignedFrames[0].gray;
+      const refUp = new Float32Array(nHr);
+      for (let v = 0; v < hh; v++) {
+        const sy = clamp(by + (v + 0.5) / s - 0.5, 0, h - 1);
+        const hrow = v * hw;
+        for (let u = 0; u < hw; u++) {
+          const sx = clamp(bx + (u + 0.5) / s - 0.5, 0, w - 1);
+          refUp[hrow + u] = sampleBilinearGray(refGray, w, h, sx, sy);
+        }
+      }
+      const invRad = 1 / 1.45;
+      for (let k = 0; k < alignedFrames.length; k++) {
+        const f = alignedFrames[k];
+        const gray = f.gray;
+        const dx = f.tx;
+        const dy = f.ty;
+        const wt = f.weight || 1;
+        const x0 = Math.max(0, Math.floor(bx + dx - 1));
+        const x1 = Math.min(w - 1, Math.ceil(bx + bw + dx + 1));
+        const y0 = Math.max(0, Math.floor(by + dy - 1));
+        const y1 = Math.min(h - 1, Math.ceil(by + bh + dy + 1));
+        for (let cy = y0; cy <= y1; cy++) {
+          const v = (cy - dy - by + 0.5) * s - 0.5;
+          if (v < -1.45 || v > hh - 1 + 1.45) continue;
+          const v0 = Math.max(0, Math.floor(v - 1.45));
+          const v1 = Math.min(hh - 1, Math.ceil(v + 1.45));
+          const row = cy * w;
+          for (let cx = x0; cx <= x1; cx++) {
+            const u = (cx - dx - bx + 0.5) * s - 0.5;
+            if (u < -1.45 || u > hw - 1 + 1.45) continue;
+            const val = gray[row + cx];
+            const u0 = Math.max(0, Math.floor(u - 1.45));
+            const u1 = Math.min(hw - 1, Math.ceil(u + 1.45));
+            for (let vv = v0; vv <= v1; vv++) {
+              const wy = 1 - Math.abs(vv - v) * invRad;
+              if (wy <= 0) continue;
+              const wyW = wy * wt;
+              const hrow = vv * hw;
+              for (let uu = u0; uu <= u1; uu++) {
+                const wx = 1 - Math.abs(uu - u) * invRad;
+                if (wx <= 0) continue;
+                const kk = wx * wyW;
+                acc[hrow + uu] += val * kk;
+                wAcc[hrow + uu] += kk;
+              }
+            }
+          }
+        }
+      }
+      const hr = new Float32Array(nHr);
+      for (let i = 0; i < nHr; i++) hr[i] = wAcc[i] > 1e-5 ? acc[i] / wAcc[i] : refUp[i];
+      const { ker: kPsf, rad: rPsf } = makeGaussianKernel1D(0.85 * s);
+      const { ker: kBp, rad: rBp } = makeGaussianKernel1D(0.6 * s);
+      const blurred = new Float32Array(nHr);
+      const errAcc = new Float32Array(nHr);
+      const errW = new Float32Array(nHr);
+      const delta = new Float32Array(nHr);
+      const bp = new Float32Array(nHr);
+      for (let it = 0; it < 3; it++) {
+        blurRowsHorizontal(hr, hw, hh, kPsf, rPsf, blurred);
+        errAcc.fill(0);
+        errW.fill(0);
+        for (let k = 0; k < alignedFrames.length; k++) {
+          const f = alignedFrames[k];
+          const gray = f.gray;
+          const dx = f.tx;
+          const dy = f.ty;
+          const wt = f.weight || 1;
+          for (let ly = 0; ly < bh; ly++) {
+            const cyi = Math.round(by + ly + dy);
+            if (cyi < 0 || cyi >= h) continue;
+            const v = (cyi - dy - by + 0.5) * s - 0.5;
+            if (v < 0 || v > hh - 1) continue;
+            const v0 = v | 0;
+            const fv = v - v0;
+            const v1 = v0 + 1 < hh ? v0 + 1 : hh - 1;
+            const r0 = v0 * hw;
+            const r1 = v1 * hw;
+            const wy0 = (1 - fv) * wt;
+            const wy1 = fv * wt;
+            const row = cyi * w;
+            for (let lx = 0; lx < bw; lx++) {
+              const cxi = Math.round(bx + lx + dx);
+              if (cxi < 0 || cxi >= w) continue;
+              const u = (cxi - dx - bx + 0.5) * s - 0.5;
+              if (u < 0 || u > hw - 1) continue;
+              const u0 = u | 0;
+              const fu = u - u0;
+              const u1 = u0 + 1 < hw ? u0 + 1 : hw - 1;
+              const sim = (blurred[r0 + u0] * (1 - fu) + blurred[r0 + u1] * fu) * (1 - fv) + (blurred[r1 + u0] * (1 - fu) + blurred[r1 + u1] * fu) * fv;
+              const diff = clamp(gray[row + cxi] - sim, -25, 25);
+              const w00 = (1 - fu) * wy0;
+              const w10 = fu * wy0;
+              const w01 = (1 - fu) * wy1;
+              const w11 = fu * wy1;
+              errAcc[r0 + u0] += diff * w00;
+              errW[r0 + u0] += w00;
+              errAcc[r0 + u1] += diff * w10;
+              errW[r0 + u1] += w10;
+              errAcc[r1 + u0] += diff * w01;
+              errW[r1 + u0] += w01;
+              errAcc[r1 + u1] += diff * w11;
+              errW[r1 + u1] += w11;
+            }
+          }
+        }
+        for (let i = 0; i < nHr; i++) delta[i] = errW[i] > 1e-5 ? errAcc[i] / errW[i] : 0;
+        blurRowsHorizontal(delta, hw, hh, kBp, rBp, bp);
+        for (let i = 0; i < nHr; i++) hr[i] = clamp(hr[i] + 0.48 * bp[i], 0, 255);
+      }
+      const stretched = contrastStretchGray2(hr, 0.02, 0.98).data;
+      const rl = deconv1DRL2(stretched, hw, hh, 0.88 * s, 10);
+      return { data: contrastStretchGray2(rl, 0.01, 0.99).data, width: hw, height: hh };
+    }
+    function createRoiMfsrSession2(options) {
+      const opts = options || {};
+      const maxFrames = Math.max(4, Math.min(12, opts.maxFrames || 8));
+      const minFrames = Math.max(3, Math.min(maxFrames, opts.minFrames || 4));
+      const maxStepPx = opts.maxStepPx || 10;
+      const minStepNcc = opts.minStepNcc || 0.72;
+      const minBurstNcc = opts.minBurstNcc || 0.82;
+      let ring = [];
+      let roiSig = "";
+      function reset() {
+        ring = [];
+        roiSig = "";
+      }
+      function pushFrame(entry) {
+        const { gray, w, h, rx, ry, cand, cands } = entry;
+        const candList = Array.isArray(cands) && cands.length ? cands.slice(0, 2) : cand ? [cand] : [];
+        const primaryCand = cand || candList[0] || null;
+        const sig = `${w}x${h}@${Math.round((rx || 0) / 4)},${Math.round((ry || 0) / 4)}`;
+        if (roiSig && roiSig !== sig) {
+          ring = [];
+        }
+        roiSig = sig;
+        const sharp = primaryCand && primaryCand.barBox ? measurePatchSharpness(gray, w, h, primaryCand.barBox) : measurePatchSharpness(gray, w, h, { x: Math.round(w * 0.15), y: Math.round(h * 0.15), w: Math.round(w * 0.7), h: Math.round(h * 0.7) });
+        let cumTx = 0;
+        let cumTy = 0;
+        if (ring.length > 0) {
+          const prev = ring[ring.length - 1];
+          const gateBox = primaryCand && primaryCand.regBox || prev.cand && prev.cand.regBox || {
+            x: Math.round(w * 0.15),
+            y: Math.round(h * 0.15),
+            w: Math.min(360, Math.round(w * 0.7)),
+            h: Math.min(160, Math.round(h * 0.7))
+          };
+          const step = registerFrameToRef(prev.gray, gray, w, h, gateBox, Math.min(14, Math.ceil(maxStepPx + 4)), 0, 0);
+          const shiftMag = Math.hypot(step.tx, step.ty);
+          if (shiftMag > maxStepPx || step.ncc < minStepNcc) {
+            ring = [{ gray, w, h, rx, ry, cand: primaryCand, cands: candList, sharp, cumTx: 0, cumTy: 0 }];
+            return { buffered: ring.length, resetReason: shiftMag > maxStepPx ? "motion" : "scene", shiftMag };
+          }
+          let sumSharp = 0;
+          for (let i = 0; i < ring.length; i++) sumSharp += ring[i].sharp;
+          const avgSharp = sumSharp / ring.length;
+          if (avgSharp > 2 && sharp < avgSharp * 0.55) {
+            return { buffered: ring.length, skippedBlur: true, shiftMag };
+          }
+          cumTx = prev.cumTx + step.tx;
+          cumTy = prev.cumTy + step.ty;
+        }
+        ring.push({ gray, w, h, rx, ry, cand: primaryCand, cands: candList, sharp, cumTx, cumTy });
+        if (ring.length > maxFrames) ring.shift();
+        return { buffered: ring.length, skippedBlur: false };
+      }
+      function buildAlignedBurst(refCand, candIndex) {
+        if (ring.length < minFrames) return null;
+        const cIdx = candIndex || 0;
+        let refIdx = ring.length - 1;
+        let bestSharp = -1;
+        for (let i = 0; i < ring.length; i++) {
+          const c = ring[i].cands && ring[i].cands[cIdx] || (cIdx === 0 ? ring[i].cand || refCand : null);
+          if (c && ring[i].sharp > bestSharp) {
+            bestSharp = ring[i].sharp;
+            refIdx = i;
+          }
+        }
+        const ref = ring[refIdx];
+        const cand = ref.cands && ref.cands[cIdx] || (cIdx === 0 ? ref.cand || refCand : null);
+        if (!cand || !cand.barBox || !cand.regBox) return null;
+        const aligned = [{ gray: ref.gray, tx: 0, ty: 0, ncc: 1, weight: 1 }];
+        for (let i = 0; i < ring.length; i++) {
+          if (i === refIdx) continue;
+          const f = ring[i];
+          const guessTx = f.cumTx - ref.cumTx;
+          const guessTy = f.cumTy - ref.cumTy;
+          const al = registerFrameToRef(ref.gray, f.gray, ref.w, ref.h, cand.regBox, 8, guessTx, guessTy);
+          if (al.ncc >= minBurstNcc && Math.hypot(al.tx, al.ty) <= 28) {
+            const sw = bestSharp > 0 ? clamp(f.sharp / bestSharp, 0.25, 1) : 1;
+            aligned.push({ gray: f.gray, tx: al.tx, ty: al.ty, ncc: al.ncc, weight: sw * sw });
+          }
+        }
+        if (aligned.length < minFrames) return null;
+        return { ref, cand, aligned };
+      }
+      return {
+        reset,
+        pushFrame,
+        buildAlignedBurst,
+        size: () => ring.length,
+        maxFrames,
+        minFrames
+      };
+    }
+    return {
+      rgbaToGrayLuma: rgbaToGrayLuma2,
+      contrastStretchGray: contrastStretchGray2,
+      deconv1DRL: deconv1DRL2,
+      upsample1DLanczos,
+      upsample2DLanczos,
+      toPaddedBarcodeImageData: toPaddedBarcodeImageData2,
+      profile1DToImageData: profile1DToImageData2,
+      locateBarcodePatchInRoi: locateBarcodePatchInRoi2,
+      measurePatchSharpness,
+      registerFrameToRef,
+      buildSingleFrame1DRlProfile: buildSingleFrame1DRlProfile2,
+      fuse1DBarcodeIbp: fuse1DBarcodeIbp2,
+      fuse2DBarcodeIbp: fuse2DBarcodeIbp2,
+      createRoiMfsrSession: createRoiMfsrSession2
+    };
+  }
+  var defaultMfsr = createMfsrEngine();
+  var rgbaToGrayLuma = defaultMfsr.rgbaToGrayLuma;
+  var contrastStretchGray = defaultMfsr.contrastStretchGray;
+  var deconv1DRL = defaultMfsr.deconv1DRL;
+  var locateBarcodePatchInRoi = defaultMfsr.locateBarcodePatchInRoi;
+  var createRoiMfsrSession = defaultMfsr.createRoiMfsrSession;
+  var buildSingleFrame1DRlProfile = defaultMfsr.buildSingleFrame1DRlProfile;
+  var fuse1DBarcodeIbp = defaultMfsr.fuse1DBarcodeIbp;
+  var fuse2DBarcodeIbp = defaultMfsr.fuse2DBarcodeIbp;
+  var profile1DToImageData = defaultMfsr.profile1DToImageData;
+  var toPaddedBarcodeImageData = defaultMfsr.toPaddedBarcodeImageData;
+
   // src/scanner/multi-slab.js
   var MULTI_SLAB_ZX_OPTIONS = /* @__PURE__ */ Object.freeze({
     formats: ["Code128", "ITF", "Code39", "QRCode"],
@@ -8101,12 +9215,15 @@ meta {
     const {
       drawRegion,
       createKernels,
+      createMfsr,
       parseBarcode: parseCode,
       certUrl,
       yieldDecode: yieldStep = () => Promise.resolve()
     } = env;
     const kernels = createKernels(drawRegion);
     const { grab: grab2, lanczosGray: lanczosGray2, redChannel: redChannel2, unsharp1D: unsharp1D2, invGamma: invGamma2 } = kernels;
+    const mfsr = typeof createMfsr === "function" ? createMfsr() : null;
+    const mfsrSession = mfsr ? mfsr.createRoiMfsrSession() : null;
     const DEFAULT_ALLOWED = {
       PSA: true,
       TAG: true,
@@ -8548,16 +9665,18 @@ meta {
           tryDownscale: true,
           maxNumberOfSymbols: 12
         };
+        const deepRoiPass = opts.runFullFrame !== false;
         const roiNativeRes = await dec.readDetailed(roiImg, roiBaseOpts);
         for (const r of roiNativeRes) {
           const parsed = parseCode(r.text, r.format, allowed);
           if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
         }
         if (hasNewHit()) {
+          if (mfsrSession) mfsrSession.reset();
           return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
         }
         let roiRed = null;
-        if (allowed.PSA && !isCancelled()) {
+        if (deepRoiPass && allowed.PSA && !isCancelled()) {
           roiRed = redChannel2(roiImg);
           const roiRedRes = await dec.readDetailed(roiRed, roiBaseOpts);
           for (const r of roiRedRes) {
@@ -8565,10 +9684,11 @@ meta {
             if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
           }
           if (hasNewHit()) {
+            if (mfsrSession) mfsrSession.reset();
             return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
           }
         }
-        if (!isCancelled()) {
+        if (deepRoiPass && !isCancelled()) {
           const roiPadX = 24;
           const roiPadY = 8;
           const roiChan = allowed.PSA ? roiRed || redChannel2(roiImg) : roiImg;
@@ -8587,11 +9707,12 @@ meta {
               if (parsed) recordHit(parsed, r.format, r.position, offX, offY, rScaleX, rScaleY);
             }
             if (hasNewHit()) {
+              if (mfsrSession) mfsrSession.reset();
               return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
             }
           }
         }
-        if (!isCancelled()) {
+        if (deepRoiPass && !isCancelled()) {
           const roiRawLabels = detectCandidateLabels(roiImg, allowed);
           const roiLabels = roiRawLabels.map((l) => ({
             x: Math.round(rx + l.x / rScaleX),
@@ -8641,13 +9762,118 @@ meta {
                   if (parsed) recordHit(parsed, r.format, r.position, cropRect.x - padX, cropRect.y - padY, scale, scale, lbl);
                 }
                 if (hasNewHit()) {
+                  if (mfsrSession) mfsrSession.reset();
                   return { detections: [...hitsByKey.values()], candidateLabels: roiLabels, roiHit: true };
                 }
               }
             }
           }
         }
-        if (allowed.TAG && !isCancelled()) {
+        const oneDFormats = uniqueFormats.filter((f) => f !== "QRCode");
+        if (mfsr && oneDFormats.length && !isCancelled() && roiImg.width >= 64 && roiImg.height >= 20) {
+          const roiGray = mfsr.rgbaToGrayLuma(roiImg, false);
+          const locatedCands = mfsr.locateBarcodePatchInRoi(roiGray, roiImg.width, roiImg.height, 3);
+          const rlDecodeOpts = {
+            formats: oneDFormats,
+            tryHarder: true,
+            tryRotate: false,
+            tryInvert: false,
+            tryDownscale: false,
+            minLineCount: 2,
+            maxNumberOfSymbols: 6
+          };
+          for (const cand of locatedCands) {
+            if (isCancelled()) break;
+            const bb = cand.barBox;
+            const s1d = bb.w < 240 ? 3 : 2;
+            const prof = mfsr.buildSingleFrame1DRlProfile(roiGray, roiImg.width, roiImg.height, bb, s1d);
+            const padX = Math.max(24, Math.round(prof.length * 0.08));
+            const padY = 8;
+            const offX = rx + (bb.x - padX / s1d) / rScaleX;
+            const offY = ry + bb.y / rScaleY;
+            for (const th of [null, 124, 140]) {
+              const stripImg = mfsr.profile1DToImageData(prof, 40, padX, padY, th);
+              const res = await dec.readDetailed(stripImg, {
+                ...rlDecodeOpts,
+                binarizer: th == null ? "LocalAverage" : "FixedThreshold"
+              });
+              for (const r of res) {
+                const parsed = parseCode(r.text, r.format, allowed);
+                if (parsed) recordHit(parsed, r.format, r.position, offX, offY, s1d * rScaleX, rScaleY);
+              }
+              if (hasNewHit()) {
+                if (mfsrSession) mfsrSession.reset();
+                return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true, rlHit: true };
+              }
+            }
+          }
+          if (mfsrSession && opts.enableMfsr !== false && !isCancelled()) {
+            mfsrSession.pushFrame({
+              gray: roiGray,
+              w: roiImg.width,
+              h: roiImg.height,
+              rx,
+              ry,
+              cand: locatedCands[0] || null,
+              cands: locatedCands
+            });
+            if (mfsrSession.size() >= mfsrSession.minFrames) {
+              for (let cIdx = 0; cIdx < 2 && !isCancelled(); cIdx++) {
+                const burst = mfsrSession.buildAlignedBurst(cIdx === 0 ? locatedCands[0] || null : null, cIdx);
+                if (!burst) continue;
+                const bb = burst.cand.barBox;
+                const refW = burst.ref.w;
+                const refH = burst.ref.h;
+                if (bb.w <= 320 && bb.h <= 64) {
+                  const fused2d = mfsr.fuse2DBarcodeIbp(burst.aligned, refW, refH, bb, 2);
+                  const padX2d = Math.max(24, Math.round(fused2d.width * 0.08));
+                  const padY2d = 10;
+                  const offX2d = rx + (bb.x - padX2d / 2) / rScaleX;
+                  const offY2d = ry + (bb.y - padY2d / 2) / rScaleY;
+                  for (const th of [null, 116, 132]) {
+                    const img2d = mfsr.toPaddedBarcodeImageData(fused2d.data, fused2d.width, fused2d.height, padX2d, padY2d, th);
+                    const res = await dec.readDetailed(img2d, {
+                      ...rlDecodeOpts,
+                      binarizer: th == null ? "LocalAverage" : "FixedThreshold"
+                    });
+                    for (const r of res) {
+                      const parsed = parseCode(r.text, r.format, allowed);
+                      if (parsed) recordHit(parsed, r.format, r.position, offX2d, offY2d, 2 * rScaleX, 2 * rScaleY);
+                    }
+                    if (hasNewHit()) {
+                      mfsrSession.reset();
+                      return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true, mfsrHit: true };
+                    }
+                  }
+                }
+                if (!isCancelled() && cIdx === 0) {
+                  const s1d = bb.w < 260 ? 3 : 2;
+                  const profMfsr = mfsr.fuse1DBarcodeIbp(burst.aligned, refW, refH, bb, s1d);
+                  const padX1d = Math.max(24, Math.round(profMfsr.length * 0.08));
+                  const padY1d = 8;
+                  const offX1d = rx + (bb.x - padX1d / s1d) / rScaleX;
+                  const offY1d = ry + bb.y / rScaleY;
+                  for (const th of [null, 124, 140]) {
+                    const stripImg = mfsr.profile1DToImageData(profMfsr, 44, padX1d, padY1d, th);
+                    const res = await dec.readDetailed(stripImg, {
+                      ...rlDecodeOpts,
+                      binarizer: th == null ? "LocalAverage" : "FixedThreshold"
+                    });
+                    for (const r of res) {
+                      const parsed = parseCode(r.text, r.format, allowed);
+                      if (parsed) recordHit(parsed, r.format, r.position, offX1d, offY1d, s1d * rScaleX, rScaleY);
+                    }
+                    if (hasNewHit()) {
+                      mfsrSession.reset();
+                      return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true, mfsrHit: true };
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (deepRoiPass && allowed.TAG && !isCancelled()) {
           const tagScale = rw < 900 ? 2 : 1;
           const tagUp = tagScale > 1 ? grab2(src, { x: rx, y: ry, w: rw, h: rh }, tagScale, true) : roiImg;
           const tScaleX = tagUp.width / rw;
@@ -8668,9 +9894,18 @@ meta {
               if (parsed) recordHit(parsed, r.format, r.position, rx, ry, tScaleX, tScaleY);
             }
             if (hasNewHit()) {
+              if (mfsrSession) mfsrSession.reset();
               return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true };
             }
           }
+        }
+        if (opts.runFullFrame === false) {
+          return {
+            detections: [...hitsByKey.values()],
+            candidateLabels,
+            roiHit: false,
+            mfsrFrames: mfsrSession ? mfsrSession.size() : 0
+          };
         }
         await yieldStep();
       }
@@ -8840,12 +10075,17 @@ meta {
       padWhite,
       detectCandidateLabels,
       estimateSlabBox,
-      scanMultiSlabCanvas
+      scanMultiSlabCanvas,
+      resetMfsr: () => {
+        if (mfsrSession) mfsrSession.reset();
+      },
+      getMfsrBufferSize: () => mfsrSession ? mfsrSession.size() : 0
     };
   }
   function createMultiSlabScanner(env = {}) {
     return createMultiSlabScannerRaw({
       createKernels: createImageKernels,
+      createMfsr: createMfsrEngine,
       parseBarcode: parseScannerBarcode,
       certUrl: defaultCertUrl,
       yieldDecode: () => Promise.resolve(),
@@ -8867,7 +10107,7 @@ meta {
     return getPureScanner().measureHorizSharpness(imgData);
   }
   function buildMultiSlabWorkerScript(zxingJsCode) {
-    const workerMain = (createScannerFn, createKernelsFn, parseCodeFn) => {
+    const workerMain = (createScannerFn, createKernelsFn, createMfsrFn, parseCodeFn) => {
       let owork = null;
       let owctx = null;
       let hasOffscreen2d = false;
@@ -8943,6 +10183,7 @@ meta {
       const scanner = createScannerFn({
         drawRegion: drawRegionWorker,
         createKernels: createKernelsFn,
+        createMfsr: createMfsrFn,
         parseBarcode: parseCodeFn,
         yieldDecode: () => Promise.resolve()
       });
@@ -8976,6 +10217,12 @@ meta {
           });
           return;
         }
+        if (msg.type === "resetMfsr") {
+          jobChain = jobChain.then(() => {
+            if (scanner && typeof scanner.resetMfsr === "function") scanner.resetMfsr();
+          });
+          return;
+        }
         if (msg.type === "scan") {
           jobChain = jobChain.then(async () => {
             try {
@@ -8987,7 +10234,10 @@ meta {
                 id: msg.id,
                 detections: res.detections,
                 candidateLabels: res.candidateLabels,
-                roiHit: Boolean(res.roiHit)
+                roiHit: Boolean(res.roiHit),
+                mfsrHit: Boolean(res.mfsrHit),
+                rlHit: Boolean(res.rlHit),
+                mfsrFrames: typeof res.mfsrFrames === "number" ? res.mfsrFrames : 0
               });
             } catch (err) {
               self.postMessage({ type: "error", id: msg.id, message: err && err.message || String(err) });
@@ -9017,12 +10267,13 @@ meta {
       `const parseBarcode = (${parseBarcode.toString()});`,
       `const __parseScannerBarcode = (${parseScannerBarcode.toString()});`,
       `const __createImageKernels = (${createImageKernels.toString()});`,
+      `const __createMfsrEngine = (${createMfsrEngine.toString()});`,
       `const __createMultiSlabScanner = (${createMultiSlabScannerRaw.toString()});`
     ].join("\n");
     return `${zxingJsCode}
 ;(() => {
 ${preamble}
-;(${workerMain.toString()})(__createMultiSlabScanner, __createImageKernels, __parseScannerBarcode);
+;(${workerMain.toString()})(__createMultiSlabScanner, __createImageKernels, __createMfsrEngine, __parseScannerBarcode);
 })();
 `;
   }
@@ -9083,6 +10334,7 @@ ${preamble}
         }
         activeWorker2 = null;
       }
+      mainScanner.resetMfsr();
       for (const [, entry] of pending) {
         clearTimeout(entry.timer);
         const err = new Error(reason || "multi-slab worker terminated");
@@ -9091,6 +10343,15 @@ ${preamble}
       }
       pending.clear();
       if (reason) log("multi-slab worker disabled, using main-thread fallback:", reason);
+    }
+    function resetMfsr() {
+      mainScanner.resetMfsr();
+      if (activeWorker2 && !workerDisabled2) {
+        try {
+          activeWorker2.postMessage({ type: "resetMfsr" });
+        } catch {
+        }
+      }
     }
     function ensureWorker() {
       if (workerDisabled2) return Promise.resolve(null);
@@ -9155,6 +10416,9 @@ ${preamble}
                 detections: d.detections || [],
                 candidateLabels: d.candidateLabels || [],
                 roiHit: Boolean(d.roiHit),
+                mfsrHit: Boolean(d.mfsrHit),
+                rlHit: Boolean(d.rlHit),
+                mfsrFrames: typeof d.mfsrFrames === "number" ? d.mfsrFrames : 0,
                 backend: "worker"
               });
             } else {
@@ -9199,7 +10463,9 @@ ${preamble}
         scanLabels: scanOpts.scanLabels !== false,
         detectLabels: Boolean(scanOpts.detectLabels),
         targetRoi: scanOpts.targetRoi || null,
-        seenKeys: Array.isArray(scanOpts.seenKeys) ? scanOpts.seenKeys : null
+        seenKeys: Array.isArray(scanOpts.seenKeys) ? scanOpts.seenKeys : null,
+        runFullFrame: scanOpts.runFullFrame !== false,
+        enableMfsr: scanOpts.enableMfsr !== false
       };
       const wc = await ensureWorker().catch(() => null);
       if (wc && activeWorker2 && !workerDisabled2) {
@@ -9234,11 +10500,12 @@ ${preamble}
           if (isBitmap) throw e;
         }
       }
-      return scanOnMainThread(src, scanOpts);
+      return scanOnMainThread(src, opts);
     }
     return {
       warm: () => ensureWorker().then((wc) => wc ? "worker" : getMainDecoder().then(() => "main")),
       scan,
+      resetMfsr,
       terminate: () => {
         workerDisabled2 = true;
         workerPromise2 = Promise.resolve(null);
@@ -11505,6 +12772,8 @@ ${preamble}
       }
       return addedCount;
     }
+    let roiMissStreak = 0;
+    let lastMfsrFrames = 0;
     async function tickLiveCamera() {
       if (closed || !cameraActive || !stream || scanInFlight) return;
       const vw = videoEl.videoWidth;
@@ -11552,6 +12821,8 @@ ${preamble}
           frameCtx.drawImage(videoEl, 0, 0, vw, vh);
           src = frameCanvas;
         }
+        const accumulatingBurst = lastMfsrFrames >= 2 && lastMfsrFrames < 8;
+        const runFullFrame = roiMissStreak >= 5 && !accumulatingBurst || roiMissStreak >= 11;
         try {
           const res = await bridge.scan(src, {
             allowed: allowedGraders,
@@ -11559,10 +12830,19 @@ ${preamble}
             scanLabels: sharp >= 28,
             detectLabels: true,
             targetRoi: currentTargetRoi,
-            seenKeys: [...itemsByKey.keys()]
+            seenKeys: [...itemsByKey.keys()],
+            runFullFrame
           });
           if (!closed && cameraActive) {
             const dets = res && Array.isArray(res.detections) ? res.detections : [];
+            if (dets.length) {
+              roiMissStreak = 0;
+              lastMfsrFrames = 0;
+              if (typeof bridge.resetMfsr === "function") bridge.resetMfsr();
+            } else {
+              lastMfsrFrames = res && typeof res.mfsrFrames === "number" ? res.mfsrFrames : 0;
+              roiMissStreak = runFullFrame ? 0 : roiMissStreak + 1;
+            }
             addDetections(dets, res && res.candidateLabels, vw, vh);
           }
         } finally {
@@ -11586,6 +12866,9 @@ ${preamble}
     }
     function stopCamera() {
       cameraActive = false;
+      roiMissStreak = 0;
+      lastMfsrFrames = 0;
+      if (typeof bridge.resetMfsr === "function") bridge.resetMfsr();
       setScanHitActive(false);
       reticleLayer.hidden = true;
       if (scanTimer) {
@@ -11620,6 +12903,9 @@ ${preamble}
     async function startCamera() {
       if (closed) return;
       cameraActive = true;
+      roiMissStreak = 0;
+      lastMfsrFrames = 0;
+      if (typeof bridge.resetMfsr === "function") bridge.resetMfsr();
       renderCameraUiState();
       stage.removeAttribute("data-fallback");
       videoEl.hidden = false;
@@ -11660,7 +12946,7 @@ ${preamble}
         reticleLayer.hidden = false;
         setHint("Center barcode in frame or pan across slabs");
         if (scanTimer) clearInterval(scanTimer);
-        scanTimer = setInterval(tickLiveCamera, 280);
+        scanTimer = setInterval(tickLiveCamera, 70);
       } catch {
         if (closed || !cameraActive) return;
         stage.setAttribute("data-fallback", "1");
