@@ -401,6 +401,71 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-btn-torch[data-active="1"]:hover:not(:disabled) {
   background: rgba(245, 158, 11, 0.28);
 }
+.ws-btn-settings {
+  padding: 8px 10px;
+}
+.ws-btn-settings[data-active="true"] {
+  background: var(--ws-active);
+  border-color: var(--ws-accent);
+  color: var(--ws-accent);
+}
+.ws-settings-panel {
+  background: var(--ws-card);
+  border: 1px solid var(--ws-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ws-settings-panel[hidden] {
+  display: none;
+}
+.ws-settings-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ws-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ws-settings-grades {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-settings-grade-btn {
+  --grade-color: var(--ws-fg);
+  appearance: none;
+  min-width: 34px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-surface);
+  color: var(--ws-muted);
+  font: 700 12.5px/1.2 inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.ws-settings-grade-btn[data-grade-tier="10"] { --grade-color: #9B59B6; }
+.ws-settings-grade-btn[data-grade-tier="9"] { --grade-color: #3398DB; }
+.ws-settings-grade-btn[data-grade-tier="8"] { --grade-color: #33D5DB; }
+.ws-settings-grade-btn[data-grade-tier="7"] { --grade-color: #34BE8B; }
+.ws-settings-grade-btn[data-grade-tier="6"] { --grade-color: #6CCB73; }
+.ws-settings-grade-btn[data-grade-tier="5"] { --grade-color: #89BE34; }
+.ws-settings-grade-btn[data-grade-tier="4"] { --grade-color: #E8BB24; }
+.ws-settings-grade-btn[data-grade-tier="3"] { --grade-color: #FF9957; }
+.ws-settings-grade-btn[data-grade-tier="2"] { --grade-color: #EB4A4A; }
+.ws-settings-grade-btn[data-grade-tier="1"] { --grade-color: #B24F4F; }
+.ws-settings-grade-btn[data-active="true"] {
+  border-color: var(--grade-color);
+  background: var(--ws-active);
+  color: var(--grade-color);
+}
+.ws-settings-grade-btn:hover {
+  border-color: var(--grade-color);
+  color: var(--ws-fg);
+}
 .ws-summary-card {
   background: var(--ws-card);
   border: 1px solid var(--ws-border);

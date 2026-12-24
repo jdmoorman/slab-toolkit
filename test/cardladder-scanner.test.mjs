@@ -998,6 +998,173 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       ws.close();
     }
   });
+
+  it('configures PSA Grade Values via gear settings panel, persists choices, always keeps scanned grade, and preserves CGC keyGrades', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+
+    let persisted = null;
+    const allPsaGrades = [
+      { grade: 'g10', label: '10', rank: 10, clValue: 11500, lastSold: 11200, pop: 121 },
+      { grade: 'g9', label: '9', rank: 9, clValue: 1850, lastSold: 1790, pop: 642 },
+      { grade: 'g8', label: '8', rank: 8, clValue: 610, lastSold: 590, pop: 1240 },
+      { grade: 'g7', label: '7', rank: 7, clValue: 340, lastSold: 325, pop: 880 },
+      { grade: 'g6', label: '6', rank: 6, clValue: null, lastSold: 210, pop: 510 },
+      { grade: 'g5', label: '5', rank: 5, clValue: 145, lastSold: 140, pop: 320 },
+    ];
+    let lookupCalls = 0;
+    const lookupSlab = async (grader, cert) => {
+      lookupCalls++;
+      if (grader === 'PSA' && cert === '55555555') {
+        return {
+          ok: true,
+          grader: 'PSA',
+          clGrader: 'psa',
+          cert,
+          label: '1999 Pokemon Base Set Blastoise #2',
+          cardSet: '1999 Pokemon Base Set',
+          cardName: 'Blastoise #2',
+          grade: 'g5',
+          gradeLabel: '5',
+          clValue: 145,
+          lastSold: 140,
+          lastSoldDate: '2026-12-10',
+          pop: 320,
+          keyGrades: allPsaGrades.slice(0, 3),
+          allGrades: allPsaGrades,
+        };
+      }
+      if (grader === 'CGC' && cert === '4012345678') {
+        return {
+          ok: true,
+          grader: 'CGC',
+          clGrader: 'cgc',
+          cert,
+          label: '1999 Pokemon Base Set Venusaur #15',
+          cardSet: '1999 Pokemon Base Set',
+          cardName: 'Venusaur #15',
+          grade: 'g9.5',
+          gradeLabel: '9.5',
+          clValue: 920,
+          lastSold: 900,
+          lastSoldDate: '2026-12-11',
+          pop: 95,
+          keyGrades: [
+            { grade: 'g10', label: '10', rank: 10, clValue: 2800 },
+            { grade: 'g9.5', label: '9.5', rank: 9.5, clValue: 920 },
+            { grade: 'g9', label: '9', rank: 9, clValue: 550 },
+          ],
+          allGrades: [
+            { grade: 'g10', label: '10', rank: 10, clValue: 2800 },
+            { grade: 'g9.5', label: '9.5', rank: 9.5, clValue: 920 },
+            { grade: 'g9', label: '9', rank: 9, clValue: 550 },
+          ],
+        };
+      }
+      return { ok: false, reason: 'not_found', grader, cert };
+    };
+
+    const ws1 = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      loadSettings: () => persisted,
+      saveSettings: (next) => { persisted = next; },
+    });
+
+    try {
+      const settingsBtn = ws1.shadowRoot.querySelector('.ws-btn-settings');
+      const settingsPanel = ws1.shadowRoot.querySelector('.ws-settings-panel');
+      assert.ok(settingsBtn && settingsPanel);
+      assert.equal(settingsPanel.hidden, true);
+      assert.equal(settingsBtn.getAttribute('aria-expanded'), 'false');
+      assert.equal(settingsPanel.querySelectorAll('input[type="checkbox"]').length, 0, 'settings panel must not render a checkbox');
+      assert.deepEqual(ws1.getState().settings, { psaGrades: [10, 9, 8] });
+
+      // Open panel -> shows 10..1 pills with 10, 9, 8 active
+      settingsBtn.click();
+      assert.equal(settingsPanel.hidden, false);
+      assert.equal(settingsBtn.getAttribute('aria-expanded'), 'true');
+      const gradeBtns = settingsPanel.querySelectorAll('.ws-settings-grade-btn');
+      assert.deepEqual(gradeBtns.map((b) => b.textContent), ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1']);
+      assert.deepEqual(
+        gradeBtns.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent),
+        ['10', '9', '8'],
+      );
+
+      // Scan PSA 5 and CGC 9.5
+      ws1.addDetections([
+        { grader: 'PSA', cert: '55555555' },
+        { grader: 'CGC', cert: '4012345678' },
+      ]);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(lookupCalls, 2);
+
+      const getChipLabels = (rowKey) => {
+        const row = ws1.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === rowKey);
+        return row.querySelectorAll('.ws-chip-grade').map((el) => el.textContent);
+      };
+      const getChipActive = (rowKey) => {
+        const row = ws1.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === rowKey);
+        return row.querySelectorAll('.ws-grade-chip').map((el) => el.dataset.active);
+      };
+
+      // Default [10, 9, 8] + automatically included scanned grade 5
+      assert.deepEqual(getChipLabels('PSA:55555555'), ['10:', '9:', '8:', '5:']);
+      assert.deepEqual(getChipActive('PSA:55555555'), ['false', 'false', 'false', 'true']);
+      assert.deepEqual(getChipLabels('CGC:4012345678'), ['10:', '9.5:', '9:']);
+
+      // Enable 7 and 6, disable 8 -> live re-render with zero extra lookups, persisted cleanly
+      const btnFor = (g) => gradeBtns.find((b) => b.dataset.grade === String(g));
+      btnFor(7).click();
+      btnFor(6).click();
+      btnFor(8).click();
+      assert.equal(lookupCalls, 2, 'changing grade settings must not re-fetch lookups');
+      assert.deepEqual(persisted, { psaGrades: [10, 9, 7, 6] });
+      assert.deepEqual(getChipLabels('PSA:55555555'), ['10:', '9:', '7:', '6:', '5:']);
+
+      const psaRow = ws1.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:55555555');
+      const chip6 = psaRow.querySelectorAll('.ws-grade-chip').find((c) => c.querySelector('.ws-chip-grade').textContent === '6:');
+      assert.equal(chip6.querySelector('.ws-chip-price').textContent, '—');
+      assert.deepEqual(getChipLabels('CGC:4012345678'), ['10:', '9.5:', '9:'], 'non-PSA rows stay unaffected');
+
+      // Even if all grade pills are toggled off, the scanned card's own grade chip (5:) still renders automatically
+      for (const g of [10, 9, 7, 6]) btnFor(g).click();
+      assert.deepEqual(persisted, { psaGrades: [] });
+      assert.deepEqual(getChipLabels('PSA:55555555'), ['5:']);
+      assert.deepEqual(getChipActive('PSA:55555555'), ['true']);
+
+      // Restore [10, 7] for reload persistence test
+      btnFor(10).click();
+      btnFor(7).click();
+      assert.deepEqual(persisted, { psaGrades: [10, 7] });
+    } finally {
+      ws1.close();
+    }
+
+    // Mount fresh workspace -> restores saved [10, 7] automatically
+    const ws2 = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      loadSettings: () => persisted,
+      saveSettings: (next) => { persisted = next; },
+    });
+    try {
+      assert.deepEqual(ws2.getState().settings, { psaGrades: [10, 7] });
+      ws2.addDetections([{ grader: 'PSA', cert: '55555555' }]);
+      await new Promise((r) => setTimeout(r, 20));
+      const psaRow2 = ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:55555555');
+      assert.deepEqual(
+        psaRow2.querySelectorAll('.ws-chip-grade').map((el) => el.textContent),
+        ['10:', '7:', '5:'],
+      );
+    } finally {
+      ws2.close();
+    }
+  });
 });
 
 describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to Collection & pure-DOM Cert CSV upload', () => {

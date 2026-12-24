@@ -10915,6 +10915,71 @@ ${preamble}
 .ws-btn-torch[data-active="1"]:hover:not(:disabled) {
   background: rgba(245, 158, 11, 0.28);
 }
+.ws-btn-settings {
+  padding: 8px 10px;
+}
+.ws-btn-settings[data-active="true"] {
+  background: var(--ws-active);
+  border-color: var(--ws-accent);
+  color: var(--ws-accent);
+}
+.ws-settings-panel {
+  background: var(--ws-card);
+  border: 1px solid var(--ws-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ws-settings-panel[hidden] {
+  display: none;
+}
+.ws-settings-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ws-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ws-settings-grades {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-settings-grade-btn {
+  --grade-color: var(--ws-fg);
+  appearance: none;
+  min-width: 34px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-surface);
+  color: var(--ws-muted);
+  font: 700 12.5px/1.2 inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.ws-settings-grade-btn[data-grade-tier="10"] { --grade-color: #9B59B6; }
+.ws-settings-grade-btn[data-grade-tier="9"] { --grade-color: #3398DB; }
+.ws-settings-grade-btn[data-grade-tier="8"] { --grade-color: #33D5DB; }
+.ws-settings-grade-btn[data-grade-tier="7"] { --grade-color: #34BE8B; }
+.ws-settings-grade-btn[data-grade-tier="6"] { --grade-color: #6CCB73; }
+.ws-settings-grade-btn[data-grade-tier="5"] { --grade-color: #89BE34; }
+.ws-settings-grade-btn[data-grade-tier="4"] { --grade-color: #E8BB24; }
+.ws-settings-grade-btn[data-grade-tier="3"] { --grade-color: #FF9957; }
+.ws-settings-grade-btn[data-grade-tier="2"] { --grade-color: #EB4A4A; }
+.ws-settings-grade-btn[data-grade-tier="1"] { --grade-color: #B24F4F; }
+.ws-settings-grade-btn[data-active="true"] {
+  border-color: var(--grade-color);
+  background: var(--ws-active);
+  color: var(--grade-color);
+}
+.ws-settings-grade-btn:hover {
+  border-color: var(--grade-color);
+  color: var(--ws-fg);
+}
 .ws-summary-card {
   background: var(--ws-card);
   border: 1px solid var(--ws-border);
@@ -12103,6 +12168,26 @@ ${preamble}
       ["line", { x1: "12", x2: "12", y1: "12", y2: "12" }]
     ], 15);
   }
+  function makeSettingsIcon() {
+    return makeIcon([
+      ["path", { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" }],
+      ["circle", { cx: "12", cy: "12", r: "3" }]
+    ], 15);
+  }
+  var SCANNER_SETTINGS_KEY = "psa_cf_cl_scanner_settings_v1";
+  var DEFAULT_PSA_GRADES = [10, 9, 8];
+  function normalizeScannerSettings(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const rawGrades = Array.isArray(src.psaGrades) ? src.psaGrades : DEFAULT_PSA_GRADES;
+    const unique = /* @__PURE__ */ new Set();
+    for (const g of rawGrades) {
+      const n = Number(g);
+      if (Number.isInteger(n) && n >= 1 && n <= 10) unique.add(n);
+    }
+    return {
+      psaGrades: [...unique].sort((a, b) => b - a)
+    };
+  }
   function checkCardLadderSupport(grader, cert) {
     const clGrader = cardLadderCertGrader(grader);
     if (!clGrader) return { ok: false, clGrader: null };
@@ -12243,6 +12328,95 @@ ${preamble}
     let activeLookups = 0;
     const lookupQueue = [];
     const expandedKeys = /* @__PURE__ */ new Set();
+    let scannerSettings = loadScannerSettings();
+    function loadScannerSettings() {
+      if (typeof options.loadSettings === "function") {
+        try {
+          return normalizeScannerSettings(options.loadSettings());
+        } catch {
+          return normalizeScannerSettings(null);
+        }
+      }
+      try {
+        if (typeof localStorage !== "undefined" && typeof localStorage.getItem === "function") {
+          const raw = localStorage.getItem(SCANNER_SETTINGS_KEY);
+          return normalizeScannerSettings(raw ? JSON.parse(raw) : null);
+        }
+      } catch {
+      }
+      return normalizeScannerSettings(null);
+    }
+    function persistScannerSettings() {
+      const snapshot = {
+        psaGrades: [...scannerSettings.psaGrades]
+      };
+      if (typeof options.saveSettings === "function") {
+        try {
+          options.saveSettings(snapshot);
+        } catch {
+        }
+        return;
+      }
+      try {
+        if (typeof localStorage !== "undefined" && typeof localStorage.setItem === "function") {
+          localStorage.setItem(SCANNER_SETTINGS_KEY, JSON.stringify(snapshot));
+        }
+      } catch {
+      }
+    }
+    function matchPsaGradeNumber(entry) {
+      if (!entry) return null;
+      if (Number.isInteger(entry.rank) && entry.rank >= 1 && entry.rank <= 10) return entry.rank;
+      const raw = String(entry.grade || entry.label || "").trim();
+      const m = raw.match(/^(?:g)?(\d+)$/i);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n >= 1 && n <= 10) return n;
+      }
+      return null;
+    }
+    function selectRowGradeChips(item, d) {
+      if (!d) return [];
+      const isPsa = String(d.clGrader || item.clGrader || item.grader || "").toLowerCase() === "psa";
+      if (isPsa && Array.isArray(d.allGrades) && d.allGrades.length) {
+        const selectedSet = new Set(scannerSettings.psaGrades);
+        const scannedNorm = String(d.grade || "").trim().toLowerCase();
+        const picked = [];
+        const seen = /* @__PURE__ */ new Set();
+        const addEntry = (entry) => {
+          if (!entry) return;
+          const key = String(entry.grade || entry.label || "").toLowerCase();
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          picked.push(entry);
+        };
+        for (const g of d.allGrades) {
+          const num = matchPsaGradeNumber(g);
+          if (num != null && selectedSet.has(num)) addEntry(g);
+        }
+        const scannedEntry = scannedNorm ? d.allGrades.find((g) => String(g.grade || "").trim().toLowerCase() === scannedNorm) : null;
+        if (scannedEntry) {
+          addEntry(scannedEntry);
+        } else if (d.clValue != null) {
+          const rankMatch = String(d.gradeLabel || d.grade || "").match(/(\d+(?:\.\d+)?)/);
+          const rank = rankMatch ? parseFloat(rankMatch[1]) : 0;
+          addEntry({
+            grade: d.grade || "",
+            label: d.gradeLabel || item.grader,
+            rank: Number.isFinite(rank) ? rank : 0,
+            clValue: d.clValue,
+            lastSold: d.lastSold
+          });
+        }
+        picked.sort((a, b) => (Number(b.rank) || matchPsaGradeNumber(b) || 0) - (Number(a.rank) || matchPsaGradeNumber(a) || 0));
+        return picked;
+      }
+      if (Array.isArray(d.keyGrades) && d.keyGrades.length) return d.keyGrades;
+      if (d.clValue != null) {
+        return [{ grade: d.grade || "", label: d.gradeLabel || item.grader, clValue: d.clValue, lastSold: d.lastSold }];
+      }
+      return [];
+    }
     const itemsByKey = /* @__PURE__ */ new Map();
     if (Array.isArray(options.initialItems)) {
       for (let i = options.initialItems.length - 1; i >= 0; i--) {
@@ -12277,6 +12451,13 @@ ${preamble}
       hidden: true,
       "aria-label": "Resume live camera scanning"
     }, makeCameraIcon(), "Resume Scanning");
+    const settingsBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-settings",
+      "aria-expanded": "false",
+      "aria-label": "Scanner settings",
+      title: "Settings"
+    }, makeSettingsIcon());
     const closeWorkspaceBtn = el("button", {
       type: "button",
       className: "ws-btn ws-btn-ghost",
@@ -12293,8 +12474,56 @@ ${preamble}
         el("h1", { className: "ws-title" }, "Scan Slabs"),
         statusPill
       ),
-      el("div", { className: "ws-header-actions" }, torchBtn, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn)
+      el("div", { className: "ws-header-actions" }, torchBtn, stopCameraBtn, resumeCameraBtn, settingsBtn, closeWorkspaceBtn)
     );
+    const gradeToggleBtns = /* @__PURE__ */ new Map();
+    const gradeBtnList = [];
+    for (const g of [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]) {
+      const btn = el("button", {
+        type: "button",
+        className: "ws-settings-grade-btn",
+        dataset: { grade: String(g), gradeTier: String(g) },
+        "aria-pressed": "false"
+      }, String(g));
+      btn.addEventListener("click", () => {
+        const nextSet = new Set(scannerSettings.psaGrades);
+        if (nextSet.has(g)) nextSet.delete(g);
+        else nextSet.add(g);
+        scannerSettings = {
+          ...scannerSettings,
+          psaGrades: [...nextSet].sort((a, b) => b - a)
+        };
+        persistScannerSettings();
+        syncSettingsPanelUi();
+        renderList();
+      });
+      gradeToggleBtns.set(g, btn);
+      gradeBtnList.push(btn);
+    }
+    const settingsPanel = el(
+      "div",
+      { className: "ws-settings-panel", hidden: true },
+      el("div", { className: "ws-settings-title" }, "PSA Grade Values"),
+      el("div", { className: "ws-settings-grades" }, ...gradeBtnList)
+    );
+    function syncSettingsPanelUi() {
+      const selected = new Set(scannerSettings.psaGrades);
+      for (const [g, btn] of gradeToggleBtns.entries()) {
+        const on = selected.has(g);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        if (on) btn.setAttribute("data-active", "true");
+        else btn.removeAttribute("data-active");
+      }
+    }
+    syncSettingsPanelUi();
+    let settingsOpen = false;
+    settingsBtn.addEventListener("click", () => {
+      settingsOpen = !settingsOpen;
+      settingsPanel.hidden = !settingsOpen;
+      settingsBtn.setAttribute("aria-expanded", settingsOpen ? "true" : "false");
+      if (settingsOpen) settingsBtn.setAttribute("data-active", "true");
+      else settingsBtn.removeAttribute("data-active");
+    });
     const videoEl = el("video", { className: "ws-video", playsinline: "", muted: "", autoplay: "" });
     videoEl.muted = true;
     videoEl.playsInline = true;
@@ -12403,7 +12632,7 @@ ${preamble}
       el("div", { className: "ws-defaults" }, investmentInput, notesInput)
     );
     const listWrap = el("div", { className: "ws-list" });
-    const root = el("div", { className: "ws-root" }, header, scannerCard, noticeBar, summaryCard, listWrap);
+    const root = el("div", { className: "ws-root" }, header, settingsPanel, scannerCard, noticeBar, summaryCard, listWrap);
     shadow.append(styleNode, root);
     if (mountContainer) mountContainer.appendChild(host);
     function setTheme(theme) {
@@ -12680,11 +12909,11 @@ ${preamble}
           metaChildren.push(el("span", { className: "ws-tag-note" }, "Lookup unavailable"));
         }
         mainChildren.push(el("div", { className: "ws-row-meta" }, ...metaChildren));
-        const gradeChipsSource = d && Array.isArray(d.keyGrades) && d.keyGrades.length ? d.keyGrades : d && d.clValue != null ? [{ grade: d.grade || "", label: d.gradeLabel || item.grader, clValue: d.clValue, lastSold: d.lastSold }] : [];
+        const gradeChipsSource = selectRowGradeChips(item, d);
         if (gradeChipsSource.length) {
-          const scannedNorm = String(d && d.grade || "").toLowerCase();
+          const scannedNorm = String(d && d.grade || "").trim().toLowerCase();
           const chips = gradeChipsSource.map((g) => {
-            const isActive = Boolean(scannedNorm && String(g.grade || "").toLowerCase() === scannedNorm) || gradeChipsSource.length === 1 && d && d.clValue != null;
+            const isActive = scannedNorm ? String(g.grade || "").trim().toLowerCase() === scannedNorm : gradeChipsSource.length === 1 && d && d.clValue != null;
             const rawVal = g.clValue != null ? g.clValue : isActive && d && d.clValue != null ? d.clValue : null;
             const valStr = rawVal != null ? formatCurrency(rawVal) : "—";
             const chipTier = gradeColorTier(g.grade, g.label);
@@ -13401,6 +13630,9 @@ ${preamble}
         torchOn,
         zoomSupported,
         zoom: currentZoom,
+        settings: {
+          psaGrades: [...scannerSettings.psaGrades]
+        },
         items: getOrderedItems(),
         lastFrameW,
         lastFrameH,
