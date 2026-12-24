@@ -460,7 +460,7 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-row-head {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 2.7fr) auto;
+  grid-template-columns: minmax(0, 3.6fr) minmax(0, 3.1fr) auto;
   align-items: center;
   gap: 20px;
   padding: 18px 20px;
@@ -599,33 +599,58 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-chips-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex-wrap: wrap;
-  margin-top: 2px;
+  margin-top: 4px;
+}
+.ws-cl-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ws-muted);
+  white-space: nowrap;
 }
 .ws-grade-chip {
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 7px;
   background: var(--ws-surface);
   border: 1px solid var(--ws-border);
   color: var(--ws-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.ws-chip-grade {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ws-muted);
+}
+.ws-chip-price {
+  font-family: Poppins, Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ws-fg);
+}
 .ws-grade-chip[data-active="true"] {
   border-color: var(--grade-color);
+  background: var(--ws-active);
+}
+.ws-grade-chip[data-active="true"] .ws-chip-grade,
+.ws-grade-chip[data-active="true"] .ws-chip-price {
   color: var(--grade-color);
-  background: transparent;
-  font-weight: 700;
+}
+.ws-chip-price[data-empty="true"] {
+  color: var(--ws-muted);
+  font-weight: 600;
 }
 .ws-fields {
   overflow: hidden;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.7fr);
   align-items: center;
-  gap: 20px;
+  gap: 18px;
   text-align: right;
   min-width: 0;
 }
@@ -640,11 +665,11 @@ export const SCANNER_WORKSPACE_CSS = `
   min-width: 0;
 }
 .ws-stat-label {
-  font-size: 12px;
-  font-weight: 400;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--ws-muted);
   line-height: 1.25;
-  margin-bottom: 1px;
+  margin-bottom: 2px;
   white-space: nowrap;
 }
 .ws-stat-value {
@@ -653,9 +678,9 @@ export const SCANNER_WORKSPACE_CSS = `
   justify-content: flex-end;
   max-width: 100%;
 }
-.ws-val-main, .ws-stat-num {
+.ws-stat-num {
   font-family: Poppins, Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
@@ -664,10 +689,7 @@ export const SCANNER_WORKSPACE_CSS = `
   text-overflow: ellipsis;
   color: var(--ws-fg);
 }
-.ws-val-main {
-  color: var(--ws-accent);
-}
-.ws-val-main[data-empty="true"], .ws-stat-num[data-empty="true"] {
+.ws-stat-num[data-empty="true"] {
   color: var(--ws-muted);
   font-weight: 600;
 }
@@ -850,12 +872,15 @@ export const SCANNER_WORKSPACE_CSS = `
     font-size: 12px;
     padding: 2px 8px;
   }
+  .ws-chip-price {
+    font-size: 14.5px;
+  }
   .ws-fields {
     padding-left: 0;
-    gap: 16px;
+    gap: 14px;
   }
-  .ws-val-main, .ws-stat-num {
-    font-size: 15px;
+  .ws-stat-num {
+    font-size: 17px;
   }
   .ws-row-body {
     padding: 12px 10px 14px;

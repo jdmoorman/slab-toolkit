@@ -140,6 +140,30 @@ export function formatPercent(val) {
   return `${pct.toFixed(1).replace(/\.0$/, '')}%`;
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Format a sale date in Card Ladder's short `"ll"` style (`Dec 18, 2026`). */
+export function formatShortDate(val) {
+  if (val == null || val === '') return '—';
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.0+)?Z?$)/);
+    if (ymd) {
+      const monthIdx = parseInt(ymd[2], 10) - 1;
+      const day = parseInt(ymd[3], 10);
+      const year = ymd[1];
+      if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+        return `${SHORT_MONTHS[monthIdx]} ${day}, ${year}`;
+      }
+    }
+  }
+  const dt = val instanceof Date
+    ? val
+    : (typeof val === 'number' ? new Date(val < 1e11 ? val * 1000 : val) : new Date(val));
+  if (Number.isNaN(dt.getTime())) return '—';
+  return `${SHORT_MONTHS[dt.getUTCMonth()]} ${dt.getUTCDate()}, ${dt.getUTCFullYear()}`;
+}
+
 /** Map a grade string (`'g9.5'`, `'10'`, `'8'`) to Card Ladder's integer grade color tier (`'10'`..`'1'` or `'other'`). */
 export function gradeColorTier(grade, gradeLabel = '') {
   const raw = String(gradeLabel || grade || '').trim();
@@ -702,12 +726,19 @@ export function createScannerWorkspace(options = {}) {
       }
       mainChildren.push(el('div', { className: 'ws-row-meta' }, ...metaChildren));
 
-      // Compact key grade value chips (`10: $X · 9: $Y · 8: $Z`)
-      if (d && Array.isArray(d.keyGrades) && d.keyGrades.length) {
-        const scannedNorm = String(d.grade || '').toLowerCase();
-        const chips = d.keyGrades.map((g) => {
-          const valStr = g.clValue != null ? formatCurrency(g.clValue) : formatCurrency(g.lastSold);
-          const isActive = Boolean(scannedNorm && String(g.grade || '').toLowerCase() === scannedNorm);
+      // Labeled CL Value grade row (`CL Value: 10: $X  9: $Y  8: $Z`) — sole place CL Value appears per row
+      const gradeChipsSource = d && Array.isArray(d.keyGrades) && d.keyGrades.length
+        ? d.keyGrades
+        : (d && d.clValue != null
+          ? [{ grade: d.grade || '', label: d.gradeLabel || item.grader, clValue: d.clValue, lastSold: d.lastSold }]
+          : []);
+      if (gradeChipsSource.length) {
+        const scannedNorm = String((d && d.grade) || '').toLowerCase();
+        const chips = gradeChipsSource.map((g) => {
+          const isActive = Boolean(scannedNorm && String(g.grade || '').toLowerCase() === scannedNorm)
+            || (gradeChipsSource.length === 1 && d && d.clValue != null);
+          const rawVal = g.clValue != null ? g.clValue : (isActive && d && d.clValue != null ? d.clValue : null);
+          const valStr = rawVal != null ? formatCurrency(rawVal) : '—';
           const chipTier = gradeColorTier(g.grade, g.label);
           return el(
             'span',
@@ -715,42 +746,52 @@ export function createScannerWorkspace(options = {}) {
               className: 'ws-grade-chip',
               dataset: { active: isActive ? 'true' : 'false', gradeTier: chipTier },
             },
-            `${g.label}: ${valStr}`,
+            el('span', { className: 'ws-chip-grade' }, `${g.label}:`),
+            el(
+              'span',
+              {
+                className: isActive ? 'ws-chip-price ws-val-main' : 'ws-chip-price',
+                dataset: { empty: valStr === '—' ? 'true' : 'false' },
+              },
+              valStr,
+            ),
           );
         });
-        mainChildren.push(el('div', { className: 'ws-chips-row' }, ...chips));
+        mainChildren.push(
+          el(
+            'div',
+            { className: 'ws-chips-row' },
+            el('span', { className: 'ws-cl-label' }, 'CL Value:'),
+            ...chips,
+          ),
+        );
       }
 
       const mainCol = el('div', { className: 'ws-row-main' }, ...mainChildren);
       const contentCol = el('div', { className: 'ws-row-content' }, thumbWrap, mainCol);
 
-      // Right-hand stat columns (mirrors Card Ladder `.fields` with `.stat-item` columns)
-      const primaryVal = d && d.clValue != null
-        ? formatCurrency(d.clValue)
-        : (d && d.lastSold != null ? formatCurrency(d.lastSold) : '—');
-      const primaryLabel = d && d.clValue != null
-        ? 'CL Value'
-        : (d && d.lastSold != null ? 'Last Sold' : (item.status === 'loading' ? 'Loading…' : 'CL Value'));
+      // Bottom/right 3-column stat strip: Last Sold Date | Last Sold Price | Pop
+      const lastSoldDateStr = d && d.lastSoldDate ? formatShortDate(d.lastSoldDate) : '—';
       const lastSoldVal = d && d.lastSold != null ? formatCurrency(d.lastSold) : '—';
       const popVal = d && d.pop != null ? formatPop(d.pop) : '—';
 
-      const makeStatItem = (labelText, valueText, extraClass = '', isEmpty = false) => el(
+      const makeStatItem = (labelText, valueText, isEmpty = false) => el(
         'div',
         { className: 'ws-stat-item' },
         el('label', { className: 'ws-stat-label' }, labelText),
         el(
           'div',
           { className: 'ws-stat-value' },
-          el('span', { className: extraClass || 'ws-stat-num', dataset: { empty: isEmpty ? 'true' : 'false' } }, valueText),
+          el('span', { className: 'ws-stat-num', dataset: { empty: isEmpty ? 'true' : 'false' } }, valueText),
         ),
       );
 
       const fieldsCol = el(
         'div',
         { className: 'ws-fields' },
-        makeStatItem(primaryLabel, primaryVal, 'ws-val-main', primaryVal === '—'),
-        makeStatItem('Last Sold', lastSoldVal, 'ws-stat-num', lastSoldVal === '—'),
-        makeStatItem('Pop', popVal, 'ws-stat-num', popVal === '—'),
+        makeStatItem('Last Sold Date', lastSoldDateStr, lastSoldDateStr === '—'),
+        makeStatItem('Last Sold Price', lastSoldVal, lastSoldVal === '—'),
+        makeStatItem('Pop', popVal, popVal === '—'),
       );
 
       const extHref = d && d.profileId

@@ -9688,7 +9688,7 @@ ${preamble}
 .ws-row-head {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 2.7fr) auto;
+  grid-template-columns: minmax(0, 3.6fr) minmax(0, 3.1fr) auto;
   align-items: center;
   gap: 20px;
   padding: 18px 20px;
@@ -9827,33 +9827,58 @@ ${preamble}
 .ws-chips-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex-wrap: wrap;
-  margin-top: 2px;
+  margin-top: 4px;
+}
+.ws-cl-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ws-muted);
+  white-space: nowrap;
 }
 .ws-grade-chip {
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 7px;
   background: var(--ws-surface);
   border: 1px solid var(--ws-border);
   color: var(--ws-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.ws-chip-grade {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ws-muted);
+}
+.ws-chip-price {
+  font-family: Poppins, Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ws-fg);
+}
 .ws-grade-chip[data-active="true"] {
   border-color: var(--grade-color);
+  background: var(--ws-active);
+}
+.ws-grade-chip[data-active="true"] .ws-chip-grade,
+.ws-grade-chip[data-active="true"] .ws-chip-price {
   color: var(--grade-color);
-  background: transparent;
-  font-weight: 700;
+}
+.ws-chip-price[data-empty="true"] {
+  color: var(--ws-muted);
+  font-weight: 600;
 }
 .ws-fields {
   overflow: hidden;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.7fr);
   align-items: center;
-  gap: 20px;
+  gap: 18px;
   text-align: right;
   min-width: 0;
 }
@@ -9868,11 +9893,11 @@ ${preamble}
   min-width: 0;
 }
 .ws-stat-label {
-  font-size: 12px;
-  font-weight: 400;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--ws-muted);
   line-height: 1.25;
-  margin-bottom: 1px;
+  margin-bottom: 2px;
   white-space: nowrap;
 }
 .ws-stat-value {
@@ -9881,9 +9906,9 @@ ${preamble}
   justify-content: flex-end;
   max-width: 100%;
 }
-.ws-val-main, .ws-stat-num {
+.ws-stat-num {
   font-family: Poppins, Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
@@ -9892,10 +9917,7 @@ ${preamble}
   text-overflow: ellipsis;
   color: var(--ws-fg);
 }
-.ws-val-main {
-  color: var(--ws-accent);
-}
-.ws-val-main[data-empty="true"], .ws-stat-num[data-empty="true"] {
+.ws-stat-num[data-empty="true"] {
   color: var(--ws-muted);
   font-weight: 600;
 }
@@ -10078,12 +10100,15 @@ ${preamble}
     font-size: 12px;
     padding: 2px 8px;
   }
+  .ws-chip-price {
+    font-size: 14.5px;
+  }
   .ws-fields {
     padding-left: 0;
-    gap: 16px;
+    gap: 14px;
   }
-  .ws-val-main, .ws-stat-num {
-    font-size: 15px;
+  .ws-stat-num {
+    font-size: 17px;
   }
   .ws-row-body {
     padding: 12px 10px 14px;
@@ -10105,6 +10130,8 @@ ${preamble}
   var TOKEN_EXPIRY_SKEW_MS = 15e3;
   var profileCache = /* @__PURE__ */ new Map();
   var inflightProfiles = /* @__PURE__ */ new Map();
+  var estimateCache = /* @__PURE__ */ new Map();
+  var inflightEstimates = /* @__PURE__ */ new Map();
   function openExistingIdb(idb2, dbName) {
     if (!idb2 || typeof idb2.open !== "function") return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -10378,17 +10405,54 @@ ${preamble}
     const n = Number(val);
     return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
   }
+  function normalizeSaleDate(val) {
+    if (val == null || val === "") return null;
+    if (val instanceof Date) {
+      return Number.isNaN(val.getTime()) ? null : val.toISOString();
+    }
+    if (typeof val === "number") {
+      if (!Number.isFinite(val) || val <= 0) return null;
+      const ms = val < 1e11 ? val * 1e3 : val;
+      const dt = new Date(ms);
+      return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+    }
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (!trimmed) return null;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      const dt = new Date(trimmed);
+      return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+    }
+    if (typeof val === "object") {
+      if (typeof val.toDate === "function") {
+        try {
+          const dt = val.toDate();
+          return dt instanceof Date && !Number.isNaN(dt.getTime()) ? dt.toISOString() : null;
+        } catch {
+          return null;
+        }
+      }
+      const secs = Number(val._seconds != null ? val._seconds : val.seconds);
+      if (Number.isFinite(secs) && secs > 0) {
+        const dt = new Date(secs * 1e3);
+        return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+      }
+    }
+    return null;
+  }
   function normalizeProfileGradeEntry(entry) {
     if (!entry || typeof entry !== "object") return null;
     const grade = entry.grade == null ? "" : String(entry.grade).trim();
     if (!grade && !entry.label) return null;
     const label = formatGradeLabel(grade, entry.label);
+    const rawDate = entry.lastSaleDate != null ? entry.lastSaleDate : entry.lastSoldDate != null ? entry.lastSoldDate : entry.dateSold != null ? entry.dateSold : entry.date;
     return {
       grade,
       label,
       rank: parseGradeRank(grade, label),
       clValue: toFinitePositive(entry.clValue),
       lastSold: toFinitePositive(entry.price),
+      lastSoldDate: normalizeSaleDate(rawDate),
       pop: toFiniteNonNegInt(entry.value)
     };
   }
@@ -10411,7 +10475,7 @@ ${preamble}
       if (hit) add(hit);
     }
     if (normScanned) {
-      const scannedEntry = pool.find((g) => String(g.grade || "").toLowerCase() === normScanned);
+      const scannedEntry = pool.find((g) => String(g.grade || "").toLowerCase() === normScanned) || allGrades.find((g) => String(g.grade || "").toLowerCase() === normScanned);
       if (scannedEntry && !seen.has(String(scannedEntry.grade || scannedEntry.label).toLowerCase())) {
         if (picked.length < maxCount) add(scannedEntry);
         else if (picked.length > 0) picked[picked.length - 1] = scannedEntry;
@@ -10480,6 +10544,39 @@ ${preamble}
     if (useCache) inflightProfiles.set(key, req);
     return req;
   }
+  async function fetchEstimateCached(params, opts = {}) {
+    const profileId = String(params && params.profileId || "").trim();
+    const grader = String(params && params.grader || "").trim().toLowerCase();
+    const grade = String(params && params.grade || "").trim();
+    if (!profileId || !grader || !grade) return null;
+    const qualifierType = params.qualifierType || null;
+    const autographGrade = params.autographGrade || null;
+    const key = `${profileId}|${grader}|${grade}|${qualifierType || ""}|${autographGrade || ""}`;
+    const now = typeof opts.now === "function" ? opts.now() : Date.now();
+    const useCache = opts.useCache !== false;
+    if (useCache) {
+      const cached = estimateCache.get(key);
+      if (cached && now - cached.cachedAt < PROFILE_CACHE_TTL_MS) {
+        return cached.data;
+      }
+      const inflight2 = inflightEstimates.get(key);
+      if (inflight2) return inflight2;
+    }
+    const req = callCardLadderFunction(
+      "httpcardestimate",
+      { profileId, grader, grade, qualifierType, autographGrade },
+      opts
+    ).then((data) => {
+      if (useCache && data && typeof data === "object") {
+        estimateCache.set(key, { data, cachedAt: typeof opts.now === "function" ? opts.now() : Date.now() });
+      }
+      return data;
+    }).finally(() => {
+      inflightEstimates.delete(key);
+    });
+    if (useCache) inflightEstimates.set(key, req);
+    return req;
+  }
   async function lookupCardLadderSlab(grader, cert, opts = {}) {
     const cleanGrader = String(grader || "").trim().toUpperCase();
     const cleanCert = String(cert == null ? "" : cert).trim();
@@ -10502,19 +10599,25 @@ ${preamble}
         return { ok: false, reason: "not_found", grader: cleanGrader, cert: cleanCert, clGrader };
       }
       const profileId = certRes.profile && certRes.profile.canonicalProfileId || certRes.profileId || null;
+      const estimateProfileId = certRes.profileId || profileId || null;
       const rawGrade = certRes.grade == null ? "" : String(certRes.grade).trim();
       const qualifierType = certRes.qualifierType || null;
       const autographGrade = certRes.autographGrade || null;
       const popType = qualifierType ? "qualifier" : autographGrade ? "autograph" : "base";
       let profile = certRes.profile && typeof certRes.profile === "object" ? certRes.profile : null;
-      if (profileId) {
-        try {
-          const fullProfile = await fetchProfileCached(profileId, callOpts);
-          if (fullProfile && typeof fullProfile === "object") {
-            profile = fullProfile;
-          }
-        } catch {
-        }
+      let estimate = null;
+      const [profileSettled, estimateSettled] = await Promise.allSettled([
+        profileId ? fetchProfileCached(profileId, callOpts) : Promise.resolve(null),
+        estimateProfileId && rawGrade ? fetchEstimateCached(
+          { profileId: estimateProfileId, grader: clGrader, grade: rawGrade, qualifierType, autographGrade },
+          callOpts
+        ) : Promise.resolve(null)
+      ]);
+      if (profileSettled.status === "fulfilled" && profileSettled.value && typeof profileSettled.value === "object") {
+        profile = profileSettled.value;
+      }
+      if (estimateSettled.status === "fulfilled" && estimateSettled.value && typeof estimateSettled.value === "object") {
+        estimate = estimateSettled.value;
       }
       const gradersArr = profile && Array.isArray(profile.graders) ? profile.graders : [];
       const graderSection = gradersArr.find((g) => g && String(g.grader || "").toLowerCase() === clGrader) || null;
@@ -10543,6 +10646,12 @@ ${preamble}
       const cardSet = [year, set].filter(Boolean).join(" ").trim();
       const subjectWithVar = subject ? variation && !subject.toLowerCase().includes(variation.toLowerCase()) ? `${subject}-${variation}` : subject : variation;
       const cardName = [subjectWithVar, number ? `#${number}` : ""].filter(Boolean).join(" ").trim();
+      const estValue = estimate ? toFinitePositive(estimate.estimatedValue) : null;
+      const estLastPrice = estimate ? toFinitePositive(estimate.lastSalePrice) : null;
+      const estLastDate = estimate ? normalizeSaleDate(estimate.lastSaleDate) : null;
+      const clValue = matchedGrade && matchedGrade.clValue != null ? matchedGrade.clValue : estValue;
+      const lastSold = matchedGrade && matchedGrade.lastSold != null ? matchedGrade.lastSold : estLastPrice;
+      const lastSoldDate = estLastDate || matchedGrade && matchedGrade.lastSoldDate || null;
       return {
         ok: true,
         grader: cleanGrader,
@@ -10561,8 +10670,9 @@ ${preamble}
         qualifierType,
         autographGrade,
         popType,
-        clValue: matchedGrade ? matchedGrade.clValue : null,
-        lastSold: matchedGrade ? matchedGrade.lastSold : null,
+        clValue,
+        lastSold,
+        lastSoldDate,
         pop: matchedGrade ? matchedGrade.pop : null,
         totalPopulation,
         totalGems,
@@ -10688,6 +10798,25 @@ ${preamble}
     if (!Number.isFinite(n) || n < 0) return "—";
     const pct = n <= 1 ? n * 100 : n;
     return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
+  }
+  var SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function formatShortDate(val) {
+    if (val == null || val === "") return "—";
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T00:00:00(?:\.0+)?Z?$)/);
+      if (ymd) {
+        const monthIdx = parseInt(ymd[2], 10) - 1;
+        const day = parseInt(ymd[3], 10);
+        const year = ymd[1];
+        if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+          return `${SHORT_MONTHS[monthIdx]} ${day}, ${year}`;
+        }
+      }
+    }
+    const dt = val instanceof Date ? val : typeof val === "number" ? new Date(val < 1e11 ? val * 1e3 : val) : new Date(val);
+    if (Number.isNaN(dt.getTime())) return "—";
+    return `${SHORT_MONTHS[dt.getUTCMonth()]} ${dt.getUTCDate()}, ${dt.getUTCFullYear()}`;
   }
   function gradeColorTier(grade, gradeLabel = "") {
     const raw = String(gradeLabel || grade || "").trim();
@@ -11184,11 +11313,13 @@ ${preamble}
           metaChildren.push(el("span", { className: "ws-tag-note" }, "Lookup unavailable"));
         }
         mainChildren.push(el("div", { className: "ws-row-meta" }, ...metaChildren));
-        if (d && Array.isArray(d.keyGrades) && d.keyGrades.length) {
-          const scannedNorm = String(d.grade || "").toLowerCase();
-          const chips = d.keyGrades.map((g) => {
-            const valStr = g.clValue != null ? formatCurrency(g.clValue) : formatCurrency(g.lastSold);
-            const isActive = Boolean(scannedNorm && String(g.grade || "").toLowerCase() === scannedNorm);
+        const gradeChipsSource = d && Array.isArray(d.keyGrades) && d.keyGrades.length ? d.keyGrades : d && d.clValue != null ? [{ grade: d.grade || "", label: d.gradeLabel || item.grader, clValue: d.clValue, lastSold: d.lastSold }] : [];
+        if (gradeChipsSource.length) {
+          const scannedNorm = String(d && d.grade || "").toLowerCase();
+          const chips = gradeChipsSource.map((g) => {
+            const isActive = Boolean(scannedNorm && String(g.grade || "").toLowerCase() === scannedNorm) || gradeChipsSource.length === 1 && d && d.clValue != null;
+            const rawVal = g.clValue != null ? g.clValue : isActive && d && d.clValue != null ? d.clValue : null;
+            const valStr = rawVal != null ? formatCurrency(rawVal) : "—";
             const chipTier = gradeColorTier(g.grade, g.label);
             return el(
               "span",
@@ -11196,33 +11327,47 @@ ${preamble}
                 className: "ws-grade-chip",
                 dataset: { active: isActive ? "true" : "false", gradeTier: chipTier }
               },
-              `${g.label}: ${valStr}`
+              el("span", { className: "ws-chip-grade" }, `${g.label}:`),
+              el(
+                "span",
+                {
+                  className: isActive ? "ws-chip-price ws-val-main" : "ws-chip-price",
+                  dataset: { empty: valStr === "—" ? "true" : "false" }
+                },
+                valStr
+              )
             );
           });
-          mainChildren.push(el("div", { className: "ws-chips-row" }, ...chips));
+          mainChildren.push(
+            el(
+              "div",
+              { className: "ws-chips-row" },
+              el("span", { className: "ws-cl-label" }, "CL Value:"),
+              ...chips
+            )
+          );
         }
         const mainCol = el("div", { className: "ws-row-main" }, ...mainChildren);
         const contentCol = el("div", { className: "ws-row-content" }, thumbWrap, mainCol);
-        const primaryVal = d && d.clValue != null ? formatCurrency(d.clValue) : d && d.lastSold != null ? formatCurrency(d.lastSold) : "—";
-        const primaryLabel = d && d.clValue != null ? "CL Value" : d && d.lastSold != null ? "Last Sold" : item.status === "loading" ? "Loading…" : "CL Value";
+        const lastSoldDateStr = d && d.lastSoldDate ? formatShortDate(d.lastSoldDate) : "—";
         const lastSoldVal = d && d.lastSold != null ? formatCurrency(d.lastSold) : "—";
         const popVal = d && d.pop != null ? formatPop(d.pop) : "—";
-        const makeStatItem = (labelText, valueText, extraClass = "", isEmpty = false) => el(
+        const makeStatItem = (labelText, valueText, isEmpty = false) => el(
           "div",
           { className: "ws-stat-item" },
           el("label", { className: "ws-stat-label" }, labelText),
           el(
             "div",
             { className: "ws-stat-value" },
-            el("span", { className: extraClass || "ws-stat-num", dataset: { empty: isEmpty ? "true" : "false" } }, valueText)
+            el("span", { className: "ws-stat-num", dataset: { empty: isEmpty ? "true" : "false" } }, valueText)
           )
         );
         const fieldsCol = el(
           "div",
           { className: "ws-fields" },
-          makeStatItem(primaryLabel, primaryVal, "ws-val-main", primaryVal === "—"),
-          makeStatItem("Last Sold", lastSoldVal, "ws-stat-num", lastSoldVal === "—"),
-          makeStatItem("Pop", popVal, "ws-stat-num", popVal === "—")
+          makeStatItem("Last Sold Date", lastSoldDateStr, lastSoldDateStr === "—"),
+          makeStatItem("Last Sold Price", lastSoldVal, lastSoldVal === "—"),
+          makeStatItem("Pop", popVal, popVal === "—")
         );
         const extHref = d && d.profileId ? `https://app.cardladder.com/profiles/${encodeURIComponent(d.profileId)}` : item.clGrader ? buildSalesHistoryCertUrl(item.clGrader, item.cert) : buildGraderCertUrl(item.grader, item.cert);
         const extLink = extHref ? el("a", {

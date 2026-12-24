@@ -9,6 +9,7 @@ import {
   CL_AUTH_IDB_STORE,
   clearProfileCache,
   lookupCardLadderSlab,
+  normalizeSaleDate,
   readCardLadderTokens,
   readFirebaseAppCheckToken,
   readFirebaseAuthToken,
@@ -18,6 +19,7 @@ import {
   WORKSPACE_HOST_ID,
   createScannerWorkspace,
   formatCurrency,
+  formatShortDate,
   gradeColorTier,
 } from '../src/scanner/overlay.js';
 import { LIVE_TARGET_ROI } from '../src/scanner/multi-slab.js';
@@ -258,6 +260,19 @@ describe('cardladder/api: same-origin IDB token reader & httpcertlookup -> httpp
           json: async () => ({ result: makeSampleProfileResponse(body.data.profileId) }),
         };
       }
+      if (url.endsWith('/httpcardestimate')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            result: {
+              estimatedValue: 1850,
+              lastSalePrice: 1790,
+              lastSaleDate: '2026-12-18',
+            },
+          }),
+        };
+      }
       return { ok: false, status: 404, json: async () => ({ error: { message: 'Not found' } }) };
     };
 
@@ -272,6 +287,7 @@ describe('cardladder/api: same-origin IDB token reader & httpcertlookup -> httpp
     assert.equal(res1.gradeLabel, '9');
     assert.equal(res1.clValue, 1850);
     assert.equal(res1.lastSold, 1790);
+    assert.equal(res1.lastSoldDate, '2026-12-18');
     assert.equal(res1.pop, 642);
     assert.equal(res1.totalPopulation, 4200);
     assert.equal(res1.gemRate, 0.0288);
@@ -282,14 +298,23 @@ describe('cardladder/api: same-origin IDB token reader & httpcertlookup -> httpp
     assert.equal(calls[0].headers.Authorization, 'Bearer jwt_1');
     assert.equal(calls[0].headers['X-Firebase-AppCheck'], 'ac_1');
     assert.equal(calls.filter((c) => c.url.endsWith('/httpprofile')).length, 1);
+    assert.equal(calls.filter((c) => c.url.endsWith('/httpcardestimate')).length, 1);
 
-    // Second cert with same canonicalProfileId hits profile cache (only 1 httpprofile call total)
+    // Second cert with same canonicalProfileId + grade hits both profile & estimate caches
     const res2 = await lookupCardLadderSlab('PSA', '987654321', {
       fetch: mockFetch,
       tokens: { authToken: 'jwt_1', appCheckToken: 'ac_1' },
     });
     assert.equal(res2.ok, true);
+    assert.equal(res2.lastSoldDate, '2026-12-18');
     assert.equal(calls.filter((c) => c.url.endsWith('/httpprofile')).length, 1);
+    assert.equal(calls.filter((c) => c.url.endsWith('/httpcardestimate')).length, 1);
+
+    // normalizeSaleDate handles ISO date strings, epoch ms, Firestore timestamps, and invalid values
+    assert.equal(normalizeSaleDate('2026-12-18'), '2026-12-18');
+    assert.equal(normalizeSaleDate({ _seconds: 1766016000 }), '2025-12-18T00:00:00.000Z');
+    assert.equal(normalizeSaleDate('not-a-date'), null);
+    assert.equal(normalizeSaleDate(null), null);
 
     // TAG is not supported on Card Ladder -> fast local skip without network call
     const tagRes = await lookupCardLadderSlab('TAG', 'A1234567', { fetch: mockFetch, tokens: {} });
@@ -343,6 +368,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
           gradeLabel: '9',
           clValue: 1850,
           lastSold: 1790,
+          lastSoldDate: '2026-12-18',
           pop: 642,
           totalPopulation: 4200,
           gemRate: 0.0288,
@@ -439,18 +465,23 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(psaRow.querySelector('.ws-row-title').textContent, 'Charizard-Holo #4');
     assert.equal(psaRow.querySelector('.ws-grade-pill').textContent, 'PSA 9');
     assert.equal(psaRow.querySelector('.ws-grade-pill').dataset.gradeTier, '9');
+    assert.equal(psaRow.querySelector('.ws-cl-label').textContent, 'CL Value:');
     assert.equal(psaRow.querySelector('.ws-val-main').textContent, formatCurrency(1850));
+    assert.equal(psaRow.querySelectorAll('.ws-grade-chip').length, 3);
+    assert.equal(psaRow.querySelector('.ws-fields .ws-val-main'), null, 'CL Value must not be duplicated in .ws-fields');
     assert.deepEqual(
       psaRow.querySelectorAll('.ws-fields .ws-stat-label').map((l) => l.textContent),
-      ['CL Value', 'Last Sold', 'Pop'],
+      ['Last Sold Date', 'Last Sold Price', 'Pop'],
     );
     assert.deepEqual(
       psaRow.querySelectorAll('.ws-fields .ws-stat-value span').map((s) => s.textContent),
-      ['$1,850', '$1,790', '642'],
+      ['Dec 18, 2026', '$1,790', '642'],
     );
-    assert.equal(psaRow.querySelectorAll('.ws-grade-chip').length, 3);
     assert.equal(psaRow.querySelector('.ws-pop-link').href, 'https://app.cardladder.com/profiles/prof_charizard');
 
+    assert.equal(formatShortDate('2026-12-18'), 'Dec 18, 2026');
+    assert.equal(formatShortDate('2026-01-05T15:30:00.000Z'), 'Jan 5, 2026');
+    assert.equal(formatShortDate(null), '—');
     assert.equal(gradeColorTier('g10', '10'), '10');
     assert.equal(gradeColorTier('g9.5', '9.5'), '9');
     assert.equal(gradeColorTier('g8', '8'), '8');

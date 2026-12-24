@@ -22,10 +22,14 @@ const TOKEN_EXPIRY_SKEW_MS = 15000;
 
 const profileCache = new Map();
 const inflightProfiles = new Map();
+const estimateCache = new Map();
+const inflightEstimates = new Map();
 
 export function clearProfileCache() {
   profileCache.clear();
   inflightProfiles.clear();
+  estimateCache.clear();
+  inflightEstimates.clear();
 }
 
 /**
@@ -329,25 +333,67 @@ function toFiniteNonNegInt(val) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
 }
 
+/** Normalize a date value (ISO string, epoch ms/s, Date, or Firestore timestamp) into a clean ISO string or null. */
+export function normalizeSaleDate(val) {
+  if (val == null || val === '') return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const ms = val < 1e11 ? val * 1000 : val;
+    const dt = new Date(ms);
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const dt = new Date(trimmed);
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+  }
+  if (typeof val === 'object') {
+    if (typeof val.toDate === 'function') {
+      try {
+        const dt = val.toDate();
+        return dt instanceof Date && !Number.isNaN(dt.getTime()) ? dt.toISOString() : null;
+      } catch {
+        return null;
+      }
+    }
+    const secs = Number(val._seconds != null ? val._seconds : val.seconds);
+    if (Number.isFinite(secs) && secs > 0) {
+      const dt = new Date(secs * 1000);
+      return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+    }
+  }
+  return null;
+}
+
 /** Normalize a single grade entry from `httpprofile`'s `graders[].grades[]` array. */
 export function normalizeProfileGradeEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const grade = entry.grade == null ? '' : String(entry.grade).trim();
   if (!grade && !entry.label) return null;
   const label = formatGradeLabel(grade, entry.label);
+  const rawDate = entry.lastSaleDate != null
+    ? entry.lastSaleDate
+    : (entry.lastSoldDate != null ? entry.lastSoldDate : (entry.dateSold != null ? entry.dateSold : entry.date));
   return {
     grade,
     label,
     rank: parseGradeRank(grade, label),
     clValue: toFinitePositive(entry.clValue),
     lastSold: toFinitePositive(entry.price),
+    lastSoldDate: normalizeSaleDate(rawDate),
     pop: toFiniteNonNegInt(entry.value),
   };
 }
 
 /**
  * Pick up to 3 compact key grade chips (`10`, `9`, `8` — or `10`, `9.5`, `9` when half-grades exist)
- * prioritizing grades that carry a Card Ladder Value or Last Sold price.
+ * prioritizing grades that carry a Card Ladder Value or Last Sold price while always retaining
+ * the scanned grade when present.
  */
 export function selectKeyGrades(allGrades, scannedGrade = '', maxCount = 3) {
   if (!Array.isArray(allGrades) || !allGrades.length) return [];
@@ -370,9 +416,10 @@ export function selectKeyGrades(allGrades, scannedGrade = '', maxCount = 3) {
     const hit = pool.find((g) => g.rank === targetRank);
     if (hit) add(hit);
   }
-  // Ensure scanned grade is included if we still have room (or replace lowest if scanned is distinct & valued)
+  // Always ensure the scanned grade itself is included if present in allGrades
   if (normScanned) {
-    const scannedEntry = pool.find((g) => String(g.grade || '').toLowerCase() === normScanned);
+    const scannedEntry = pool.find((g) => String(g.grade || '').toLowerCase() === normScanned)
+      || allGrades.find((g) => String(g.grade || '').toLowerCase() === normScanned);
     if (scannedEntry && !seen.has(String(scannedEntry.grade || scannedEntry.label).toLowerCase())) {
       if (picked.length < maxCount) add(scannedEntry);
       else if (picked.length > 0) picked[picked.length - 1] = scannedEntry;
@@ -451,9 +498,48 @@ async function fetchProfileCached(profileId, opts = {}) {
   return req;
 }
 
+async function fetchEstimateCached(params, opts = {}) {
+  const profileId = String(params && params.profileId || '').trim();
+  const grader = String(params && params.grader || '').trim().toLowerCase();
+  const grade = String(params && params.grade || '').trim();
+  if (!profileId || !grader || !grade) return null;
+  const qualifierType = params.qualifierType || null;
+  const autographGrade = params.autographGrade || null;
+  const key = `${profileId}|${grader}|${grade}|${qualifierType || ''}|${autographGrade || ''}`;
+  const now = typeof opts.now === 'function' ? opts.now() : Date.now();
+  const useCache = opts.useCache !== false;
+  if (useCache) {
+    const cached = estimateCache.get(key);
+    if (cached && now - cached.cachedAt < PROFILE_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    const inflight = inflightEstimates.get(key);
+    if (inflight) return inflight;
+  }
+
+  const req = callCardLadderFunction(
+    'httpcardestimate',
+    { profileId, grader, grade, qualifierType, autographGrade },
+    opts,
+  )
+    .then((data) => {
+      if (useCache && data && typeof data === 'object') {
+        estimateCache.set(key, { data, cachedAt: typeof opts.now === 'function' ? opts.now() : Date.now() });
+      }
+      return data;
+    })
+    .finally(() => {
+      inflightEstimates.delete(key);
+    });
+
+  if (useCache) inflightEstimates.set(key, req);
+  return req;
+}
+
 /**
- * Look up live Card Ladder card details + full Pop Report for a scanned slab:
- *   `httpcertlookup({ cert, grader, includeProfile: true })` -> `httpprofile({ profileId })`
+ * Look up live Card Ladder card details + full Pop Report + last sale date for a scanned slab:
+ *   `httpcertlookup({ cert, grader, includeProfile: true })`
+ *     -> parallel `httpprofile({ profileId })` + `httpcardestimate({ profileId, grader, grade })`
  *
  * Always resolves (never rejects) with `{ ok, ... }` so scanning & CSV import are never blocked.
  */
@@ -483,21 +569,29 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
     }
 
     const profileId = (certRes.profile && certRes.profile.canonicalProfileId) || certRes.profileId || null;
+    const estimateProfileId = certRes.profileId || profileId || null;
     const rawGrade = certRes.grade == null ? '' : String(certRes.grade).trim();
     const qualifierType = certRes.qualifierType || null;
     const autographGrade = certRes.autographGrade || null;
     const popType = qualifierType ? 'qualifier' : (autographGrade ? 'autograph' : 'base');
 
     let profile = certRes.profile && typeof certRes.profile === 'object' ? certRes.profile : null;
-    if (profileId) {
-      try {
-        const fullProfile = await fetchProfileCached(profileId, callOpts);
-        if (fullProfile && typeof fullProfile === 'object') {
-          profile = fullProfile;
-        }
-      } catch {
-        // Keep partial certRes + certRes.profile if httpprofile fails transiently.
-      }
+    let estimate = null;
+
+    const [profileSettled, estimateSettled] = await Promise.allSettled([
+      profileId ? fetchProfileCached(profileId, callOpts) : Promise.resolve(null),
+      estimateProfileId && rawGrade
+        ? fetchEstimateCached(
+          { profileId: estimateProfileId, grader: clGrader, grade: rawGrade, qualifierType, autographGrade },
+          callOpts,
+        )
+        : Promise.resolve(null),
+    ]);
+    if (profileSettled.status === 'fulfilled' && profileSettled.value && typeof profileSettled.value === 'object') {
+      profile = profileSettled.value;
+    }
+    if (estimateSettled.status === 'fulfilled' && estimateSettled.value && typeof estimateSettled.value === 'object') {
+      estimate = estimateSettled.value;
     }
 
     const gradersArr = profile && Array.isArray(profile.graders) ? profile.graders : [];
@@ -546,6 +640,14 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
       : variation;
     const cardName = [subjectWithVar, number ? `#${number}` : ''].filter(Boolean).join(' ').trim();
 
+    const estValue = estimate ? toFinitePositive(estimate.estimatedValue) : null;
+    const estLastPrice = estimate ? toFinitePositive(estimate.lastSalePrice) : null;
+    const estLastDate = estimate ? normalizeSaleDate(estimate.lastSaleDate) : null;
+
+    const clValue = (matchedGrade && matchedGrade.clValue != null) ? matchedGrade.clValue : estValue;
+    const lastSold = (matchedGrade && matchedGrade.lastSold != null) ? matchedGrade.lastSold : estLastPrice;
+    const lastSoldDate = estLastDate || (matchedGrade && matchedGrade.lastSoldDate) || null;
+
     return {
       ok: true,
       grader: cleanGrader,
@@ -564,8 +666,9 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
       qualifierType,
       autographGrade,
       popType,
-      clValue: matchedGrade ? matchedGrade.clValue : null,
-      lastSold: matchedGrade ? matchedGrade.lastSold : null,
+      clValue,
+      lastSold,
+      lastSoldDate,
       pop: matchedGrade ? matchedGrade.pop : null,
       totalPopulation,
       totalGems,
