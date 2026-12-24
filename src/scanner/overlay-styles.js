@@ -145,6 +145,7 @@ export const SCANNER_WORKSPACE_CSS = `
   display: flex;
   align-items: center;
   justify-content: center;
+  touch-action: pan-y;
 }
 .ws-stage[data-fallback="1"] {
   width: 100%;
@@ -258,6 +259,33 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-hint[data-tone="ok"] {
   border-color: rgba(52, 190, 139, 0.65);
   color: #6ee7b7;
+}
+.ws-zoom-pill {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 4;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(11, 14, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f0f6fc;
+  font: 700 12px/1.2 inherit;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+.ws-zoom-pill:hover {
+  background: rgba(20, 25, 34, 0.92);
+  border-color: rgba(255, 255, 255, 0.38);
+}
+.ws-zoom-pill[data-pinching="1"] {
+  border-color: var(--ws-accent);
+  color: var(--ws-accent);
+  transform: scale(1.06);
 }
 .ws-fallback {
   display: flex;

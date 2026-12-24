@@ -266,6 +266,17 @@ export function createScannerWorkspace(options = {}) {
   let torchSupported = false;
   let torchOn = false;
   let torchBusy = false;
+  let zoomSupported = false;
+  let zoomMin = 1;
+  let zoomMax = 1;
+  let zoomStep = 0;
+  let currentZoom = 1;
+  let lastAppliedZoom = 1;
+  let zoomInFlight = false;
+  let pendingZoom = null;
+  let pinchActive = false;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
   let activeVideoTrack = null;
   let activeLookups = 0;
   const lookupQueue = [];
@@ -351,6 +362,13 @@ export function createScannerWorkspace(options = {}) {
   );
 
   const hintPill = el('div', { className: 'ws-hint' }, 'Starting camera…');
+  const zoomPill = el('button', {
+    type: 'button',
+    className: 'ws-zoom-pill',
+    hidden: true,
+    'aria-label': 'Camera zoom 1×. Tap to cycle zoom presets.',
+    title: 'Tap to cycle zoom (or pinch viewfinder)',
+  }, '1×');
   const fallbackBox = el(
     'div',
     { className: 'ws-fallback', hidden: true },
@@ -358,7 +376,7 @@ export function createScannerWorkspace(options = {}) {
     el('div', { className: 'ws-fallback-title' }, 'Live camera unavailable'),
     el('div', { className: 'ws-fallback-sub' }, 'Check browser camera permissions to scan slabs with your live camera.'),
   );
-  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, hintPill, fallbackBox);
+  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, hintPill, zoomPill, fallbackBox);
   const scannerCard = el('div', { className: 'ws-scanner-card' }, stage);
 
   let currentTargetRoi = LIVE_TARGET_ROI;
@@ -498,6 +516,35 @@ export function createScannerWorkspace(options = {}) {
     return [...itemsByKey.values()].reverse();
   }
 
+  function clampZoom(z) {
+    return Math.max(zoomMin, Math.min(zoomMax, z));
+  }
+
+  function snapZoom(z) {
+    const clamped = clampZoom(z);
+    if (zoomStep > 0) {
+      const stepped = zoomMin + Math.round((clamped - zoomMin) / zoomStep) * zoomStep;
+      return Math.round(clampZoom(stepped) * 100) / 100;
+    }
+    return Math.round(clamped * 100) / 100;
+  }
+
+  function formatZoom(z) {
+    const rounded = Math.round(Number(z) * 10) / 10;
+    if (!Number.isFinite(rounded)) return '1×';
+    const str = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    return `${str}×`;
+  }
+
+  function renderZoomState() {
+    zoomPill.hidden = !(cameraActive && zoomSupported);
+    const label = formatZoom(currentZoom);
+    zoomPill.textContent = label;
+    zoomPill.setAttribute('aria-label', `Camera zoom ${label}. Tap to cycle zoom presets.`);
+    if (pinchActive && cameraActive && zoomSupported) zoomPill.setAttribute('data-pinching', '1');
+    else zoomPill.removeAttribute('data-pinching');
+  }
+
   function renderTorchState() {
     torchBtn.hidden = !(cameraActive && torchSupported);
     torchBtn.setAttribute('aria-pressed', torchOn ? 'true' : 'false');
@@ -511,6 +558,7 @@ export function createScannerWorkspace(options = {}) {
     stopCameraBtn.hidden = !cameraActive;
     resumeCameraBtn.hidden = cameraActive;
     renderTorchState();
+    renderZoomState();
     statusPill.textContent = cameraActive
       ? 'Camera Live'
       : (itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : 'Camera Paused');
@@ -1073,6 +1121,15 @@ export function createScannerWorkspace(options = {}) {
     torchOn = false;
     torchBusy = false;
     torchBtn.disabled = false;
+    zoomSupported = false;
+    zoomMin = 1;
+    zoomMax = 1;
+    zoomStep = 0;
+    currentZoom = 1;
+    lastAppliedZoom = 1;
+    pendingZoom = null;
+    pinchActive = false;
+    pinchStartDist = 0;
     if (trackToReset && wasTorchOn && typeof trackToReset.applyConstraints === 'function') {
       try {
         Promise.resolve(trackToReset.applyConstraints({ advanced: [{ torch: false }] })).catch(() => {});
@@ -1099,6 +1156,15 @@ export function createScannerWorkspace(options = {}) {
     torchOn = false;
     torchBusy = false;
     torchBtn.disabled = false;
+    zoomSupported = false;
+    zoomMin = 1;
+    zoomMax = 1;
+    zoomStep = 0;
+    currentZoom = 1;
+    lastAppliedZoom = 1;
+    pendingZoom = null;
+    pinchActive = false;
+    pinchStartDist = 0;
     roiMissStreak = 0;
     lastMfsrFrames = 0;
     if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
@@ -1143,6 +1209,30 @@ export function createScannerWorkspace(options = {}) {
       torchBusy = false;
       renderTorchState();
 
+      const zoomCap = caps && caps.zoom && typeof caps.zoom === 'object' ? caps.zoom : null;
+      const minZ = zoomCap ? Number(zoomCap.min) : NaN;
+      const maxZ = zoomCap ? Number(zoomCap.max) : NaN;
+      const stepZ = zoomCap && Number.isFinite(Number(zoomCap.step)) && Number(zoomCap.step) > 0 ? Number(zoomCap.step) : 0;
+      zoomSupported = Boolean(
+        videoTrack
+        && typeof videoTrack.applyConstraints === 'function'
+        && Number.isFinite(minZ)
+        && Number.isFinite(maxZ)
+        && maxZ > minZ,
+      );
+      if (zoomSupported) {
+        zoomMin = minZ;
+        zoomMax = maxZ;
+        zoomStep = stepZ;
+        let settingsZoom = NaN;
+        if (typeof videoTrack.getSettings === 'function') {
+          try { settingsZoom = Number(videoTrack.getSettings()?.zoom); } catch { settingsZoom = NaN; }
+        }
+        currentZoom = snapZoom(Number.isFinite(settingsZoom) ? settingsZoom : 1);
+        lastAppliedZoom = currentZoom;
+      }
+      renderZoomState();
+
       videoEl.srcObject = stream;
       if (typeof videoEl.play === 'function') {
         try { await videoEl.play(); } catch { /* autoplay fallback */ }
@@ -1173,6 +1263,134 @@ export function createScannerWorkspace(options = {}) {
       notes,
     };
   }
+
+  async function flushZoomQueue() {
+    if (zoomInFlight) return;
+    zoomInFlight = true;
+    try {
+      while (pendingZoom !== null && !closed && cameraActive && zoomSupported && activeVideoTrack) {
+        const target = pendingZoom;
+        pendingZoom = null;
+        const track = activeVideoTrack;
+        if (Math.abs(target - lastAppliedZoom) < 0.005) continue;
+        const prevApplied = lastAppliedZoom;
+        try {
+          await track.applyConstraints({ advanced: [{ zoom: target }] });
+          if (closed || !cameraActive || activeVideoTrack !== track) break;
+          lastAppliedZoom = target;
+          if (Math.abs(target - prevApplied) >= 0.02) {
+            roiMissStreak = 0;
+            lastMfsrFrames = 0;
+            if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
+          }
+        } catch {
+          if (!closed && cameraActive && activeVideoTrack === track && pendingZoom === null) {
+            currentZoom = lastAppliedZoom;
+            renderZoomState();
+          }
+        }
+      }
+    } finally {
+      pendingZoom = null;
+      zoomInFlight = false;
+    }
+  }
+
+  function queueZoom(rawTarget) {
+    if (closed || !cameraActive || !zoomSupported || !activeVideoTrack) return;
+    const next = snapZoom(rawTarget);
+    if (Math.abs(next - currentZoom) < 0.005 && pendingZoom === null) return;
+    currentZoom = next;
+    renderZoomState();
+    pendingZoom = next;
+    if (!zoomInFlight) flushZoomQueue();
+  }
+
+  function getTouchDist(touches) {
+    if (!touches || touches.length < 2) return 0;
+    const dx = (touches[1].clientX || 0) - (touches[0].clientX || 0);
+    const dy = (touches[1].clientY || 0) - (touches[0].clientY || 0);
+    return Math.hypot(dx, dy);
+  }
+
+  function onStageTouchStart(e) {
+    if (closed || !cameraActive || !zoomSupported) return;
+    if (e.touches && e.touches.length === 2) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      const dist = getTouchDist(e.touches);
+      if (dist > 0) {
+        pinchActive = true;
+        pinchStartDist = dist;
+        pinchStartZoom = currentZoom;
+        renderZoomState();
+      }
+    }
+  }
+
+  function onStageTouchMove(e) {
+    if (closed || !cameraActive || !zoomSupported) return;
+    if (e.touches && e.touches.length === 2) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      const dist = getTouchDist(e.touches);
+      if (!pinchActive || pinchStartDist <= 0) {
+        if (dist > 0) {
+          pinchActive = true;
+          pinchStartDist = dist;
+          pinchStartZoom = currentZoom;
+          renderZoomState();
+        }
+        return;
+      }
+      if (dist > 0) {
+        queueZoom(pinchStartZoom * (dist / pinchStartDist));
+      }
+    }
+  }
+
+  function onStageTouchEnd(e) {
+    if (!e.touches || e.touches.length < 2) {
+      if (pinchActive) {
+        pinchActive = false;
+        pinchStartDist = 0;
+        renderZoomState();
+      }
+    }
+  }
+
+  function onStageGesture(e) {
+    if (!closed && cameraActive && zoomSupported && typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+  }
+
+  function getZoomPresets() {
+    const presets = [1, 2, 3].filter((z) => z >= zoomMin - 1e-6 && z <= zoomMax + 1e-6).map((z) => snapZoom(z));
+    const dedup = [];
+    for (const p of presets) {
+      if (!dedup.some((d) => Math.abs(d - p) < 0.02)) dedup.push(p);
+    }
+    if (!dedup.length) dedup.push(snapZoom(zoomMin));
+    return dedup;
+  }
+
+  stage.addEventListener('touchstart', onStageTouchStart, { passive: false });
+  stage.addEventListener('touchmove', onStageTouchMove, { passive: false });
+  stage.addEventListener('touchend', onStageTouchEnd);
+  stage.addEventListener('touchcancel', onStageTouchEnd);
+  stage.addEventListener('gesturestart', onStageGesture, { passive: false });
+  stage.addEventListener('gesturechange', onStageGesture, { passive: false });
+
+  zoomPill.addEventListener('touchstart', (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+  }, { passive: true });
+  zoomPill.addEventListener('click', (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (closed || !cameraActive || !zoomSupported) return;
+    const presets = getZoomPresets();
+    const matchIdx = presets.findIndex((p) => Math.abs(p - currentZoom) < 0.05);
+    const nextZoom = matchIdx === -1 ? presets[0] : presets[(matchIdx + 1) % presets.length];
+    queueZoom(nextZoom);
+  });
 
   torchBtn.addEventListener('click', async () => {
     if (closed || !cameraActive || !torchSupported || !activeVideoTrack || torchBusy) return;
@@ -1272,6 +1490,12 @@ export function createScannerWorkspace(options = {}) {
     closed = true;
     videoEl.removeEventListener('loadedmetadata', syncVideoAspectRatio);
     videoEl.removeEventListener('resize', syncVideoAspectRatio);
+    stage.removeEventListener('touchstart', onStageTouchStart);
+    stage.removeEventListener('touchmove', onStageTouchMove);
+    stage.removeEventListener('touchend', onStageTouchEnd);
+    stage.removeEventListener('touchcancel', onStageTouchEnd);
+    stage.removeEventListener('gesturestart', onStageGesture);
+    stage.removeEventListener('gesturechange', onStageGesture);
     stopCamera();
     try { bridge.terminate(); } catch { /* ignore */ }
     if (host.parentNode) host.remove();
@@ -1305,6 +1529,8 @@ export function createScannerWorkspace(options = {}) {
       cameraActive,
       torchSupported,
       torchOn,
+      zoomSupported,
+      zoom: currentZoom,
       items: getOrderedItems(),
       lastFrameW,
       lastFrameH,

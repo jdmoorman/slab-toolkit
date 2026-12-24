@@ -58,11 +58,14 @@ class MockFile {
 function makeFakeBridge(scanImpl = async () => ({ detections: [], candidateLabels: [] })) {
   let terminated = 0;
   let warmed = 0;
+  let mfsrResets = 0;
   return {
     get terminated() { return terminated; },
     get warmed() { return warmed; },
+    get mfsrResets() { return mfsrResets; },
     warm: async () => { warmed++; return 'main'; },
     scan: scanImpl,
+    resetMfsr: () => { mfsrResets++; },
     terminate: () => { terminated++; },
     isWorkerActive: () => false,
   };
@@ -814,6 +817,183 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
         { type: 'apply', constraints: { advanced: [{ torch: false }] } },
         { type: 'stop' },
       ]);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('supports native pinch-to-zoom with coalesced constraints, MFSR reset, preset pill cycling, and listener cleanup', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+    assert.match(SCANNER_WORKSPACE_CSS, /\.ws-stage\s*\{[^}]*touch-action:\s*pan-y;/);
+
+    // 1. Zoom pill stays hidden when track has no zoom capability
+    const wsNoZoom = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: async () => {
+        const track = { getCapabilities: () => ({ torch: false }), applyConstraints: async () => {}, stop: () => {} };
+        return { getTracks: () => [track], getVideoTracks: () => [track] };
+      },
+    });
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      const pill = wsNoZoom.shadowRoot.querySelector('.ws-zoom-pill');
+      assert.ok(pill);
+      assert.equal(pill.hidden, true);
+      assert.equal(wsNoZoom.getState().zoomSupported, false);
+    } finally {
+      wsNoZoom.close();
+    }
+
+    // 2. Supported zoom capability enables pinch-to-zoom, coalesced applyConstraints, MFSR reset, and pill preset cycling
+    const appliedZooms = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let resolveDeferred = null;
+    const track = {
+      getCapabilities: () => ({ zoom: { min: 0.5, max: 10, step: 0.1 } }),
+      getSettings: () => ({ zoom: 1 }),
+      applyConstraints: async (constraints) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const z = constraints?.advanced?.[0]?.zoom;
+        appliedZooms.push(z);
+        if (resolveDeferred === 'defer') {
+          await new Promise((r) => { resolveDeferred = r; });
+        }
+        inFlight--;
+      },
+      stop: () => {},
+    };
+    const bridge = makeFakeBridge();
+    const ws = createScannerWorkspace({
+      mountContainer: content,
+      bridge,
+      getUserMedia: async () => ({ getTracks: () => [track], getVideoTracks: () => [track] }),
+    });
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const stage = ws.shadowRoot.querySelector('.ws-stage');
+      const pill = ws.shadowRoot.querySelector('.ws-zoom-pill');
+      assert.equal(pill.hidden, false);
+      assert.equal(pill.textContent, '1×');
+      assert.equal(ws.getState().zoomSupported, true);
+      assert.equal(ws.getState().zoom, 1);
+
+      const resetsBefore = bridge.mfsrResets;
+      const makeTouchEv = (type, p1, p2) => {
+        let prevented = 0;
+        return {
+          type,
+          touches: p2 ? [p1, p2] : (p1 ? [p1] : []),
+          preventDefault() {
+            prevented++;
+            this.defaultPrevented = true;
+          },
+          get preventedCount() { return prevented; },
+        };
+      };
+
+      // Safari gesture events prevented
+      const gStart = makeTouchEv('gesturestart');
+      stage.dispatchEvent(gStart);
+      assert.equal(gStart.preventedCount, 1);
+
+      // 2-finger pinch start (dist = 100)
+      const tStart = makeTouchEv('touchstart', { clientX: 0, clientY: 0 }, { clientX: 100, clientY: 0 });
+      stage.dispatchEvent(tStart);
+      assert.equal(tStart.preventedCount, 1);
+      assert.equal(pill.getAttribute('data-pinching'), '1');
+
+      // Coalesced rapid touchmoves while first applyConstraints is pending:
+      // Move 1 -> 1.4x (starts in-flight); Move 2 -> 1.8x; Move 3 -> 2.3x (coalesced to latest!)
+      resolveDeferred = 'defer';
+      const tMove1 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 140, clientY: 0 });
+      const tMove2 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 180, clientY: 0 });
+      const tMove3 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 230, clientY: 0 });
+      stage.dispatchEvent(tMove1);
+      stage.dispatchEvent(tMove2);
+      stage.dispatchEvent(tMove3);
+      assert.equal(tMove1.preventedCount, 1);
+      assert.deepEqual(appliedZooms, [1.4], 'should not overlap applyConstraints while first is in flight');
+      assert.equal(pill.textContent, '2.3×');
+
+      // Resolve deferred first call -> queue drains latest pendingZoom (2.3)
+      const wake = resolveDeferred;
+      resolveDeferred = null;
+      wake();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(maxInFlight, 1);
+      assert.deepEqual(appliedZooms, [1.4, 2.3]);
+      assert.equal(ws.getState().zoom, 2.3);
+      assert.ok(bridge.mfsrResets >= resetsBefore + 2, 'zoom changes should reset MFSR');
+
+      // Clamping upper & lower bounds
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 3000, clientY: 0 }));
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 10);
+      assert.equal(pill.textContent, '10×');
+
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 10, clientY: 0 }));
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 0.5);
+      assert.equal(pill.textContent, '0.5×');
+
+      // Pinch end clears data-pinching; 1-finger transition does not jump
+      stage.dispatchEvent(makeTouchEv('touchend', { clientX: 0, clientY: 0 }));
+      assert.equal(pill.hasAttribute('data-pinching'), false);
+      assert.equal(ws.getState().zoom, 0.5);
+
+      // Zoom to custom 1.6x, then tap pill -> snaps back to 1×, then cycles 1× -> 2× -> 3× -> 1×
+      stage.dispatchEvent(makeTouchEv('touchstart', { clientX: 0, clientY: 0 }, { clientX: 100, clientY: 0 }));
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 320, clientY: 0 }));
+      stage.dispatchEvent(makeTouchEv('touchend'));
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 1.6);
+
+      pill.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 1);
+      assert.equal(pill.textContent, '1×');
+
+      pill.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 2);
+      assert.equal(pill.textContent, '2×');
+
+      pill.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 3);
+      assert.equal(pill.textContent, '3×');
+
+      pill.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().zoom, 1);
+      assert.equal(pill.textContent, '1×');
+
+      // stopCamera hides pill; close removes stage touch/gesture listeners
+      ws.stopCamera();
+      assert.equal(pill.hidden, true);
+      assert.equal(ws.getState().zoomSupported, false);
+
+      ws.close();
+      for (const evt of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'gesturestart', 'gesturechange']) {
+        assert.equal((stage._listeners.get(evt) || []).length, 0, `${evt} listener should be removed on close()`);
+      }
     } finally {
       ws.close();
     }
