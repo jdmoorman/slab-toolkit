@@ -365,6 +365,14 @@ export const SCANNER_WORKSPACE_CSS = `
   color: var(--ws-fg);
   background: var(--ws-surface);
 }
+.ws-btn-torch[data-active="1"] {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--ws-warn-fg);
+}
+.ws-btn-torch[data-active="1"]:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+}
 .ws-summary-card {
   background: var(--ws-card);
   border: 1px solid var(--ws-border);

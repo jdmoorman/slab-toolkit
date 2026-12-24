@@ -109,6 +109,14 @@ function makeCloseIcon(size = 16) {
   ], size);
 }
 
+function makeFlashlightIcon() {
+  return makeIcon([
+    ['path', { d: 'M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z' }],
+    ['line', { x1: '6', x2: '18', y1: '6', y2: '6' }],
+    ['line', { x1: '12', x2: '12', y1: '12', y2: '12' }],
+  ], 15);
+}
+
 /** Returns `{ ok, clGrader }` indicating whether Card Ladder accepts this grader + cert format. */
 export function checkCardLadderSupport(grader, cert) {
   const clGrader = cardLadderCertGrader(grader);
@@ -255,6 +263,10 @@ export function createScannerWorkspace(options = {}) {
   let lastFrameW = 0;
   let lastFrameH = 0;
   let lastAspectRatio = 0;
+  let torchSupported = false;
+  let torchOn = false;
+  let torchBusy = false;
+  let activeVideoTrack = null;
   let activeLookups = 0;
   const lookupQueue = [];
   const expandedKeys = new Set();
@@ -278,6 +290,14 @@ export function createScannerWorkspace(options = {}) {
 
   // Header
   const statusPill = el('span', { className: 'ws-status-pill' }, cameraActive ? 'Camera Live' : 'Camera Paused');
+  const torchBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-torch',
+    hidden: true,
+    'aria-pressed': 'false',
+    'aria-label': 'Turn flashlight on',
+    title: 'Toggle camera flashlight',
+  }, makeFlashlightIcon(), 'Torch');
   const stopCameraBtn = el('button', {
     type: 'button',
     className: 'ws-btn ws-btn-stop',
@@ -306,7 +326,7 @@ export function createScannerWorkspace(options = {}) {
       el('h1', { className: 'ws-title' }, 'Scan Slabs'),
       statusPill,
     ),
-    el('div', { className: 'ws-header-actions' }, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn),
+    el('div', { className: 'ws-header-actions' }, torchBtn, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn),
   );
 
   // Viewfinder card
@@ -478,10 +498,19 @@ export function createScannerWorkspace(options = {}) {
     return [...itemsByKey.values()].reverse();
   }
 
+  function renderTorchState() {
+    torchBtn.hidden = !(cameraActive && torchSupported);
+    torchBtn.setAttribute('aria-pressed', torchOn ? 'true' : 'false');
+    torchBtn.setAttribute('aria-label', torchOn ? 'Turn flashlight off' : 'Turn flashlight on');
+    if (torchOn) torchBtn.setAttribute('data-active', '1');
+    else torchBtn.removeAttribute('data-active');
+  }
+
   function renderCameraUiState() {
     scannerCard.hidden = !cameraActive;
     stopCameraBtn.hidden = !cameraActive;
     resumeCameraBtn.hidden = cameraActive;
+    renderTorchState();
     statusPill.textContent = cameraActive
       ? 'Camera Live'
       : (itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : 'Camera Paused');
@@ -1019,6 +1048,18 @@ export function createScannerWorkspace(options = {}) {
       clearInterval(scanTimer);
       scanTimer = null;
     }
+    const trackToReset = activeVideoTrack;
+    const wasTorchOn = torchOn;
+    activeVideoTrack = null;
+    torchSupported = false;
+    torchOn = false;
+    torchBusy = false;
+    torchBtn.disabled = false;
+    if (trackToReset && wasTorchOn && typeof trackToReset.applyConstraints === 'function') {
+      try {
+        Promise.resolve(trackToReset.applyConstraints({ advanced: [{ torch: false }] })).catch(() => {});
+      } catch { /* ignore */ }
+    }
     if (stream) {
       const tracks = typeof stream.getTracks === 'function' ? stream.getTracks() : [];
       for (const track of tracks) {
@@ -1035,6 +1076,11 @@ export function createScannerWorkspace(options = {}) {
   async function startCamera() {
     if (closed) return;
     cameraActive = true;
+    activeVideoTrack = null;
+    torchSupported = false;
+    torchOn = false;
+    torchBusy = false;
+    torchBtn.disabled = false;
     renderCameraUiState();
     stage.removeAttribute('data-fallback');
     videoEl.hidden = false;
@@ -1060,6 +1106,22 @@ export function createScannerWorkspace(options = {}) {
         return;
       }
       stream = mediaStream;
+      const videoTrack = typeof mediaStream.getVideoTracks === 'function' ? mediaStream.getVideoTracks()[0] : null;
+      let caps = null;
+      if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+        try { caps = videoTrack.getCapabilities(); } catch { caps = null; }
+      }
+      activeVideoTrack = videoTrack || null;
+      torchSupported = Boolean(
+        videoTrack
+        && typeof videoTrack.applyConstraints === 'function'
+        && caps
+        && caps.torch,
+      );
+      torchOn = false;
+      torchBusy = false;
+      renderTorchState();
+
       videoEl.srcObject = stream;
       if (typeof videoEl.play === 'function') {
         try { await videoEl.play(); } catch { /* autoplay fallback */ }
@@ -1090,6 +1152,37 @@ export function createScannerWorkspace(options = {}) {
       notes,
     };
   }
+
+  torchBtn.addEventListener('click', async () => {
+    if (closed || !cameraActive || !torchSupported || !activeVideoTrack || torchBusy) return;
+    const prev = torchOn;
+    const next = !prev;
+    const targetTrack = activeVideoTrack;
+    torchBusy = true;
+    torchBtn.disabled = true;
+    torchOn = next;
+    renderTorchState();
+    try {
+      await targetTrack.applyConstraints({ advanced: [{ torch: next }] });
+      if (closed || !cameraActive || activeVideoTrack !== targetTrack) {
+        if (torchOn) {
+          torchOn = false;
+          renderTorchState();
+        }
+        try {
+          await targetTrack.applyConstraints({ advanced: [{ torch: false }] });
+        } catch { /* ignore */ }
+      }
+    } catch {
+      if (!closed && cameraActive && activeVideoTrack === targetTrack) {
+        torchOn = prev;
+        renderTorchState();
+      }
+    } finally {
+      torchBusy = false;
+      torchBtn.disabled = false;
+    }
+  });
 
   stopCameraBtn.addEventListener('click', () => stopCamera());
   resumeCameraBtn.addEventListener('click', () => startCamera());
@@ -1189,6 +1282,8 @@ export function createScannerWorkspace(options = {}) {
     getState: () => ({
       closed,
       cameraActive,
+      torchSupported,
+      torchOn,
       items: getOrderedItems(),
       lastFrameW,
       lastFrameH,

@@ -702,6 +702,122 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       ws.close();
     }
   });
+
+  it('reveals Torch button only when supported, toggles constraints, reverts on error, and resets on stopCamera', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+
+    // 1. Unsupported track (torch: false) keeps Torch hidden
+    const wsUnsupported = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: async () => {
+        const track = { getCapabilities: () => ({ torch: false }), applyConstraints: async () => {}, stop: () => {} };
+        return { getTracks: () => [track], getVideoTracks: () => [track] };
+      },
+    });
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      const torchBtn = wsUnsupported.shadowRoot.querySelector('.ws-btn-torch');
+      assert.ok(torchBtn, 'torch button should exist in header');
+      assert.equal(torchBtn.hidden, true);
+      assert.equal(wsUnsupported.getState().torchSupported, false);
+    } finally {
+      wsUnsupported.close();
+    }
+
+    // 2. Supported track reveals Torch, toggles cleanly, guards concurrent clicks, reverts on error, and turns off before stop()
+    const events = [];
+    let rejectNext = false;
+    let resolvePending = null;
+    const track = {
+      getCapabilities: () => ({ torch: true }),
+      applyConstraints: (constraints) => {
+        events.push({ type: 'apply', constraints });
+        if (rejectNext) {
+          rejectNext = false;
+          return Promise.reject(new Error('Hardware busy'));
+        }
+        if (resolvePending === 'defer') {
+          return new Promise((r) => { resolvePending = r; });
+        }
+        return Promise.resolve();
+      },
+      stop: () => { events.push({ type: 'stop' }); },
+    };
+
+    const ws = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: async () => ({ getTracks: () => [track], getVideoTracks: () => [track] }),
+    });
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const torchBtn = ws.shadowRoot.querySelector('.ws-btn-torch');
+      assert.equal(torchBtn.hidden, false);
+      assert.equal(torchBtn.getAttribute('aria-pressed'), 'false');
+      assert.equal(torchBtn.hasAttribute('data-active'), false);
+      assert.equal(ws.getState().torchSupported, true);
+      assert.equal(ws.getState().torchOn, false);
+
+      // Toggle ON (with concurrent click guard while applyConstraints is pending)
+      resolvePending = 'defer';
+      torchBtn.click();
+      assert.equal(torchBtn.disabled, true);
+      torchBtn.click(); // ignored while in-flight
+      assert.equal(events.length, 1);
+      assert.deepEqual(events[0], { type: 'apply', constraints: { advanced: [{ torch: true }] } });
+      resolvePending();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(torchBtn.disabled, false);
+      assert.equal(torchBtn.getAttribute('aria-pressed'), 'true');
+      assert.equal(torchBtn.getAttribute('data-active'), '1');
+      assert.equal(ws.getState().torchOn, true);
+
+      // Toggle OFF
+      torchBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.deepEqual(events[1], { type: 'apply', constraints: { advanced: [{ torch: false }] } });
+      assert.equal(torchBtn.getAttribute('aria-pressed'), 'false');
+      assert.equal(torchBtn.hasAttribute('data-active'), false);
+      assert.equal(ws.getState().torchOn, false);
+
+      // Rejection reverts state gracefully
+      rejectNext = true;
+      torchBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(torchBtn.getAttribute('aria-pressed'), 'false');
+      assert.equal(torchBtn.hasAttribute('data-active'), false);
+      assert.equal(ws.getState().torchOn, false);
+
+      // Turn ON, then Stop Camera -> applies torch:false BEFORE stop() and hides button
+      torchBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(ws.getState().torchOn, true);
+
+      const evStart = events.length;
+      ws.stopCamera();
+      assert.equal(torchBtn.hidden, true);
+      assert.equal(torchBtn.getAttribute('aria-pressed'), 'false');
+      assert.equal(torchBtn.hasAttribute('data-active'), false);
+      assert.equal(ws.getState().torchOn, false);
+      assert.equal(ws.getState().torchSupported, false);
+      assert.deepEqual(events.slice(evStart), [
+        { type: 'apply', constraints: { advanced: [{ torch: false }] } },
+        { type: 'stop' },
+      ]);
+    } finally {
+      ws.close();
+    }
+  });
 });
 
 describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to Collection & pure-DOM Cert CSV upload', () => {

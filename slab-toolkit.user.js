@@ -9612,6 +9612,14 @@ ${preamble}
   color: var(--ws-fg);
   background: var(--ws-surface);
 }
+.ws-btn-torch[data-active="1"] {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--ws-warn-fg);
+}
+.ws-btn-torch[data-active="1"]:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.28);
+}
 .ws-summary-card {
   background: var(--ws-card);
   border: 1px solid var(--ws-border);
@@ -10793,6 +10801,13 @@ ${preamble}
       ["path", { d: "m6 6 12 12" }]
     ], size);
   }
+  function makeFlashlightIcon() {
+    return makeIcon([
+      ["path", { d: "M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z" }],
+      ["line", { x1: "6", x2: "18", y1: "6", y2: "6" }],
+      ["line", { x1: "12", x2: "12", y1: "12", y2: "12" }]
+    ], 15);
+  }
   function checkCardLadderSupport(grader, cert) {
     const clGrader = cardLadderCertGrader(grader);
     if (!clGrader) return { ok: false, clGrader: null };
@@ -10915,6 +10930,10 @@ ${preamble}
     let lastFrameW = 0;
     let lastFrameH = 0;
     let lastAspectRatio = 0;
+    let torchSupported = false;
+    let torchOn = false;
+    let torchBusy = false;
+    let activeVideoTrack = null;
     let activeLookups = 0;
     const lookupQueue = [];
     const expandedKeys = /* @__PURE__ */ new Set();
@@ -10933,6 +10952,14 @@ ${preamble}
     const shadow = host.attachShadow({ mode: "open" });
     const styleNode = el("style", {}, SCANNER_WORKSPACE_CSS);
     const statusPill = el("span", { className: "ws-status-pill" }, cameraActive ? "Camera Live" : "Camera Paused");
+    const torchBtn = el("button", {
+      type: "button",
+      className: "ws-btn ws-btn-torch",
+      hidden: true,
+      "aria-pressed": "false",
+      "aria-label": "Turn flashlight on",
+      title: "Toggle camera flashlight"
+    }, makeFlashlightIcon(), "Torch");
     const stopCameraBtn = el("button", {
       type: "button",
       className: "ws-btn ws-btn-stop",
@@ -10960,7 +10987,7 @@ ${preamble}
         el("h1", { className: "ws-title" }, "Scan Slabs"),
         statusPill
       ),
-      el("div", { className: "ws-header-actions" }, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn)
+      el("div", { className: "ws-header-actions" }, torchBtn, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn)
     );
     const videoEl = el("video", { className: "ws-video", playsinline: "", muted: "", autoplay: "" });
     videoEl.muted = true;
@@ -11110,10 +11137,18 @@ ${preamble}
     function getOrderedItems() {
       return [...itemsByKey.values()].reverse();
     }
+    function renderTorchState() {
+      torchBtn.hidden = !(cameraActive && torchSupported);
+      torchBtn.setAttribute("aria-pressed", torchOn ? "true" : "false");
+      torchBtn.setAttribute("aria-label", torchOn ? "Turn flashlight off" : "Turn flashlight on");
+      if (torchOn) torchBtn.setAttribute("data-active", "1");
+      else torchBtn.removeAttribute("data-active");
+    }
     function renderCameraUiState() {
       scannerCard.hidden = !cameraActive;
       stopCameraBtn.hidden = !cameraActive;
       resumeCameraBtn.hidden = cameraActive;
+      renderTorchState();
       statusPill.textContent = cameraActive ? "Camera Live" : itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : "Camera Paused";
       statusPill.setAttribute("data-state", cameraActive ? "live" : "paused");
     }
@@ -11592,6 +11627,20 @@ ${preamble}
         clearInterval(scanTimer);
         scanTimer = null;
       }
+      const trackToReset = activeVideoTrack;
+      const wasTorchOn = torchOn;
+      activeVideoTrack = null;
+      torchSupported = false;
+      torchOn = false;
+      torchBusy = false;
+      torchBtn.disabled = false;
+      if (trackToReset && wasTorchOn && typeof trackToReset.applyConstraints === "function") {
+        try {
+          Promise.resolve(trackToReset.applyConstraints({ advanced: [{ torch: false }] })).catch(() => {
+          });
+        } catch {
+        }
+      }
       if (stream) {
         const tracks = typeof stream.getTracks === "function" ? stream.getTracks() : [];
         for (const track of tracks) {
@@ -11620,6 +11669,11 @@ ${preamble}
     async function startCamera() {
       if (closed) return;
       cameraActive = true;
+      activeVideoTrack = null;
+      torchSupported = false;
+      torchOn = false;
+      torchBusy = false;
+      torchBtn.disabled = false;
       renderCameraUiState();
       stage.removeAttribute("data-fallback");
       videoEl.hidden = false;
@@ -11648,6 +11702,22 @@ ${preamble}
           return;
         }
         stream = mediaStream;
+        const videoTrack = typeof mediaStream.getVideoTracks === "function" ? mediaStream.getVideoTracks()[0] : null;
+        let caps = null;
+        if (videoTrack && typeof videoTrack.getCapabilities === "function") {
+          try {
+            caps = videoTrack.getCapabilities();
+          } catch {
+            caps = null;
+          }
+        }
+        activeVideoTrack = videoTrack || null;
+        torchSupported = Boolean(
+          videoTrack && typeof videoTrack.applyConstraints === "function" && caps && caps.torch
+        );
+        torchOn = false;
+        torchBusy = false;
+        renderTorchState();
         videoEl.srcObject = stream;
         if (typeof videoEl.play === "function") {
           try {
@@ -11680,6 +11750,37 @@ ${preamble}
         notes
       };
     }
+    torchBtn.addEventListener("click", async () => {
+      if (closed || !cameraActive || !torchSupported || !activeVideoTrack || torchBusy) return;
+      const prev = torchOn;
+      const next = !prev;
+      const targetTrack = activeVideoTrack;
+      torchBusy = true;
+      torchBtn.disabled = true;
+      torchOn = next;
+      renderTorchState();
+      try {
+        await targetTrack.applyConstraints({ advanced: [{ torch: next }] });
+        if (closed || !cameraActive || activeVideoTrack !== targetTrack) {
+          if (torchOn) {
+            torchOn = false;
+            renderTorchState();
+          }
+          try {
+            await targetTrack.applyConstraints({ advanced: [{ torch: false }] });
+          } catch {
+          }
+        }
+      } catch {
+        if (!closed && cameraActive && activeVideoTrack === targetTrack) {
+          torchOn = prev;
+          renderTorchState();
+        }
+      } finally {
+        torchBusy = false;
+        torchBtn.disabled = false;
+      }
+    });
     stopCameraBtn.addEventListener("click", () => stopCamera());
     resumeCameraBtn.addEventListener("click", () => startCamera());
     closeWorkspaceBtn.addEventListener("click", () => close());
@@ -11773,6 +11874,8 @@ ${preamble}
       getState: () => ({
         closed,
         cameraActive,
+        torchSupported,
+        torchOn,
         items: getOrderedItems(),
         lastFrameW,
         lastFrameH,
