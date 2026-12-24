@@ -33,6 +33,7 @@ import {
   SGC_CERT_URL_RE,
   parseScannerBarcode,
 } from './graders.js';
+import { createMfsrEngine } from './mfsr.js';
 
 export const MULTI_SLAB_ZX_OPTIONS = /* @__PURE__ */ Object.freeze({
   formats: ['Code128', 'ITF', 'Code39', 'QRCode'],
@@ -92,12 +93,13 @@ function defaultCertUrl(grader, cert) {
 /**
  * Self-contained multi-slab scanner factory.
  * Must contain zero references to module-scope bindings so it can be serialized
- * directly into a Blob Web Worker alongside `createImageKernels` and `parseScannerBarcode`.
+ * directly into a Blob Web Worker alongside `createImageKernels`, `createMfsrEngine`, and `parseScannerBarcode`.
  */
 export function createMultiSlabScannerRaw(env) {
   const {
     drawRegion,
     createKernels,
+    createMfsr,
     parseBarcode: parseCode,
     certUrl,
     yieldDecode: yieldStep = () => Promise.resolve(),
@@ -105,6 +107,8 @@ export function createMultiSlabScannerRaw(env) {
 
   const kernels = createKernels(drawRegion);
   const { grab, lanczosGray, redChannel, unsharp1D, invGamma } = kernels;
+  const mfsr = typeof createMfsr === 'function' ? createMfsr() : null;
+  const mfsrSession = mfsr ? mfsr.createRoiMfsrSession() : null;
 
   const DEFAULT_ALLOWED = {
     PSA: true,
@@ -562,6 +566,8 @@ export function createMultiSlabScannerRaw(env) {
         maxNumberOfSymbols: 12,
       };
 
+      const deepRoiPass = opts.runFullFrame !== false;
+
       // 0.1 Native ROI crop (instant fast path when crisp)
       const roiNativeRes = await dec.readDetailed(roiImg, roiBaseOpts);
       for (const r of roiNativeRes) {
@@ -569,12 +575,13 @@ export function createMultiSlabScannerRaw(env) {
         if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
       }
       if (hasNewHit()) {
+        if (mfsrSession) mfsrSession.reset();
         return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
       }
 
-      // 0.2 Red-channel ROI crop (cuts PSA red label glare)
+      // 0.2 Red-channel ROI crop (cuts PSA red label glare; run on deep/periodic ROI frames to preserve fast MFSR cadence)
       let roiRed = null;
-      if (allowed.PSA && !isCancelled()) {
+      if (deepRoiPass && allowed.PSA && !isCancelled()) {
         roiRed = redChannel(roiImg);
         const roiRedRes = await dec.readDetailed(roiRed, roiBaseOpts);
         for (const r of roiRedRes) {
@@ -582,12 +589,13 @@ export function createMultiSlabScannerRaw(env) {
           if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
         }
         if (hasNewHit()) {
+          if (mfsrSession) mfsrSession.reset();
           return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
         }
       }
 
-      // 0.3 White quiet-zone padded + unsharp1D + gammaContrast(0.5) ROI crop
-      if (!isCancelled()) {
+      // 0.3 White quiet-zone padded + unsharp1D + gammaContrast(0.5) ROI crop (deep/periodic ROI frames)
+      if (deepRoiPass && !isCancelled()) {
         const roiPadX = 24;
         const roiPadY = 8;
         const roiChan = allowed.PSA ? (roiRed || redChannel(roiImg)) : roiImg;
@@ -606,13 +614,14 @@ export function createMultiSlabScannerRaw(env) {
             if (parsed) recordHit(parsed, r.format, r.position, offX, offY, rScaleX, rScaleY);
           }
           if (hasNewHit()) {
+            if (mfsrSession) mfsrSession.reset();
             return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
           }
         }
       }
 
-      // 0.4 Targeted candidate-label detection inside ROI + 2x Lanczos + unsharp1D
-      if (!isCancelled()) {
+      // 0.4 Targeted candidate-label detection inside ROI + 2x Lanczos + unsharp1D (deep/periodic ROI frames)
+      if (deepRoiPass && !isCancelled()) {
         const roiRawLabels = detectCandidateLabels(roiImg, allowed);
         const roiLabels = roiRawLabels.map((l) => ({
           x: Math.round(rx + l.x / rScaleX),
@@ -664,6 +673,7 @@ export function createMultiSlabScannerRaw(env) {
                 if (parsed) recordHit(parsed, r.format, r.position, cropRect.x - padX, cropRect.y - padY, scale, scale, lbl);
               }
               if (hasNewHit()) {
+                if (mfsrSession) mfsrSession.reset();
                 return { detections: [...hitsByKey.values()], candidateLabels: roiLabels, roiHit: true };
               }
             }
@@ -671,8 +681,122 @@ export function createMultiSlabScannerRaw(env) {
         }
       }
 
-      // 0.5 TAG frosted-QR invGamma inside ROI
-      if (allowed.TAG && !isCancelled()) {
+      // 0.45 Auto-located single-frame 1D Richardson-Lucy deconvolution + rolling-burst MFSR (1D-IBP 3x & compact 2D-IBP 2x)
+      const oneDFormats = uniqueFormats.filter((f) => f !== 'QRCode');
+      if (mfsr && oneDFormats.length && !isCancelled() && roiImg.width >= 64 && roiImg.height >= 20) {
+        const roiGray = mfsr.rgbaToGrayLuma(roiImg, false);
+        const locatedCands = mfsr.locateBarcodePatchInRoi(roiGray, roiImg.width, roiImg.height, 3);
+        const rlDecodeOpts = {
+          formats: oneDFormats,
+          tryHarder: true,
+          tryRotate: false,
+          tryInvert: false,
+          tryDownscale: false,
+          minLineCount: 2,
+          maxNumberOfSymbols: 6,
+        };
+
+        // 0.45a Single-frame 1D Richardson-Lucy recovery (~4-6 ms, instant boost at medium distance)
+        for (const cand of locatedCands) {
+          if (isCancelled()) break;
+          const bb = cand.barBox;
+          const s1d = bb.w < 240 ? 3 : 2;
+          const prof = mfsr.buildSingleFrame1DRlProfile(roiGray, roiImg.width, roiImg.height, bb, s1d);
+          const padX = Math.max(24, Math.round(prof.length * 0.08));
+          const padY = 8;
+          const offX = rx + (bb.x - padX / s1d) / rScaleX;
+          const offY = ry + bb.y / rScaleY;
+          for (const th of [null, 124, 140]) {
+            const stripImg = mfsr.profile1DToImageData(prof, 40, padX, padY, th);
+            const res = await dec.readDetailed(stripImg, {
+              ...rlDecodeOpts,
+              binarizer: th == null ? 'LocalAverage' : 'FixedThreshold',
+            });
+            for (const r of res) {
+              const parsed = parseCode(r.text, r.format, allowed);
+              if (parsed) recordHit(parsed, r.format, r.position, offX, offY, s1d * rScaleX, rScaleY);
+            }
+            if (hasNewHit()) {
+              if (mfsrSession) mfsrSession.reset();
+              return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true, rlHit: true };
+            }
+          }
+        }
+
+        // 0.45b Rolling-burst MFSR fusion (once >= 4 steady frames are aligned, up to 8)
+        if (mfsrSession && opts.enableMfsr !== false && !isCancelled()) {
+          mfsrSession.pushFrame({
+            gray: roiGray,
+            w: roiImg.width,
+            h: roiImg.height,
+            rx,
+            ry,
+            cand: locatedCands[0] || null,
+            cands: locatedCands,
+          });
+          if (mfsrSession.size() >= mfsrSession.minFrames) {
+            for (let cIdx = 0; cIdx < 2 && !isCancelled(); cIdx++) {
+              const burst = mfsrSession.buildAlignedBurst(cIdx === 0 ? (locatedCands[0] || null) : null, cIdx);
+              if (!burst) continue;
+              const bb = burst.cand.barBox;
+              const refW = burst.ref.w;
+              const refH = burst.ref.h;
+
+              // Fast 2D Barcode IBP (2x) + 1D-RL (~12-20 ms; preserves multi-scanline voting for zxing-wasm)
+              if (bb.w <= 320 && bb.h <= 64) {
+                const fused2d = mfsr.fuse2DBarcodeIbp(burst.aligned, refW, refH, bb, 2);
+                const padX2d = Math.max(24, Math.round(fused2d.width * 0.08));
+                const padY2d = 10;
+                const offX2d = rx + (bb.x - padX2d / 2) / rScaleX;
+                const offY2d = ry + (bb.y - padY2d / 2) / rScaleY;
+                for (const th of [null, 116, 132]) {
+                  const img2d = mfsr.toPaddedBarcodeImageData(fused2d.data, fused2d.width, fused2d.height, padX2d, padY2d, th);
+                  const res = await dec.readDetailed(img2d, {
+                    ...rlDecodeOpts,
+                    binarizer: th == null ? 'LocalAverage' : 'FixedThreshold',
+                  });
+                  for (const r of res) {
+                    const parsed = parseCode(r.text, r.format, allowed);
+                    if (parsed) recordHit(parsed, r.format, r.position, offX2d, offY2d, 2 * rScaleX, 2 * rScaleY);
+                  }
+                  if (hasNewHit()) {
+                    mfsrSession.reset();
+                    return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true, mfsrHit: true };
+                  }
+                }
+              }
+
+              // Fast 1D Barcode IBP (3x) + 1D-RL secondary pass (~5 ms, helps very narrow/noisy bars)
+              if (!isCancelled() && cIdx === 0) {
+                const s1d = bb.w < 260 ? 3 : 2;
+                const profMfsr = mfsr.fuse1DBarcodeIbp(burst.aligned, refW, refH, bb, s1d);
+                const padX1d = Math.max(24, Math.round(profMfsr.length * 0.08));
+                const padY1d = 8;
+                const offX1d = rx + (bb.x - padX1d / s1d) / rScaleX;
+                const offY1d = ry + bb.y / rScaleY;
+                for (const th of [null, 124, 140]) {
+                  const stripImg = mfsr.profile1DToImageData(profMfsr, 44, padX1d, padY1d, th);
+                  const res = await dec.readDetailed(stripImg, {
+                    ...rlDecodeOpts,
+                    binarizer: th == null ? 'LocalAverage' : 'FixedThreshold',
+                  });
+                  for (const r of res) {
+                    const parsed = parseCode(r.text, r.format, allowed);
+                    if (parsed) recordHit(parsed, r.format, r.position, offX1d, offY1d, s1d * rScaleX, rScaleY);
+                  }
+                  if (hasNewHit()) {
+                    mfsrSession.reset();
+                    return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true, mfsrHit: true };
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 0.5 TAG frosted-QR invGamma inside ROI (deep/periodic ROI frames)
+      if (deepRoiPass && allowed.TAG && !isCancelled()) {
         const tagScale = rw < 900 ? 2 : 1;
         const tagUp = tagScale > 1 ? grab(src, { x: rx, y: ry, w: rw, h: rh }, tagScale, true) : roiImg;
         const tScaleX = tagUp.width / rw;
@@ -693,9 +817,20 @@ export function createMultiSlabScannerRaw(env) {
             if (parsed) recordHit(parsed, r.format, r.position, rx, ry, tScaleX, tScaleY);
           }
           if (hasNewHit()) {
+            if (mfsrSession) mfsrSession.reset();
             return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true };
           }
         }
+      }
+
+      // Fast-cadence live ROI mode: skip slow Pass 1-3 full-frame sweep when caller requests ROI-only frame
+      if (opts.runFullFrame === false) {
+        return {
+          detections: [...hitsByKey.values()],
+          candidateLabels,
+          roiHit: false,
+          mfsrFrames: mfsrSession ? mfsrSession.size() : 0,
+        };
       }
       await yieldStep();
     }
@@ -888,13 +1023,16 @@ export function createMultiSlabScannerRaw(env) {
     detectCandidateLabels,
     estimateSlabBox,
     scanMultiSlabCanvas,
+    resetMfsr: () => { if (mfsrSession) mfsrSession.reset(); },
+    getMfsrBufferSize: () => (mfsrSession ? mfsrSession.size() : 0),
   };
 }
 
-/** Convenience factory pre-wired with `createImageKernels` and `parseScannerBarcode`. */
+/** Convenience factory pre-wired with `createImageKernels`, `createMfsrEngine`, and `parseScannerBarcode`. */
 export function createMultiSlabScanner(env = {}) {
   return createMultiSlabScannerRaw({
     createKernels: createImageKernels,
+    createMfsr: createMfsrEngine,
     parseBarcode: parseScannerBarcode,
     certUrl: defaultCertUrl,
     yieldDecode: () => Promise.resolve(),
@@ -939,7 +1077,7 @@ export function estimateSlabBox(grader, barcodeBox, labelBox, W, H) {
 // Dedicated Blob Web Worker builder & bridge (reusing src/barcode/worker.js infra)
 // ---------------------------------------------------------------------------
 export function buildMultiSlabWorkerScript(zxingJsCode) {
-  const workerMain = (createScannerFn, createKernelsFn, parseCodeFn) => {
+  const workerMain = (createScannerFn, createKernelsFn, createMfsrFn, parseCodeFn) => {
     let owork = null;
     let owctx = null;
     let hasOffscreen2d = false;
@@ -1018,6 +1156,7 @@ export function buildMultiSlabWorkerScript(zxingJsCode) {
     const scanner = createScannerFn({
       drawRegion: drawRegionWorker,
       createKernels: createKernelsFn,
+      createMfsr: createMfsrFn,
       parseBarcode: parseCodeFn,
       yieldDecode: () => Promise.resolve(),
     });
@@ -1053,6 +1192,12 @@ export function buildMultiSlabWorkerScript(zxingJsCode) {
         });
         return;
       }
+      if (msg.type === 'resetMfsr') {
+        jobChain = jobChain.then(() => {
+          if (scanner && typeof scanner.resetMfsr === 'function') scanner.resetMfsr();
+        });
+        return;
+      }
       if (msg.type === 'scan') {
         jobChain = jobChain.then(async () => {
           try {
@@ -1065,6 +1210,9 @@ export function buildMultiSlabWorkerScript(zxingJsCode) {
               detections: res.detections,
               candidateLabels: res.candidateLabels,
               roiHit: Boolean(res.roiHit),
+              mfsrHit: Boolean(res.mfsrHit),
+              rlHit: Boolean(res.rlHit),
+              mfsrFrames: typeof res.mfsrFrames === 'number' ? res.mfsrFrames : 0,
             });
           } catch (err) {
             self.postMessage({ type: 'error', id: msg.id, message: (err && err.message) || String(err) });
@@ -1089,10 +1237,11 @@ export function buildMultiSlabWorkerScript(zxingJsCode) {
     `const parseBarcode = (${parseBarcode.toString()});`,
     `const __parseScannerBarcode = (${parseScannerBarcode.toString()});`,
     `const __createImageKernels = (${createImageKernels.toString()});`,
+    `const __createMfsrEngine = (${createMfsrEngine.toString()});`,
     `const __createMultiSlabScanner = (${createMultiSlabScannerRaw.toString()});`,
   ].join('\n');
 
-  return `${zxingJsCode}\n;(() => {\n${preamble}\n;(${workerMain.toString()})(__createMultiSlabScanner, __createImageKernels, __parseScannerBarcode);\n})();\n`;
+  return `${zxingJsCode}\n;(() => {\n${preamble}\n;(${workerMain.toString()})(__createMultiSlabScanner, __createImageKernels, __createMfsrEngine, __parseScannerBarcode);\n})();\n`;
 }
 
 function extractRgbaBuffer(src) {
@@ -1158,6 +1307,7 @@ export function createMultiSlabWorkerBridge(options = {}) {
       try { activeWorker.terminate(); } catch { /* ignore */ }
       activeWorker = null;
     }
+    mainScanner.resetMfsr();
     for (const [, entry] of pending) {
       clearTimeout(entry.timer);
       const err = new Error(reason || 'multi-slab worker terminated');
@@ -1166,6 +1316,13 @@ export function createMultiSlabWorkerBridge(options = {}) {
     }
     pending.clear();
     if (reason) log('multi-slab worker disabled, using main-thread fallback:', reason);
+  }
+
+  function resetMfsr() {
+    mainScanner.resetMfsr();
+    if (activeWorker && !workerDisabled) {
+      try { activeWorker.postMessage({ type: 'resetMfsr' }); } catch { /* ignore */ }
+    }
   }
 
   function ensureWorker() {
@@ -1234,6 +1391,9 @@ export function createMultiSlabWorkerBridge(options = {}) {
               detections: d.detections || [],
               candidateLabels: d.candidateLabels || [],
               roiHit: Boolean(d.roiHit),
+              mfsrHit: Boolean(d.mfsrHit),
+              rlHit: Boolean(d.rlHit),
+              mfsrFrames: typeof d.mfsrFrames === 'number' ? d.mfsrFrames : 0,
               backend: 'worker',
             });
           } else {
@@ -1277,6 +1437,8 @@ export function createMultiSlabWorkerBridge(options = {}) {
       detectLabels: Boolean(scanOpts.detectLabels),
       targetRoi: scanOpts.targetRoi || null,
       seenKeys: Array.isArray(scanOpts.seenKeys) ? scanOpts.seenKeys : null,
+      runFullFrame: scanOpts.runFullFrame !== false,
+      enableMfsr: scanOpts.enableMfsr !== false,
     };
     const wc = await ensureWorker().catch(() => null);
     if (wc && activeWorker && !workerDisabled) {
@@ -1311,12 +1473,13 @@ export function createMultiSlabWorkerBridge(options = {}) {
         if (isBitmap) throw e; // transferred ImageBitmap cannot be reused
       }
     }
-    return scanOnMainThread(src, scanOpts);
+    return scanOnMainThread(src, opts);
   }
 
   return {
     warm: () => ensureWorker().then((wc) => (wc ? 'worker' : getMainDecoder().then(() => 'main'))),
     scan,
+    resetMfsr,
     terminate: () => {
       workerDisabled = true;
       workerPromise = Promise.resolve(null);
