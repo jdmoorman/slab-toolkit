@@ -9,7 +9,7 @@ import { ensureImageData } from './helpers/mock-dom.mjs';
 import { WASM_SHA256, ZX_OPTIONS, parseBarcode } from '../src/config.js';
 import { createScanPipeline } from '../src/barcode/pipeline.js';
 import { ALL_SCANNER_GRADERS } from '../src/scanner/graders.js';
-import { MULTI_SLAB_ZX_OPTIONS, createMultiSlabScanner } from '../src/scanner/multi-slab.js';
+import { LIVE_TARGET_ROI, MULTI_SLAB_ZX_OPTIONS, createMultiSlabScanner } from '../src/scanner/multi-slab.js';
 
 const ImageDataCtor = ensureImageData();
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -151,7 +151,7 @@ function drawPsaSlab(img, { x, y, w, h, cert, modulePx = 3, barH = 42, quietX = 
   fillRect(img, x + border, y + border, w - border * 2, h - border * 2, 248, 248, 248); // white interior
   const barX = x + border + quietX;
   const barY = y + h - border - barH - 6;
-  return drawCode128(img, cert, barX, barY, barH, modulePx);
+  return { x: barX, y: barY, ...drawCode128(img, cert, barX, barY, barH, modulePx) };
 }
 
 /** Draw a synthetic CGC black-header label + bright silver/white barcode box into `img`. */
@@ -371,5 +371,97 @@ describe('zxing-wasm@3.1.8 real offline WASM end-to-end decoding', () => {
     // Prove scanPsaBarcode rejects leading-zero 9-digit PSA certs cleanly
     const res = await pipeline.scanPsaBarcode(dec, img, img.width, img.height);
     assert.equal(res, null);
+  });
+
+  it('decodes synthetic PSA barcodes inside LIVE_TARGET_ROI via Pass 0 (crisp + tight deep recovery), translates boxes accurately, and early-exits before full-frame bands', async () => {
+    const scanner = createMultiSlabScanner({
+      drawRegion: drawRegionRgba,
+      yieldDecode: () => Promise.resolve(),
+    });
+
+    // 1. Crisp PSA slab centered inside LIVE_TARGET_ROI on a 1920x1080 frame
+    const calls1 = [];
+    const dec1 = makeRealDecoder(MULTI_SLAB_ZX_OPTIONS, (c) => calls1.push(c));
+    const frame1 = makeCanvasImage(1920, 1080, 95, 95, 95);
+    const drawn1 = drawPsaSlab(frame1, { x: 700, y: 440, w: 460, h: 140, cert: '123456789', modulePx: 2.8, barH: 42, quietX: 20 });
+
+    const res1 = await scanner.scanMultiSlabCanvas(dec1, frame1, {
+      allowed: ALL_SCANNER_GRADERS,
+      thorough: false,
+      scanLabels: true,
+      detectLabels: true,
+      targetRoi: LIVE_TARGET_ROI,
+      seenKeys: [],
+    });
+
+    assert.equal(res1.roiHit, true);
+    assert.deepEqual(res1.detections.map((d) => `${d.grader}:${d.cert}`), ['PSA:123456789']);
+    const box1 = res1.detections[0].barcodeBox;
+    assert.ok(Math.abs(box1.x - drawn1.x) <= 12, `expected barcodeBox.x ~${drawn1.x}, got ${box1.x}`);
+    assert.ok(Math.abs(box1.y - drawn1.y) <= 18, `expected barcodeBox.y ~${drawn1.y}, got ${box1.y}`);
+    assert.ok(calls1.length <= 2, `expected instant Pass 0 early-exit (<=2 decode calls), got ${calls1.length}`);
+    assert.ok(calls1.every((c) => c.width < 1920), `expected Pass 0 to never scan full 1920px bands, got widths ${calls1.map((c) => c.width)}`);
+
+    // 2. Tight sub-pixel PSA barcode (1.35px/module) inside LIVE_TARGET_ROI requiring deeper Pass 0 enhancement
+    const calls2 = [];
+    const dec2 = makeRealDecoder(MULTI_SLAB_ZX_OPTIONS, (c) => calls2.push(c));
+    const frame2 = makeCanvasImage(1920, 1080, 95, 95, 95);
+    const drawn2 = drawPsaSlab(frame2, { x: 760, y: 455, w: 290, h: 112, cert: '181783686', modulePx: 1.35, barH: 34, quietX: 18 });
+
+    const res2 = await scanner.scanMultiSlabCanvas(dec2, frame2, {
+      allowed: ALL_SCANNER_GRADERS,
+      thorough: false,
+      scanLabels: true,
+      detectLabels: true,
+      targetRoi: LIVE_TARGET_ROI,
+      seenKeys: [],
+    });
+
+    assert.equal(res2.roiHit, true);
+    assert.deepEqual(res2.detections.map((d) => `${d.grader}:${d.cert}`), ['PSA:181783686']);
+    const box2 = res2.detections[0].barcodeBox;
+    assert.ok(Math.abs(box2.x - drawn2.x) <= 18, `expected enhanced barcodeBox.x ~${drawn2.x}, got ${box2.x}`);
+    assert.ok(Math.abs(box2.y - drawn2.y) <= 22, `expected enhanced barcodeBox.y ~${drawn2.y}, got ${box2.y}`);
+    assert.ok(calls2.every((c) => c.width < 1920), `expected deep Pass 0 recovery to stay within ROI, got widths ${calls2.map((c) => c.width)}`);
+  });
+
+  it('falls through from Pass 0 to full-frame case sweep when seenKeys already contains the center slab', async () => {
+    const scanner = createMultiSlabScanner({
+      drawRegion: drawRegionRgba,
+      yieldDecode: () => Promise.resolve(),
+    });
+    const dec = makeRealDecoder(MULTI_SLAB_ZX_OPTIONS);
+
+    // 1920x1080 frame: PSA centered inside LIVE_TARGET_ROI + CGC near top-left outside LIVE_TARGET_ROI
+    const frame = makeCanvasImage(1920, 1080, 100, 100, 100);
+    drawPsaSlab(frame, { x: 720, y: 440, w: 460, h: 140, cert: '87654321', modulePx: 2.8, barH: 42, quietX: 20 });
+    drawCgcSlab(frame, { x: 80, y: 60, w: 400, h: 140, cert: '4012345678', modulePx: 2.8, barH: 42, quietX: 20 });
+
+    // First pass with empty seenKeys hits center PSA immediately in Pass 0
+    const first = await scanner.scanMultiSlabCanvas(dec, frame, {
+      allowed: ALL_SCANNER_GRADERS,
+      thorough: false,
+      scanLabels: true,
+      detectLabels: true,
+      targetRoi: LIVE_TARGET_ROI,
+      seenKeys: [],
+    });
+    assert.equal(first.roiHit, true);
+    assert.deepEqual(first.detections.map((d) => `${d.grader}:${d.cert}`), ['PSA:87654321']);
+
+    // Second pass with center PSA in seenKeys falls through to full-frame and decodes outer CGC too
+    const second = await scanner.scanMultiSlabCanvas(dec, frame, {
+      allowed: ALL_SCANNER_GRADERS,
+      thorough: false,
+      scanLabels: true,
+      detectLabels: true,
+      targetRoi: LIVE_TARGET_ROI,
+      seenKeys: ['PSA:87654321'],
+    });
+    assert.equal(second.roiHit, false);
+    assert.deepEqual(
+      second.detections.map((d) => `${d.grader}:${d.cert}`).sort(),
+      ['CGC:4012345678', 'PSA:87654321'],
+    );
   });
 });

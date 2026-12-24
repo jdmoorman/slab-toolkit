@@ -172,6 +172,56 @@ export const SCANNER_WORKSPACE_CSS = `
   stroke-width: 4px;
   stroke-linejoin: round;
 }
+.ws-reticle-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ws-reticle-layer[hidden] {
+  display: none;
+}
+.ws-reticle-box {
+  position: absolute;
+  border: 1.5px solid rgba(255, 255, 255, 0.38);
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.ws-reticle-box[data-pulse="hit"] {
+  border-color: #2ecc71;
+  box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32), inset 0 0 0 2px rgba(46, 204, 113, 0.45), 0 0 18px rgba(46, 204, 113, 0.45);
+}
+.ws-reticle-corner {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-color: rgba(255, 255, 255, 0.9);
+  border-style: solid;
+  border-width: 0;
+  transition: border-color 0.16s ease;
+}
+.ws-reticle-box[data-pulse="hit"] .ws-reticle-corner {
+  border-color: #2ecc71;
+}
+.ws-reticle-corner[data-pos="tl"] { top: -2px; left: -2px; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 10px; }
+.ws-reticle-corner[data-pos="tr"] { top: -2px; right: -2px; border-top-width: 3px; border-right-width: 3px; border-top-right-radius: 10px; }
+.ws-reticle-corner[data-pos="bl"] { bottom: -2px; left: -2px; border-bottom-width: 3px; border-left-width: 3px; border-bottom-left-radius: 10px; }
+.ws-reticle-corner[data-pos="br"] { bottom: -2px; right: -2px; border-bottom-width: 3px; border-right-width: 3px; border-bottom-right-radius: 10px; }
+.ws-reticle-label {
+  position: absolute;
+  left: 50%;
+  bottom: -24px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(11, 14, 20, 0.72);
+  color: rgba(240, 246, 252, 0.9);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
 .ws-hint {
   position: absolute;
   top: 12px;

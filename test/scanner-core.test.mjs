@@ -11,6 +11,7 @@ import {
   sanitizeCsvTextCell,
 } from '../src/scanner/graders.js';
 import {
+  LIVE_TARGET_ROI,
   buildMultiSlabWorkerScript,
   createMultiSlabScanner,
   createMultiSlabWorkerBridge,
@@ -460,6 +461,11 @@ describe('scanner/multi-slab: sharpness, preprocessing, candidate labels, multi-
       self.ZXingWASM = {
         async prepareZXingModule() {},
         async readBarcodes(imgData) {
+          if (imgData.width < 240) {
+            return [
+              { text: '4012345678', format: 'Code128', position: { topLeft: { x: 10, y: 10 }, topRight: { x: 100, y: 10 }, bottomRight: { x: 100, y: 30 }, bottomLeft: { x: 10, y: 30 } } },
+            ];
+          }
           if (imgData.width !== 240) return [];
           return [
             { text: '123456789', format: 'Code128', position: { topLeft: { x: 10, y: 10 }, topRight: { x: 90, y: 10 }, bottomRight: { x: 90, y: 30 }, bottomLeft: { x: 10, y: 30 } } },
@@ -522,13 +528,102 @@ describe('scanner/multi-slab: sharpness, preprocessing, candidate labels, multi-
       }, [copy]);
       const msg = await resP;
       assert.equal(msg.type, 'result', `unexpected worker response: ${JSON.stringify(msg)}`);
+      assert.equal(msg.roiHit, false);
       assert.deepEqual(
         msg.detections.map((d) => `${d.grader}:${d.cert}`).sort(),
         ['BGS:0015432109', 'CGC:4012345678', 'PSA:123456789', 'SGC:4829103'],
       );
+
+      // Pass targetRoi + seenKeys through worker_threads with zero ReferenceError
+      const copy2 = new Uint8ClampedArray(src.data).buffer;
+      const roiP = nextMsg();
+      worker.postMessage({
+        type: 'scan',
+        id: 2,
+        rgba: copy2,
+        w: 240,
+        h: 120,
+        opts: {
+          allowed: ALL_SCANNER_GRADERS,
+          thorough: false,
+          scanLabels: false,
+          targetRoi: LIVE_TARGET_ROI,
+          seenKeys: ['PSA:123456789'],
+        },
+      }, [copy2]);
+      const roiMsg = await roiP;
+      assert.equal(roiMsg.type, 'result', `unexpected ROI worker response: ${JSON.stringify(roiMsg)}`);
+      assert.equal(roiMsg.roiHit, true);
+      assert.ok(roiMsg.detections.some((d) => d.grader === 'CGC' && d.cert === '4012345678'));
     } finally {
       await worker.terminate();
     }
+  });
+
+  it('Pass 0 targetRoi early-exits without full-frame readback and falls back cleanly when seenKeys already contains ROI cert', async () => {
+    const drawCalls = [];
+    const scanner = createMultiSlabScanner({
+      drawRegion: (src, sx, sy, sw, sh, dw, dh) => {
+        drawCalls.push({ sx, sy, sw, sh, dw, dh });
+        return makeRgba(dw, dh, 200, 200, 200);
+      },
+      yieldDecode: () => Promise.resolve(),
+    });
+    const frame = makeRgba(1000, 500, 120, 120, 120);
+    const dec = {
+      readDetailed: async (img) => {
+        // ROI crop is ~720x180; full frame band is 1000x...
+        if (img.width <= 800) {
+          return [{
+            text: '123456789',
+            format: 'Code128',
+            position: {
+              topLeft: { x: 100, y: 40 },
+              topRight: { x: 260, y: 40 },
+              bottomRight: { x: 260, y: 72 },
+              bottomLeft: { x: 100, y: 72 },
+            },
+          }];
+        }
+        return [{
+          text: '4012345678',
+          format: 'Code128',
+          position: {
+            topLeft: { x: 30, y: 20 },
+            topRight: { x: 200, y: 20 },
+            bottomRight: { x: 200, y: 55 },
+            bottomLeft: { x: 30, y: 55 },
+          },
+        }];
+      },
+    };
+
+    // 1. New hit inside targetRoi -> early exit before full-frame readback
+    const res1 = await scanner.scanMultiSlabCanvas(dec, frame, {
+      allowed: ALL_SCANNER_GRADERS,
+      targetRoi: LIVE_TARGET_ROI,
+      seenKeys: [],
+    });
+    assert.equal(res1.roiHit, true);
+    assert.equal(res1.detections.length, 1);
+    assert.equal(res1.detections[0].cert, '123456789');
+    assert.equal(Math.round(res1.detections[0].barcodeBox.x), Math.floor(1000 * LIVE_TARGET_ROI.x) + 100);
+    assert.equal(Math.round(res1.detections[0].barcodeBox.y), Math.floor(500 * LIVE_TARGET_ROI.y) + 40);
+    assert.ok(drawCalls.every((c) => c.sw < 1000), `expected Pass 0 early-exit to avoid full-frame readback, got ${JSON.stringify(drawCalls)}`);
+
+    // 2. When center cert is already in seenKeys -> falls through to full-frame and finds outer CGC cert
+    drawCalls.length = 0;
+    const res2 = await scanner.scanMultiSlabCanvas(dec, frame, {
+      allowed: ALL_SCANNER_GRADERS,
+      targetRoi: LIVE_TARGET_ROI,
+      seenKeys: ['PSA:123456789'],
+    });
+    assert.equal(res2.roiHit, false);
+    assert.ok(drawCalls.some((c) => c.sw === 1000 && c.sh === 500), 'should fall back to full-frame readback');
+    assert.deepEqual(
+      res2.detections.map((d) => `${d.grader}:${d.cert}`).sort(),
+      ['CGC:4012345678', 'PSA:123456789'],
+    );
   });
 
   it('createMultiSlabWorkerBridge falls back cleanly to main thread when Worker is unavailable', async () => {
@@ -542,8 +637,9 @@ describe('scanner/multi-slab: sharpness, preprocessing, candidate labels, multi-
       }),
     });
     const img = makeRgba(200, 120, 150, 150, 150);
-    const res = await bridge.scan(img, { thorough: false, scanLabels: false });
+    const res = await bridge.scan(img, { thorough: false, scanLabels: false, targetRoi: LIVE_TARGET_ROI, seenKeys: [] });
     assert.equal(res.backend, 'main');
+    assert.equal(res.roiHit, true);
     assert.equal(bridge.isWorkerActive(), false);
     assert.equal(res.detections.length, 1);
     assert.equal(res.detections[0].cert, '123456789');

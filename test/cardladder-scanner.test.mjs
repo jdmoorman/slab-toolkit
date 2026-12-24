@@ -19,6 +19,7 @@ import {
   createScannerWorkspace,
   formatCurrency,
 } from '../src/scanner/overlay.js';
+import { LIVE_TARGET_ROI } from '../src/scanner/multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from '../src/scanner/overlay-styles.js';
 import { automateCardLadderCertCsvUpload } from '../src/cardladder/collection-scanner.js';
 import {
@@ -373,6 +374,17 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(cameraStarts, 1);
     assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, false);
 
+    // Target reticle matches LIVE_TARGET_ROI and is visible while camera is active
+    const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
+    const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
+    assert.ok(reticleLayer && reticleBox, 'reticle layer & box should render inside viewfinder');
+    assert.equal(reticleLayer.hidden, false);
+    assert.equal(reticleBox.style.left, `${LIVE_TARGET_ROI.x * 100}%`);
+    assert.equal(reticleBox.style.top, `${LIVE_TARGET_ROI.y * 100}%`);
+    assert.equal(reticleBox.style.width, `${LIVE_TARGET_ROI.w * 100}%`);
+    assert.equal(reticleBox.style.height, `${LIVE_TARGET_ROI.h * 100}%`);
+    assert.equal(ws.shadowRoot.querySelector('.ws-reticle-label').textContent, 'Center barcode here');
+
     // Feed detections: PSA (enrichable), duplicate PSA, BGS (lookup fails gracefully), TAG (non-CL)
     ws.addDetections(
       [
@@ -410,19 +422,21 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(psaRow.querySelector('.ws-row-body').hidden, false);
     assert.equal(psaRow.querySelectorAll('.ws-pop-table tbody tr').length, 3);
 
-    // Stop Camera -> kills tracks and collapses viewfinder cleanly
+    // Stop Camera -> kills tracks, hides reticle, and collapses viewfinder cleanly
     ws.shadowRoot.querySelector('.ws-header .ws-btn-stop').click();
     assert.equal(trackStopped, 1);
     assert.equal(ws.getState().cameraActive, false);
     assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, true);
+    assert.equal(reticleLayer.hidden, true);
 
-    // Resume Scanning -> re-expands viewfinder & acquires camera again
+    // Resume Scanning -> re-expands viewfinder, shows reticle & acquires camera again
     ws.shadowRoot.querySelector('.ws-header .ws-btn-primary').click();
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(cameraStarts, 2);
     assert.equal(ws.getState().cameraActive, true);
     assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, false);
+    assert.equal(reticleLayer.hidden, false);
 
     // Remove BGS row via × button (without expanding/affecting other rows)
     const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
@@ -457,10 +471,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     const origCreateBitmap = globalThis.createImageBitmap;
     globalThis.createImageBitmap = async () => ({ width: 400, height: 300, close() {} });
 
-    let scanCall = 0;
-    const bridge = makeFakeBridge(async () => {
-      scanCall++;
-      return scanCall === 1
+    const scanOpts = [];
+    const bridge = makeFakeBridge(async (_src, opts) => {
+      scanOpts.push(opts);
+      return scanOpts.length === 1
         ? { detections: [{ grader: 'PSA', cert: '87654321' }], candidateLabels: [] }
         : { detections: [{ grader: 'CGC', cert: '4012345678' }], candidateLabels: [] };
     });
@@ -479,8 +493,14 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     });
 
     try {
+      assert.equal(ws.shadowRoot.querySelector('.ws-reticle-layer').hidden, true);
       await ws.handlePhotoFile(new MockFile(['img'], 'slab.jpg', { type: 'image/jpeg' }));
       await ws.handleVideoFile(new MockFile(['vid'], 'sweep.mov', { type: 'video/quicktime' }));
+
+      // Photo Upload & Video Sweep always scan full-frame (never pass targetRoi)
+      assert.equal(scanOpts.length, 2);
+      assert.equal(scanOpts[0].targetRoi, undefined);
+      assert.equal(scanOpts[1].targetRoi, undefined);
 
       // Newest first: CGC from video, then PSA from photo
       assert.deepEqual(

@@ -8068,6 +8068,12 @@ meta {
     tryDownscale: false,
     maxNumberOfSymbols: 32
   });
+  var LIVE_TARGET_ROI = /* @__PURE__ */ Object.freeze({
+    x: 0.14,
+    y: 0.32,
+    w: 0.72,
+    h: 0.36
+  });
   function defaultCertUrl(grader, cert) {
     const entry = SCANNER_GRADER_MAP[grader];
     return entry ? entry.certUrl(cert) : "#";
@@ -8455,53 +8461,25 @@ meta {
       const scanLabels = opts.scanLabels !== false;
       const isRegionAlreadyScanned = opts.isRegionAlreadyScanned || null;
       const isCancelled = opts.isCancelled || (() => false);
+      const targetRoi = opts.targetRoi && typeof opts.targetRoi === "object" && Number.isFinite(opts.targetRoi.x) && Number.isFinite(opts.targetRoi.y) && Number.isFinite(opts.targetRoi.w) && Number.isFinite(opts.targetRoi.h) && opts.targetRoi.w > 0 && opts.targetRoi.h > 0 ? opts.targetRoi : null;
+      const seenSet = Array.isArray(opts.seenKeys) && opts.seenKeys.length ? new Set(opts.seenKeys) : null;
       const W = src.naturalWidth || src.width;
       const H = src.naturalHeight || src.height;
-      const fullImg = grab2(src, { x: 0, y: 0, w: W, h: H }, 1, false);
-      const fw = fullImg.width;
-      const fh = fullImg.height;
-      const fScaleX = fw / W;
-      const fScaleY = fh / H;
-      const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
-      const measureLabelSharp = (l) => {
-        const x0 = Math.max(1, Math.floor(l.x));
-        const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
-        const x1 = Math.min(fw - 2, Math.ceil(l.x + l.w));
-        const y1 = Math.min(fh - 1, Math.ceil(l.y + l.h * 0.95));
-        const d = fullImg.data;
-        let sum = 0;
-        let cnt = 0;
-        for (let y = y0; y < y1; y += 2) {
-          const row = y * fw * 4;
-          for (let x = x0; x < x1; x += 2) {
-            const p0 = row + (x - 1) * 4;
-            const p1 = row + (x + 1) * 4;
-            const diff = d[p1] - d[p0];
-            sum += diff * diff;
-            cnt++;
-          }
-        }
-        return cnt ? sum / cnt : 0;
-      };
-      const candidateLabels = rawLabels.map((l) => {
-        const localSharp = measureLabelSharp(l);
-        return fw === W && fh === H ? { ...l, localSharp } : {
-          x: Math.round(l.x / fScaleX),
-          y: Math.round(l.y / fScaleY),
-          w: Math.round(l.w / fScaleX),
-          h: Math.round(l.h / fScaleY),
-          grader: l.grader,
-          localSharp
-        };
-      });
       const formats = [];
       if (allowed.PSA || allowed.CGC || allowed.BGS || allowed.SGC) formats.push("Code128");
       if (allowed.PSA || allowed.BGS) formats.push("ITF");
       if (allowed.ACE || allowed.SGC) formats.push("Code39");
       if (allowed.PSA || allowed.CGC || allowed.TAG || allowed.ACE || allowed.BGS || allowed.SGC) formats.push("QRCode");
       const uniqueFormats = [...new Set(formats)];
-      if (!uniqueFormats.length) return { detections: [], candidateLabels };
+      if (!uniqueFormats.length) return { detections: [], candidateLabels: [], roiHit: false };
+      let candidateLabels = [];
       const hitsByKey = /* @__PURE__ */ new Map();
+      const hasNewHit = () => {
+        for (const key of hitsByKey.keys()) {
+          if (!seenSet || !seenSet.has(key)) return true;
+        }
+        return false;
+      };
       const recordHit = (parsed, format, pos, offX, offY, scaleX, scaleY, matchedLabel = null) => {
         if (!parsed || !pos || !pos.topLeft) return;
         const pts = [pos.topLeft, pos.topRight, pos.bottomRight, pos.bottomLeft].filter(Boolean).map((p) => ({ x: p.x / scaleX + offX, y: p.y / scaleY + offY }));
@@ -8535,6 +8513,185 @@ meta {
           });
         }
       };
+      if (targetRoi && !isCancelled()) {
+        const rx = Math.max(0, Math.min(W - 1, Math.floor(W * targetRoi.x)));
+        const ry = Math.max(0, Math.min(H - 1, Math.floor(H * targetRoi.y)));
+        const rw = Math.max(16, Math.min(W - rx, Math.ceil(W * targetRoi.w)));
+        const rh = Math.max(16, Math.min(H - ry, Math.ceil(H * targetRoi.h)));
+        const roiImg = grab2(src, { x: rx, y: ry, w: rw, h: rh }, 1, false);
+        const rScaleX = roiImg.width / rw;
+        const rScaleY = roiImg.height / rh;
+        const roiBaseOpts = {
+          formats: uniqueFormats,
+          tryHarder: true,
+          tryRotate: false,
+          tryInvert: false,
+          tryDownscale: true,
+          maxNumberOfSymbols: 12
+        };
+        const roiNativeRes = await dec.readDetailed(roiImg, roiBaseOpts);
+        for (const r of roiNativeRes) {
+          const parsed = parseCode(r.text, r.format, allowed);
+          if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
+        }
+        if (hasNewHit()) {
+          return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
+        }
+        let roiRed = null;
+        if (allowed.PSA && !isCancelled()) {
+          roiRed = redChannel2(roiImg);
+          const roiRedRes = await dec.readDetailed(roiRed, roiBaseOpts);
+          for (const r of roiRedRes) {
+            const parsed = parseCode(r.text, r.format, allowed);
+            if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
+          }
+          if (hasNewHit()) {
+            return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
+          }
+        }
+        if (!isCancelled()) {
+          const roiPadX = 24;
+          const roiPadY = 8;
+          const roiChan = allowed.PSA ? roiRed || redChannel2(roiImg) : roiImg;
+          const roiEnhanced = gammaContrast(unsharp1D2(padWhite(roiChan, roiPadX, roiPadY), 2, false, 1), 0.5);
+          const offX = rx - roiPadX / rScaleX;
+          const offY = ry - roiPadY / rScaleY;
+          for (const bin of ["LocalAverage", "FixedThreshold"]) {
+            const enhRes = await dec.readDetailed(roiEnhanced, {
+              ...roiBaseOpts,
+              tryDownscale: false,
+              minLineCount: 2,
+              binarizer: bin
+            });
+            for (const r of enhRes) {
+              const parsed = parseCode(r.text, r.format, allowed);
+              if (parsed) recordHit(parsed, r.format, r.position, offX, offY, rScaleX, rScaleY);
+            }
+            if (hasNewHit()) {
+              return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
+            }
+          }
+        }
+        if (!isCancelled()) {
+          const roiRawLabels = detectCandidateLabels(roiImg, allowed);
+          const roiLabels = roiRawLabels.map((l) => ({
+            x: Math.round(rx + l.x / rScaleX),
+            y: Math.round(ry + l.y / rScaleY),
+            w: Math.round(l.w / rScaleX),
+            h: Math.round(l.h / rScaleY),
+            grader: l.grader
+          }));
+          if (roiLabels.length) {
+            candidateLabels = roiLabels;
+            const roiLabelOpts = {
+              formats: uniqueFormats,
+              tryHarder: true,
+              tryRotate: false,
+              tryInvert: false,
+              tryDownscale: false,
+              minLineCount: 2,
+              maxNumberOfSymbols: 6
+            };
+            for (const lbl of roiLabels) {
+              if (isCancelled()) break;
+              const isPsa = lbl.grader === "PSA";
+              const isCgc = lbl.grader === "CGC";
+              const cropRect = isCgc ? {
+                x: Math.min(W - 1, lbl.x + 6),
+                y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.42)),
+                w: Math.max(16, lbl.w - 12),
+                h: Math.max(16, Math.ceil(lbl.h * 0.6))
+              } : {
+                x: Math.max(0, lbl.x - 4),
+                y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)),
+                w: Math.min(W - Math.max(0, lbl.x - 4), lbl.w + 8),
+                h: Math.min(H - Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)), Math.ceil(lbl.h * 0.76))
+              };
+              const scale = 2;
+              const padX = 36;
+              const padY = 10;
+              const rawCrop = grab2(src, cropRect, 1, false);
+              const chanCrop = isPsa ? redChannel2(rawCrop) : rawCrop;
+              const padded = padWhite(chanCrop, padX, padY);
+              const up = lanczosGray2(padded, Math.round(padded.width * scale), Math.round(padded.height * scale));
+              const sharpUp = gammaContrast(unsharp1D2(up, 2, false, 1), 0.5);
+              for (const bin of ["LocalAverage", "FixedThreshold"]) {
+                const res = await dec.readDetailed(sharpUp, { ...roiLabelOpts, binarizer: bin });
+                for (const r of res) {
+                  const parsed = parseCode(r.text, r.format, allowed);
+                  if (parsed) recordHit(parsed, r.format, r.position, cropRect.x - padX, cropRect.y - padY, scale, scale, lbl);
+                }
+                if (hasNewHit()) {
+                  return { detections: [...hitsByKey.values()], candidateLabels: roiLabels, roiHit: true };
+                }
+              }
+            }
+          }
+        }
+        if (allowed.TAG && !isCancelled()) {
+          const tagScale = rw < 900 ? 2 : 1;
+          const tagUp = tagScale > 1 ? grab2(src, { x: rx, y: ry, w: rw, h: rh }, tagScale, true) : roiImg;
+          const tScaleX = tagUp.width / rw;
+          const tScaleY = tagUp.height / rh;
+          const tagOpts = {
+            formats: ["QRCode"],
+            tryHarder: true,
+            tryRotate: true,
+            tryInvert: false,
+            tryDownscale: true,
+            maxNumberOfSymbols: 8,
+            binarizer: "LocalAverage"
+          };
+          for (const exp of [2.4, 3.6]) {
+            const res = await dec.readDetailed(invGamma2(tagUp, exp), tagOpts);
+            for (const r of res) {
+              const parsed = parseCode(r.text, r.format, { TAG: true });
+              if (parsed) recordHit(parsed, r.format, r.position, rx, ry, tScaleX, tScaleY);
+            }
+            if (hasNewHit()) {
+              return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true };
+            }
+          }
+        }
+        await yieldStep();
+      }
+      const fullImg = grab2(src, { x: 0, y: 0, w: W, h: H }, 1, false);
+      const fw = fullImg.width;
+      const fh = fullImg.height;
+      const fScaleX = fw / W;
+      const fScaleY = fh / H;
+      const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
+      const measureLabelSharp = (l) => {
+        const x0 = Math.max(1, Math.floor(l.x));
+        const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
+        const x1 = Math.min(fw - 2, Math.ceil(l.x + l.w));
+        const y1 = Math.min(fh - 1, Math.ceil(l.y + l.h * 0.95));
+        const d = fullImg.data;
+        let sum = 0;
+        let cnt = 0;
+        for (let y = y0; y < y1; y += 2) {
+          const row = y * fw * 4;
+          for (let x = x0; x < x1; x += 2) {
+            const p0 = row + (x - 1) * 4;
+            const p1 = row + (x + 1) * 4;
+            const diff = d[p1] - d[p0];
+            sum += diff * diff;
+            cnt++;
+          }
+        }
+        return cnt ? sum / cnt : 0;
+      };
+      candidateLabels = rawLabels.map((l) => {
+        const localSharp = measureLabelSharp(l);
+        return fw === W && fh === H ? { ...l, localSharp } : {
+          x: Math.round(l.x / fScaleX),
+          y: Math.round(l.y / fScaleY),
+          w: Math.round(l.w / fScaleX),
+          h: Math.round(l.h / fScaleY),
+          grader: l.grader,
+          localSharp
+        };
+      });
       const baseOpts = {
         formats: uniqueFormats,
         tryHarder: true,
@@ -8651,7 +8808,7 @@ meta {
           await yieldStep();
         }
       }
-      return { detections: [...hitsByKey.values()], candidateLabels };
+      return { detections: [...hitsByKey.values()], candidateLabels, roiHit: false };
     }
     return {
       grab: grab2,
@@ -8810,7 +8967,8 @@ meta {
                 type: "result",
                 id: msg.id,
                 detections: res.detections,
-                candidateLabels: res.candidateLabels
+                candidateLabels: res.candidateLabels,
+                roiHit: Boolean(res.roiHit)
               });
             } catch (err) {
               self.postMessage({ type: "error", id: msg.id, message: err && err.message || String(err) });
@@ -8977,6 +9135,7 @@ ${preamble}
               entry.resolve({
                 detections: d.detections || [],
                 candidateLabels: d.candidateLabels || [],
+                roiHit: Boolean(d.roiHit),
                 backend: "worker"
               });
             } else {
@@ -9019,7 +9178,9 @@ ${preamble}
         allowed: scanOpts.allowed || ALL_SCANNER_GRADERS,
         thorough: scanOpts.thorough !== false,
         scanLabels: scanOpts.scanLabels !== false,
-        detectLabels: Boolean(scanOpts.detectLabels)
+        detectLabels: Boolean(scanOpts.detectLabels),
+        targetRoi: scanOpts.targetRoi || null,
+        seenKeys: Array.isArray(scanOpts.seenKeys) ? scanOpts.seenKeys : null
       };
       const wc = await ensureWorker().catch(() => null);
       if (wc && activeWorker2 && !workerDisabled2) {
@@ -9962,6 +10123,56 @@ ${preamble}
   stroke: rgba(0, 0, 0, 0.85);
   stroke-width: 4px;
   stroke-linejoin: round;
+}
+.ws-reticle-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ws-reticle-layer[hidden] {
+  display: none;
+}
+.ws-reticle-box {
+  position: absolute;
+  border: 1.5px solid rgba(255, 255, 255, 0.38);
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.ws-reticle-box[data-pulse="hit"] {
+  border-color: #2ecc71;
+  box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32), inset 0 0 0 2px rgba(46, 204, 113, 0.45), 0 0 18px rgba(46, 204, 113, 0.45);
+}
+.ws-reticle-corner {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-color: rgba(255, 255, 255, 0.9);
+  border-style: solid;
+  border-width: 0;
+  transition: border-color 0.16s ease;
+}
+.ws-reticle-box[data-pulse="hit"] .ws-reticle-corner {
+  border-color: #2ecc71;
+}
+.ws-reticle-corner[data-pos="tl"] { top: -2px; left: -2px; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 10px; }
+.ws-reticle-corner[data-pos="tr"] { top: -2px; right: -2px; border-top-width: 3px; border-right-width: 3px; border-top-right-radius: 10px; }
+.ws-reticle-corner[data-pos="bl"] { bottom: -2px; left: -2px; border-bottom-width: 3px; border-left-width: 3px; border-bottom-left-radius: 10px; }
+.ws-reticle-corner[data-pos="br"] { bottom: -2px; right: -2px; border-bottom-width: 3px; border-right-width: 3px; border-bottom-right-radius: 10px; }
+.ws-reticle-label {
+  position: absolute;
+  left: 50%;
+  bottom: -24px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(11, 14, 20, 0.72);
+  color: rgba(240, 246, 252, 0.9);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .ws-hint {
   position: absolute;
@@ -11222,6 +11433,7 @@ ${preamble}
     let frameCtx = null;
     let lastFrameW = 0;
     let lastFrameH = 0;
+    let reticlePulseTimer = null;
     let activeLookups = 0;
     const lookupQueue = [];
     const expandedKeys = /* @__PURE__ */ new Set();
@@ -11273,6 +11485,24 @@ ${preamble}
     videoEl.muted = true;
     videoEl.playsInline = true;
     videoEl.autoplay = true;
+    const reticleBox = el(
+      "div",
+      { className: "ws-reticle-box" },
+      el("span", { className: "ws-reticle-corner tl" }),
+      el("span", { className: "ws-reticle-corner tr" }),
+      el("span", { className: "ws-reticle-corner bl" }),
+      el("span", { className: "ws-reticle-corner br" }),
+      el("span", { className: "ws-reticle-label" }, "Center barcode here")
+    );
+    reticleBox.style.left = `${LIVE_TARGET_ROI.x * 100}%`;
+    reticleBox.style.top = `${LIVE_TARGET_ROI.y * 100}%`;
+    reticleBox.style.width = `${LIVE_TARGET_ROI.w * 100}%`;
+    reticleBox.style.height = `${LIVE_TARGET_ROI.h * 100}%`;
+    const reticleLayer = el(
+      "div",
+      { className: "ws-reticle-layer", hidden: true, "aria-hidden": "true" },
+      reticleBox
+    );
     const overlaySvg = svgEl("svg", { class: "ws-svg", preserveAspectRatio: "xMidYMid slice" });
     const hintPill = el("div", { className: "ws-hint" }, "Starting camera…");
     const fallbackBox = el(
@@ -11290,7 +11520,7 @@ ${preamble}
       progressLabel,
       el("div", { className: "ws-progress-track" }, progressFill)
     );
-    const stage = el("div", { className: "ws-stage" }, videoEl, overlaySvg, hintPill, fallbackBox, progressBox);
+    const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox, progressBox);
     const photoInput = el("input", {
       type: "file",
       accept: "image/*",
@@ -11948,9 +12178,14 @@ ${preamble}
             allowed: allowedGraders,
             thorough: false,
             scanLabels: sharp >= 28,
-            detectLabels: true
+            detectLabels: true,
+            targetRoi: LIVE_TARGET_ROI,
+            seenKeys: [...itemsByKey.keys()]
           });
-          if (!closed && cameraActive) addDetections(res.detections, res.candidateLabels, vw, vh);
+          if (!closed && cameraActive) {
+            const added = addDetections(res.detections, res.candidateLabels, vw, vh);
+            if (added > 0 && res.roiHit) pulseReticle();
+          }
         } finally {
           if (releaseBmp) releaseBmp();
         }
@@ -11959,8 +12194,25 @@ ${preamble}
         scanInFlight = false;
       }
     }
+    function pulseReticle() {
+      if (reticlePulseTimer) {
+        clearTimeout(reticlePulseTimer);
+        reticlePulseTimer = null;
+      }
+      reticleBox.setAttribute("data-pulse", "hit");
+      reticlePulseTimer = setTimeout(() => {
+        reticlePulseTimer = null;
+        reticleBox.removeAttribute("data-pulse");
+      }, 400);
+    }
     function stopCamera() {
       cameraActive = false;
+      if (reticlePulseTimer) {
+        clearTimeout(reticlePulseTimer);
+        reticlePulseTimer = null;
+      }
+      reticleBox.removeAttribute("data-pulse");
+      reticleLayer.hidden = true;
       if (scanTimer) {
         clearInterval(scanTimer);
         scanTimer = null;
@@ -11997,10 +12249,12 @@ ${preamble}
       renderCameraUiState();
       videoEl.hidden = false;
       fallbackBox.hidden = true;
+      reticleLayer.hidden = true;
       setHint("Starting camera…");
       if (!getUserMediaFn) {
         videoEl.hidden = true;
         fallbackBox.hidden = false;
+        reticleLayer.hidden = true;
         setHint("Use Photo or Video Sweep below", "warn");
         return;
       }
@@ -12026,13 +12280,15 @@ ${preamble}
           }
         }
         if (closed || !cameraActive) return;
-        setHint("Pan slowly across slabs");
+        reticleLayer.hidden = false;
+        setHint("Center barcode in frame or pan across slabs");
         if (scanTimer) clearInterval(scanTimer);
         scanTimer = setInterval(tickLiveCamera, 280);
       } catch {
         if (closed || !cameraActive) return;
         videoEl.hidden = true;
         fallbackBox.hidden = false;
+        reticleLayer.hidden = true;
         setHint("Camera unavailable — use Photo or Video below", "warn");
       }
     }

@@ -14,7 +14,7 @@ import {
   cardLadderCertGrader,
   isValidCardLadderCert,
 } from './graders.js';
-import { createMultiSlabWorkerBridge, measureHorizSharpness } from './multi-slab.js';
+import { LIVE_TARGET_ROI, createMultiSlabWorkerBridge, measureHorizSharpness } from './multi-slab.js';
 import { extractLuckyVideoFrames } from './video.js';
 import { SCANNER_WORKSPACE_CSS } from './overlay-styles.js';
 import { lookupCardLadderSlab } from '../cardladder/api.js';
@@ -259,6 +259,7 @@ export function createScannerWorkspace(options = {}) {
   let frameCtx = null;
   let lastFrameW = 0;
   let lastFrameH = 0;
+  let reticlePulseTimer = null;
   let activeLookups = 0;
   const lookupQueue = [];
   const expandedKeys = new Set();
@@ -319,6 +320,25 @@ export function createScannerWorkspace(options = {}) {
   videoEl.playsInline = true;
   videoEl.autoplay = true;
 
+  const reticleBox = el(
+    'div',
+    { className: 'ws-reticle-box' },
+    el('span', { className: 'ws-reticle-corner tl' }),
+    el('span', { className: 'ws-reticle-corner tr' }),
+    el('span', { className: 'ws-reticle-corner bl' }),
+    el('span', { className: 'ws-reticle-corner br' }),
+    el('span', { className: 'ws-reticle-label' }, 'Center barcode here'),
+  );
+  reticleBox.style.left = `${LIVE_TARGET_ROI.x * 100}%`;
+  reticleBox.style.top = `${LIVE_TARGET_ROI.y * 100}%`;
+  reticleBox.style.width = `${LIVE_TARGET_ROI.w * 100}%`;
+  reticleBox.style.height = `${LIVE_TARGET_ROI.h * 100}%`;
+  const reticleLayer = el(
+    'div',
+    { className: 'ws-reticle-layer', hidden: true, 'aria-hidden': 'true' },
+    reticleBox,
+  );
+
   const overlaySvg = svgEl('svg', { class: 'ws-svg', preserveAspectRatio: 'xMidYMid slice' });
   const hintPill = el('div', { className: 'ws-hint' }, 'Starting camera…');
   const fallbackBox = el(
@@ -336,7 +356,7 @@ export function createScannerWorkspace(options = {}) {
     progressLabel,
     el('div', { className: 'ws-progress-track' }, progressFill),
   );
-  const stage = el('div', { className: 'ws-stage' }, videoEl, overlaySvg, hintPill, fallbackBox, progressBox);
+  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox, progressBox);
 
   const photoInput = el('input', {
     type: 'file',
@@ -1073,8 +1093,13 @@ export function createScannerWorkspace(options = {}) {
           thorough: false,
           scanLabels: sharp >= 28,
           detectLabels: true,
+          targetRoi: LIVE_TARGET_ROI,
+          seenKeys: [...itemsByKey.keys()],
         });
-        if (!closed && cameraActive) addDetections(res.detections, res.candidateLabels, vw, vh);
+        if (!closed && cameraActive) {
+          const added = addDetections(res.detections, res.candidateLabels, vw, vh);
+          if (added > 0 && res.roiHit) pulseReticle();
+        }
       } finally {
         if (releaseBmp) releaseBmp();
       }
@@ -1085,8 +1110,26 @@ export function createScannerWorkspace(options = {}) {
     }
   }
 
+  function pulseReticle() {
+    if (reticlePulseTimer) {
+      clearTimeout(reticlePulseTimer);
+      reticlePulseTimer = null;
+    }
+    reticleBox.setAttribute('data-pulse', 'hit');
+    reticlePulseTimer = setTimeout(() => {
+      reticlePulseTimer = null;
+      reticleBox.removeAttribute('data-pulse');
+    }, 400);
+  }
+
   function stopCamera() {
     cameraActive = false;
+    if (reticlePulseTimer) {
+      clearTimeout(reticlePulseTimer);
+      reticlePulseTimer = null;
+    }
+    reticleBox.removeAttribute('data-pulse');
+    reticleLayer.hidden = true;
     if (scanTimer) {
       clearInterval(scanTimer);
       scanTimer = null;
@@ -1111,11 +1154,13 @@ export function createScannerWorkspace(options = {}) {
     renderCameraUiState();
     videoEl.hidden = false;
     fallbackBox.hidden = true;
+    reticleLayer.hidden = true;
     setHint('Starting camera…');
 
     if (!getUserMediaFn) {
       videoEl.hidden = true;
       fallbackBox.hidden = false;
+      reticleLayer.hidden = true;
       setHint('Use Photo or Video Sweep below', 'warn');
       return;
     }
@@ -1134,13 +1179,15 @@ export function createScannerWorkspace(options = {}) {
         try { await videoEl.play(); } catch { /* autoplay fallback */ }
       }
       if (closed || !cameraActive) return;
-      setHint('Pan slowly across slabs');
+      reticleLayer.hidden = false;
+      setHint('Center barcode in frame or pan across slabs');
       if (scanTimer) clearInterval(scanTimer);
       scanTimer = setInterval(tickLiveCamera, 280);
     } catch {
       if (closed || !cameraActive) return;
       videoEl.hidden = true;
       fallbackBox.hidden = false;
+      reticleLayer.hidden = true;
       setHint('Camera unavailable — use Photo or Video below', 'warn');
     }
   }

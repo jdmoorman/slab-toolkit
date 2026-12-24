@@ -43,6 +43,17 @@ export const MULTI_SLAB_ZX_OPTIONS = /* @__PURE__ */ Object.freeze({
   maxNumberOfSymbols: 32,
 });
 
+/**
+ * Shared normalized live-viewfinder target region (wide centered horizontal strip for 1-2 slab labels).
+ * Used identically by the viewfinder reticle overlay and Pass 0 deep ROI decoder.
+ */
+export const LIVE_TARGET_ROI = /* @__PURE__ */ Object.freeze({
+  x: 0.14,
+  y: 0.32,
+  w: 0.72,
+  h: 0.36,
+});
+
 function defaultCertUrl(grader, cert) {
   const entry = SCANNER_GRADER_MAP[grader];
   return entry ? entry.certUrl(cert) : '#';
@@ -422,8 +433,10 @@ export function createMultiSlabScannerRaw(env) {
 
   /**
    * Scan a multi-slab frame/canvas for all readable barcodes across enabled graders.
-   * Runs Pass 1 (horizontal bands), Pass 2 (unread candidate labels with targeted enhancement),
-   * and Pass 3 (thorough TAG frosted-acrylic QR pass).
+   * When `opts.targetRoi` is provided (live camera), runs Pass 0 (deep, fast ROI scan)
+   * first and early-exits as soon as a new cert (not in `opts.seenKeys`) is decoded.
+   * Otherwise falls through seamlessly to Pass 1 (horizontal bands), Pass 2 (unread
+   * candidate labels with targeted enhancement), and Pass 3 (TAG frosted-acrylic QR).
    */
   async function scanMultiSlabCanvas(dec, src, opts = {}) {
     const allowed = opts.allowed || DEFAULT_ALLOWED;
@@ -431,52 +444,18 @@ export function createMultiSlabScannerRaw(env) {
     const scanLabels = opts.scanLabels !== false;
     const isRegionAlreadyScanned = opts.isRegionAlreadyScanned || null;
     const isCancelled = opts.isCancelled || (() => false);
+    const targetRoi = opts.targetRoi && typeof opts.targetRoi === 'object'
+      && Number.isFinite(opts.targetRoi.x) && Number.isFinite(opts.targetRoi.y)
+      && Number.isFinite(opts.targetRoi.w) && Number.isFinite(opts.targetRoi.h)
+      && opts.targetRoi.w > 0 && opts.targetRoi.h > 0
+      ? opts.targetRoi
+      : null;
+    const seenSet = Array.isArray(opts.seenKeys) && opts.seenKeys.length
+      ? new Set(opts.seenKeys)
+      : null;
 
     const W = src.naturalWidth || src.width;
     const H = src.naturalHeight || src.height;
-    const fullImg = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
-    const fw = fullImg.width;
-    const fh = fullImg.height;
-    const fScaleX = fw / W;
-    const fScaleY = fh / H;
-
-    const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
-
-    // Per-label horizontal sharpness on fullImg (~0.02 ms per label) for multi-frame dedup.
-    const measureLabelSharp = (l) => {
-      const x0 = Math.max(1, Math.floor(l.x));
-      const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
-      const x1 = Math.min(fw - 2, Math.ceil(l.x + l.w));
-      const y1 = Math.min(fh - 1, Math.ceil(l.y + l.h * 0.95));
-      const d = fullImg.data;
-      let sum = 0;
-      let cnt = 0;
-      for (let y = y0; y < y1; y += 2) {
-        const row = y * fw * 4;
-        for (let x = x0; x < x1; x += 2) {
-          const p0 = row + (x - 1) * 4;
-          const p1 = row + (x + 1) * 4;
-          const diff = d[p1] - d[p0];
-          sum += diff * diff;
-          cnt++;
-        }
-      }
-      return cnt ? sum / cnt : 0;
-    };
-
-    const candidateLabels = rawLabels.map((l) => {
-      const localSharp = measureLabelSharp(l);
-      return fw === W && fh === H
-        ? { ...l, localSharp }
-        : {
-            x: Math.round(l.x / fScaleX),
-            y: Math.round(l.y / fScaleY),
-            w: Math.round(l.w / fScaleX),
-            h: Math.round(l.h / fScaleY),
-            grader: l.grader,
-            localSharp,
-          };
-    });
 
     const formats = [];
     if (allowed.PSA || allowed.CGC || allowed.BGS || allowed.SGC) formats.push('Code128');
@@ -484,9 +463,17 @@ export function createMultiSlabScannerRaw(env) {
     if (allowed.ACE || allowed.SGC) formats.push('Code39');
     if (allowed.PSA || allowed.CGC || allowed.TAG || allowed.ACE || allowed.BGS || allowed.SGC) formats.push('QRCode');
     const uniqueFormats = [...new Set(formats)];
-    if (!uniqueFormats.length) return { detections: [], candidateLabels };
+    if (!uniqueFormats.length) return { detections: [], candidateLabels: [], roiHit: false };
 
+    let candidateLabels = [];
     const hitsByKey = new Map();
+    const hasNewHit = () => {
+      for (const key of hitsByKey.keys()) {
+        if (!seenSet || !seenSet.has(key)) return true;
+      }
+      return false;
+    };
+
     const recordHit = (parsed, format, pos, offX, offY, scaleX, scaleY, matchedLabel = null) => {
       if (!parsed || !pos || !pos.topLeft) return;
       const pts = [pos.topLeft, pos.topRight, pos.bottomRight, pos.bottomLeft]
@@ -524,6 +511,209 @@ export function createMultiSlabScannerRaw(env) {
         });
       }
     };
+
+    // Pass 0: Deep, fast target-ROI scan on live viewfinder frames (~25% pixel area).
+    // Early-exits as soon as a NEW cert (not in `seenKeys`) is decoded, skipping full-frame passes.
+    if (targetRoi && !isCancelled()) {
+      const rx = Math.max(0, Math.min(W - 1, Math.floor(W * targetRoi.x)));
+      const ry = Math.max(0, Math.min(H - 1, Math.floor(H * targetRoi.y)));
+      const rw = Math.max(16, Math.min(W - rx, Math.ceil(W * targetRoi.w)));
+      const rh = Math.max(16, Math.min(H - ry, Math.ceil(H * targetRoi.h)));
+      const roiImg = grab(src, { x: rx, y: ry, w: rw, h: rh }, 1, false);
+      const rScaleX = roiImg.width / rw;
+      const rScaleY = roiImg.height / rh;
+
+      const roiBaseOpts = {
+        formats: uniqueFormats,
+        tryHarder: true,
+        tryRotate: false,
+        tryInvert: false,
+        tryDownscale: true,
+        maxNumberOfSymbols: 12,
+      };
+
+      // 0.1 Native ROI crop (instant fast path when crisp)
+      const roiNativeRes = await dec.readDetailed(roiImg, roiBaseOpts);
+      for (const r of roiNativeRes) {
+        const parsed = parseCode(r.text, r.format, allowed);
+        if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
+      }
+      if (hasNewHit()) {
+        return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
+      }
+
+      // 0.2 Red-channel ROI crop (cuts PSA red label glare)
+      let roiRed = null;
+      if (allowed.PSA && !isCancelled()) {
+        roiRed = redChannel(roiImg);
+        const roiRedRes = await dec.readDetailed(roiRed, roiBaseOpts);
+        for (const r of roiRedRes) {
+          const parsed = parseCode(r.text, r.format, allowed);
+          if (parsed) recordHit(parsed, r.format, r.position, rx, ry, rScaleX, rScaleY);
+        }
+        if (hasNewHit()) {
+          return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
+        }
+      }
+
+      // 0.3 White quiet-zone padded + unsharp1D + gammaContrast(0.5) ROI crop
+      if (!isCancelled()) {
+        const roiPadX = 24;
+        const roiPadY = 8;
+        const roiChan = allowed.PSA ? (roiRed || redChannel(roiImg)) : roiImg;
+        const roiEnhanced = gammaContrast(unsharp1D(padWhite(roiChan, roiPadX, roiPadY), 2.0, false, 1), 0.5);
+        const offX = rx - roiPadX / rScaleX;
+        const offY = ry - roiPadY / rScaleY;
+        for (const bin of ['LocalAverage', 'FixedThreshold']) {
+          const enhRes = await dec.readDetailed(roiEnhanced, {
+            ...roiBaseOpts,
+            tryDownscale: false,
+            minLineCount: 2,
+            binarizer: bin,
+          });
+          for (const r of enhRes) {
+            const parsed = parseCode(r.text, r.format, allowed);
+            if (parsed) recordHit(parsed, r.format, r.position, offX, offY, rScaleX, rScaleY);
+          }
+          if (hasNewHit()) {
+            return { detections: [...hitsByKey.values()], candidateLabels: [], roiHit: true };
+          }
+        }
+      }
+
+      // 0.4 Targeted candidate-label detection inside ROI + 2x Lanczos + unsharp1D
+      if (!isCancelled()) {
+        const roiRawLabels = detectCandidateLabels(roiImg, allowed);
+        const roiLabels = roiRawLabels.map((l) => ({
+          x: Math.round(rx + l.x / rScaleX),
+          y: Math.round(ry + l.y / rScaleY),
+          w: Math.round(l.w / rScaleX),
+          h: Math.round(l.h / rScaleY),
+          grader: l.grader,
+        }));
+        if (roiLabels.length) {
+          candidateLabels = roiLabels;
+          const roiLabelOpts = {
+            formats: uniqueFormats,
+            tryHarder: true,
+            tryRotate: false,
+            tryInvert: false,
+            tryDownscale: false,
+            minLineCount: 2,
+            maxNumberOfSymbols: 6,
+          };
+          for (const lbl of roiLabels) {
+            if (isCancelled()) break;
+            const isPsa = lbl.grader === 'PSA';
+            const isCgc = lbl.grader === 'CGC';
+            const cropRect = isCgc
+              ? {
+                  x: Math.min(W - 1, lbl.x + 6),
+                  y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.42)),
+                  w: Math.max(16, lbl.w - 12),
+                  h: Math.max(16, Math.ceil(lbl.h * 0.60)),
+                }
+              : {
+                  x: Math.max(0, lbl.x - 4),
+                  y: Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)),
+                  w: Math.min(W - Math.max(0, lbl.x - 4), lbl.w + 8),
+                  h: Math.min(H - Math.max(0, Math.floor(lbl.y + lbl.h * 0.26)), Math.ceil(lbl.h * 0.76)),
+                };
+            const scale = 2;
+            const padX = 36;
+            const padY = 10;
+            const rawCrop = grab(src, cropRect, 1, false);
+            const chanCrop = isPsa ? redChannel(rawCrop) : rawCrop;
+            const padded = padWhite(chanCrop, padX, padY);
+            const up = lanczosGray(padded, Math.round(padded.width * scale), Math.round(padded.height * scale));
+            const sharpUp = gammaContrast(unsharp1D(up, 2.0, false, 1), 0.5);
+            for (const bin of ['LocalAverage', 'FixedThreshold']) {
+              const res = await dec.readDetailed(sharpUp, { ...roiLabelOpts, binarizer: bin });
+              for (const r of res) {
+                const parsed = parseCode(r.text, r.format, allowed);
+                if (parsed) recordHit(parsed, r.format, r.position, cropRect.x - padX, cropRect.y - padY, scale, scale, lbl);
+              }
+              if (hasNewHit()) {
+                return { detections: [...hitsByKey.values()], candidateLabels: roiLabels, roiHit: true };
+              }
+            }
+          }
+        }
+      }
+
+      // 0.5 TAG frosted-QR invGamma inside ROI
+      if (allowed.TAG && !isCancelled()) {
+        const tagScale = rw < 900 ? 2 : 1;
+        const tagUp = tagScale > 1 ? grab(src, { x: rx, y: ry, w: rw, h: rh }, tagScale, true) : roiImg;
+        const tScaleX = tagUp.width / rw;
+        const tScaleY = tagUp.height / rh;
+        const tagOpts = {
+          formats: ['QRCode'],
+          tryHarder: true,
+          tryRotate: true,
+          tryInvert: false,
+          tryDownscale: true,
+          maxNumberOfSymbols: 8,
+          binarizer: 'LocalAverage',
+        };
+        for (const exp of [2.4, 3.6]) {
+          const res = await dec.readDetailed(invGamma(tagUp, exp), tagOpts);
+          for (const r of res) {
+            const parsed = parseCode(r.text, r.format, { TAG: true });
+            if (parsed) recordHit(parsed, r.format, r.position, rx, ry, tScaleX, tScaleY);
+          }
+          if (hasNewHit()) {
+            return { detections: [...hitsByKey.values()], candidateLabels, roiHit: true };
+          }
+        }
+      }
+      await yieldStep();
+    }
+
+    // Full-frame readback & candidate label detection (only reached when no targetRoi or Pass 0 found no new cert)
+    const fullImg = grab(src, { x: 0, y: 0, w: W, h: H }, 1, false);
+    const fw = fullImg.width;
+    const fh = fullImg.height;
+    const fScaleX = fw / W;
+    const fScaleY = fh / H;
+
+    const rawLabels = scanLabels || opts.detectLabels ? detectCandidateLabels(fullImg, allowed) : [];
+
+    // Per-label horizontal sharpness on fullImg (~0.02 ms per label) for multi-frame dedup.
+    const measureLabelSharp = (l) => {
+      const x0 = Math.max(1, Math.floor(l.x));
+      const y0 = Math.max(0, Math.floor(l.y + l.h * 0.25));
+      const x1 = Math.min(fw - 2, Math.ceil(l.x + l.w));
+      const y1 = Math.min(fh - 1, Math.ceil(l.y + l.h * 0.95));
+      const d = fullImg.data;
+      let sum = 0;
+      let cnt = 0;
+      for (let y = y0; y < y1; y += 2) {
+        const row = y * fw * 4;
+        for (let x = x0; x < x1; x += 2) {
+          const p0 = row + (x - 1) * 4;
+          const p1 = row + (x + 1) * 4;
+          const diff = d[p1] - d[p0];
+          sum += diff * diff;
+          cnt++;
+        }
+      }
+      return cnt ? sum / cnt : 0;
+    };
+
+    candidateLabels = rawLabels.map((l) => {
+      const localSharp = measureLabelSharp(l);
+      return fw === W && fh === H
+        ? { ...l, localSharp }
+        : {
+            x: Math.round(l.x / fScaleX),
+            y: Math.round(l.y / fScaleY),
+            w: Math.round(l.w / fScaleX),
+            h: Math.round(l.h / fScaleY),
+            grader: l.grader,
+            localSharp,
+          };
+    });
 
     const baseOpts = {
       formats: uniqueFormats,
@@ -653,7 +843,7 @@ export function createMultiSlabScannerRaw(env) {
       }
     }
 
-    return { detections: [...hitsByKey.values()], candidateLabels };
+    return { detections: [...hitsByKey.values()], candidateLabels, roiHit: false };
   }
 
   return {
@@ -844,6 +1034,7 @@ export function buildMultiSlabWorkerScript(zxingJsCode) {
               id: msg.id,
               detections: res.detections,
               candidateLabels: res.candidateLabels,
+              roiHit: Boolean(res.roiHit),
             });
           } catch (err) {
             self.postMessage({ type: 'error', id: msg.id, message: (err && err.message) || String(err) });
@@ -1012,6 +1203,7 @@ export function createMultiSlabWorkerBridge(options = {}) {
             entry.resolve({
               detections: d.detections || [],
               candidateLabels: d.candidateLabels || [],
+              roiHit: Boolean(d.roiHit),
               backend: 'worker',
             });
           } else {
@@ -1053,6 +1245,8 @@ export function createMultiSlabWorkerBridge(options = {}) {
       thorough: scanOpts.thorough !== false,
       scanLabels: scanOpts.scanLabels !== false,
       detectLabels: Boolean(scanOpts.detectLabels),
+      targetRoi: scanOpts.targetRoi || null,
+      seenKeys: Array.isArray(scanOpts.seenKeys) ? scanOpts.seenKeys : null,
     };
     const wc = await ensureWorker().catch(() => null);
     if (wc && activeWorker && !workerDisabled) {
