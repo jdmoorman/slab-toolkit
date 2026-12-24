@@ -254,7 +254,6 @@ export function createScannerWorkspace(options = {}) {
   let frameCtx = null;
   let lastFrameW = 0;
   let lastFrameH = 0;
-  let hitPulseTimer = null;
   let activeLookups = 0;
   const lookupQueue = [];
   const expandedKeys = new Set();
@@ -863,11 +862,13 @@ export function createScannerWorkspace(options = {}) {
       lastFrameH = frameH;
     }
 
+    let validCount = 0;
     let addedCount = 0;
     let unsupportedSeen = null;
 
     for (const det of detList) {
       if (!det || !det.grader || !det.cert) continue;
+      validCount++;
       const grader = String(det.grader).trim().toUpperCase();
       const cert = String(det.cert).trim();
       const support = checkCardLadderSupport(grader, cert);
@@ -890,8 +891,9 @@ export function createScannerWorkspace(options = {}) {
       if (!support.ok) unsupportedSeen = grader;
     }
 
+    setScanHitActive(validCount > 0);
+
     if (addedCount > 0) {
-      if (cameraActive) pulseScanHit();
       renderList();
       notifyItemsChange();
       setHint(`Scanned ${itemsByKey.size} ${itemsByKey.size === 1 ? 'slab' : 'slabs'}`, 'ok');
@@ -958,7 +960,8 @@ export function createScannerWorkspace(options = {}) {
           seenKeys: [...itemsByKey.keys()],
         });
         if (!closed && cameraActive) {
-          addDetections(res.detections, res.candidateLabels, vw, vh);
+          const dets = res && Array.isArray(res.detections) ? res.detections : [];
+          addDetections(dets, res && res.candidateLabels, vw, vh);
         }
       } finally {
         if (releaseBmp) releaseBmp();
@@ -970,31 +973,21 @@ export function createScannerWorkspace(options = {}) {
     }
   }
 
-  function pulseScanHit() {
-    if (hitPulseTimer) {
-      clearTimeout(hitPulseTimer);
-      hitPulseTimer = null;
-    }
-    stage.classList.add('ws-hit');
-    stage.setAttribute('data-hit', '1');
-    reticleBox.setAttribute('data-hit', '1');
-    hitPulseTimer = setTimeout(() => {
-      hitPulseTimer = null;
+  function setScanHitActive(active) {
+    if (active && cameraActive && !closed) {
+      stage.classList.add('ws-hit');
+      stage.setAttribute('data-hit', '1');
+      reticleBox.setAttribute('data-hit', '1');
+    } else {
       stage.classList.remove('ws-hit');
       stage.removeAttribute('data-hit');
       reticleBox.removeAttribute('data-hit');
-    }, 450);
+    }
   }
 
   function stopCamera() {
     cameraActive = false;
-    if (hitPulseTimer) {
-      clearTimeout(hitPulseTimer);
-      hitPulseTimer = null;
-    }
-    stage.classList.remove('ws-hit');
-    stage.removeAttribute('data-hit');
-    reticleBox.removeAttribute('data-hit');
+    setScanHitActive(false);
     reticleLayer.hidden = true;
     if (scanTimer) {
       clearInterval(scanTimer);

@@ -401,158 +401,171 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       onExportCsv: (payload) => { exportedPayload = payload; },
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
 
-    assert.ok(env.document.getElementById(WORKSPACE_HOST_ID));
-    assert.equal(ws.host.parentNode, content);
-    assert.equal(ws.shadowRoot.querySelector('style').textContent, SCANNER_WORKSPACE_CSS);
-    assert.match(SCANNER_WORKSPACE_CSS, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
-    assert.equal(cameraStarts, 1);
+      assert.ok(env.document.getElementById(WORKSPACE_HOST_ID));
+      assert.equal(ws.host.parentNode, content);
+      assert.equal(ws.shadowRoot.querySelector('style').textContent, SCANNER_WORKSPACE_CSS);
+      assert.match(SCANNER_WORKSPACE_CSS, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+      assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*opacity\s+450ms\s+ease-out;/);
+      assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*border-color\s+450ms\s+ease-out/);
+      assert.equal(cameraStarts, 1);
 
-    const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
-    const stopBtns = ws.shadowRoot.querySelectorAll('.ws-btn-stop');
-    const stopBtn = stopBtns[0];
-    const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
-    assert.equal(stopBtns.length, 1, 'should render only a single Stop Camera button');
-    assert.equal(ws.shadowRoot.querySelector('.ws-controls'), null, 'Photo/Video/Done controls bar should be removed');
-    assert.equal(ws.shadowRoot.querySelectorAll('input[type="file"]').length, 0, 'no file inputs should be rendered');
-    assert.equal(scannerCard.hidden, false);
-    assert.equal(stopBtn.hidden, false);
-    assert.equal(resumeBtn.hidden, true);
+      const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
+      const stopBtns = ws.shadowRoot.querySelectorAll('.ws-btn-stop');
+      const stopBtn = stopBtns[0];
+      const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
+      assert.equal(stopBtns.length, 1, 'should render only a single Stop Camera button');
+      assert.equal(ws.shadowRoot.querySelector('.ws-controls'), null, 'Photo/Video/Done controls bar should be removed');
+      assert.equal(ws.shadowRoot.querySelectorAll('input[type="file"]').length, 0, 'no file inputs should be rendered');
+      assert.equal(scannerCard.hidden, false);
+      assert.equal(stopBtn.hidden, false);
+      assert.equal(resumeBtn.hidden, true);
 
-    // Target reticle matches LIVE_TARGET_ROI and is visible while camera is active
-    const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
-    const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
-    assert.ok(reticleLayer && reticleBox, 'reticle layer & box should render inside viewfinder');
-    assert.equal(reticleLayer.hidden, false);
-    assert.equal(reticleBox.style.left, `${LIVE_TARGET_ROI.x * 100}%`);
-    assert.equal(reticleBox.style.top, `${LIVE_TARGET_ROI.y * 100}%`);
-    assert.equal(reticleBox.style.width, `${LIVE_TARGET_ROI.w * 100}%`);
-    assert.equal(reticleBox.style.height, `${LIVE_TARGET_ROI.h * 100}%`);
-    assert.deepEqual(
-      ws.shadowRoot.querySelectorAll('.ws-reticle-corner').map((c) => c.dataset.pos),
-      ['tl', 'tr', 'bl', 'br'],
-    );
-    assert.equal(ws.shadowRoot.querySelector('.ws-reticle-label').textContent, 'Center barcode here');
+      // Target reticle matches LIVE_TARGET_ROI and is visible while camera is active
+      const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
+      const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
+      assert.ok(reticleLayer && reticleBox, 'reticle layer & box should render inside viewfinder');
+      assert.equal(reticleLayer.hidden, false);
+      assert.equal(reticleBox.style.left, `${LIVE_TARGET_ROI.x * 100}%`);
+      assert.equal(reticleBox.style.top, `${LIVE_TARGET_ROI.y * 100}%`);
+      assert.equal(reticleBox.style.width, `${LIVE_TARGET_ROI.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${LIVE_TARGET_ROI.h * 100}%`);
+      assert.deepEqual(
+        ws.shadowRoot.querySelectorAll('.ws-reticle-corner').map((c) => c.dataset.pos),
+        ['tl', 'tr', 'bl', 'br'],
+      );
+      assert.equal(ws.shadowRoot.querySelector('.ws-reticle-label').textContent, 'Center barcode here');
 
-    // Feed detections: PSA (enrichable), duplicate PSA, BGS (lookup fails gracefully), TAG (non-CL)
-    const stage = ws.shadowRoot.querySelector('.ws-stage');
-    ws.addDetections(
-      [
-        { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
-        { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
-        { grader: 'BGS', cert: '0015432109', slabBox: { x: 130, y: 10, w: 100, h: 160 } },
-        { grader: 'TAG', cert: 'A1234567', slabBox: { x: 250, y: 10, w: 100, h: 160 } },
-      ],
-      [{ x: 400, y: 20, w: 120, h: 40, grader: 'PSA' }],
-      800,
-      600,
-    );
+      // Feed detections: PSA (enrichable), duplicate PSA, BGS (lookup fails gracefully), TAG (non-CL)
+      const stage = ws.shadowRoot.querySelector('.ws-stage');
+      ws.addDetections(
+        [
+          { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
+          { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
+          { grader: 'BGS', cert: '0015432109', slabBox: { x: 130, y: 10, w: 100, h: 160 } },
+          { grader: 'TAG', cert: 'A1234567', slabBox: { x: 250, y: 10, w: 100, h: 160 } },
+        ],
+        [{ x: 400, y: 20, w: 120, h: 40, grader: 'PSA' }],
+        800,
+        600,
+      );
 
-    assert.equal(stage.querySelectorAll('svg.ws-svg, rect, .ws-box-hit, .ws-box-unread, .ws-box-tag').length, 0);
-    assert.equal(stage.classList.contains('ws-hit'), true, 'viewfinder stage should pulse green on new scan');
-    assert.equal(stage.getAttribute('data-hit'), '1');
-    assert.equal(reticleBox.getAttribute('data-hit'), '1');
+      assert.equal(stage.querySelectorAll('svg.ws-svg, rect, .ws-box-hit, .ws-box-unread, .ws-box-tag').length, 0);
+      assert.equal(stage.classList.contains('ws-hit'), true, 'viewfinder stage should turn green on scan');
+      assert.equal(stage.getAttribute('data-hit'), '1');
+      assert.equal(reticleBox.getAttribute('data-hit'), '1');
 
-    // Wait for async enrichment lookups to resolve
-    await new Promise((r) => setTimeout(r, 15));
+      // Wait for async enrichment lookups to resolve
+      await new Promise((r) => setTimeout(r, 15));
 
-    assert.equal(ws.getState().items.length, 3);
-    assert.match(ws.shadowRoot.querySelector('.ws-total').textContent, /\$1,850/);
-    assert.match(ws.shadowRoot.querySelector('.ws-skipped').textContent, /1 non-CL \(TAG\)/);
+      assert.equal(ws.getState().items.length, 3);
+      assert.match(ws.shadowRoot.querySelector('.ws-total').textContent, /\$1,850/);
+      assert.match(ws.shadowRoot.querySelector('.ws-skipped').textContent, /1 non-CL \(TAG\)/);
 
-    // Wait for ~450ms hit pulse to clear and confirm duplicate scan does not re-trigger it
-    await new Promise((r) => setTimeout(r, 470));
-    assert.equal(stage.classList.contains('ws-hit'), false, 'green hit pulse should clear after ~450ms');
-    assert.equal(stage.hasAttribute('data-hit'), false);
-    assert.equal(reticleBox.hasAttribute('data-hit'), false);
+      // Duplicate-only frame while barcode remains in view keeps green active
+      ws.addDetections([{ grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } }], [], 800, 600);
+      assert.equal(stage.classList.contains('ws-hit'), true, 'duplicate frame while barcode is in view should stay green');
+      assert.equal(stage.getAttribute('data-hit'), '1');
+      assert.equal(reticleBox.getAttribute('data-hit'), '1');
 
-    ws.addDetections([{ grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } }], [], 800, 600);
-    assert.equal(stage.classList.contains('ws-hit'), false, 'duplicate scan should not re-trigger green pulse');
-    assert.equal(stage.hasAttribute('data-hit'), false);
+      // Zero-detection frame when barcode leaves view clears active state so CSS fades out over 450ms
+      ws.addDetections([], [], 800, 600);
+      assert.equal(stage.classList.contains('ws-hit'), false, 'zero-detection frame should clear green hit class');
+      assert.equal(stage.hasAttribute('data-hit'), false);
+      assert.equal(reticleBox.hasAttribute('data-hit'), false);
 
-    const psaRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:123456789');
-    assert.ok(psaRow, 'PSA row should be rendered');
-    assert.ok(psaRow.querySelector('.ws-thumb-frame .ws-thumb'), 'vertical 1:1.70 slab frame should wrap thumbnail');
-    assert.equal(psaRow.querySelector('.ws-card-set').textContent, '1999 Pokemon Base Set');
-    assert.equal(psaRow.querySelector('.ws-row-title').textContent, 'Charizard-Holo #4');
-    assert.equal(psaRow.querySelector('.ws-grade-pill').textContent, 'PSA 9');
-    assert.equal(psaRow.querySelector('.ws-grade-pill').dataset.gradeTier, '9');
-    assert.equal(psaRow.querySelector('.ws-cl-label').textContent, 'CL Value:');
-    assert.equal(psaRow.querySelector('.ws-val-main').textContent, formatCurrency(1850));
-    assert.equal(psaRow.querySelectorAll('.ws-grade-chip').length, 3);
-    assert.equal(psaRow.querySelector('.ws-fields .ws-val-main'), null, 'CL Value must not be duplicated in .ws-fields');
-    assert.deepEqual(
-      psaRow.querySelectorAll('.ws-fields .ws-stat-label').map((l) => l.textContent),
-      ['Last Sold Date', 'Last Sold Price', 'Pop'],
-    );
-    assert.deepEqual(
-      psaRow.querySelectorAll('.ws-fields .ws-stat-value span').map((s) => s.textContent),
-      ['Dec 18, 2026', '$1,790', '642'],
-    );
-    assert.equal(psaRow.querySelector('.ws-pop-link').href, 'https://app.cardladder.com/profiles/prof_charizard');
+      const psaRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:123456789');
+      assert.ok(psaRow, 'PSA row should be rendered');
+      assert.ok(psaRow.querySelector('.ws-thumb-frame .ws-thumb'), 'vertical 1:1.70 slab frame should wrap thumbnail');
+      assert.equal(psaRow.querySelector('.ws-card-set').textContent, '1999 Pokemon Base Set');
+      assert.equal(psaRow.querySelector('.ws-row-title').textContent, 'Charizard-Holo #4');
+      assert.equal(psaRow.querySelector('.ws-grade-pill').textContent, 'PSA 9');
+      assert.equal(psaRow.querySelector('.ws-grade-pill').dataset.gradeTier, '9');
+      assert.equal(psaRow.querySelector('.ws-cl-label').textContent, 'CL Value:');
+      assert.equal(psaRow.querySelector('.ws-val-main').textContent, formatCurrency(1850));
+      assert.equal(psaRow.querySelectorAll('.ws-grade-chip').length, 3);
+      assert.equal(psaRow.querySelector('.ws-fields .ws-val-main'), null, 'CL Value must not be duplicated in .ws-fields');
+      assert.deepEqual(
+        psaRow.querySelectorAll('.ws-fields .ws-stat-label').map((l) => l.textContent),
+        ['Last Sold Date', 'Last Sold Price', 'Pop'],
+      );
+      assert.deepEqual(
+        psaRow.querySelectorAll('.ws-fields .ws-stat-value span').map((s) => s.textContent),
+        ['Dec 18, 2026', '$1,790', '642'],
+      );
+      assert.equal(psaRow.querySelector('.ws-pop-link').href, 'https://app.cardladder.com/profiles/prof_charizard');
 
-    assert.equal(formatShortDate('2026-12-18'), 'Dec 18, 2026');
-    assert.equal(formatShortDate('2026-01-05T15:30:00.000Z'), 'Jan 5, 2026');
-    assert.equal(formatShortDate(null), '—');
-    assert.equal(gradeColorTier('g10', '10'), '10');
-    assert.equal(gradeColorTier('g9.5', '9.5'), '9');
-    assert.equal(gradeColorTier('g8', '8'), '8');
-    assert.equal(gradeColorTier('A', 'Auth'), 'other');
+      assert.equal(formatShortDate('2026-12-18'), 'Dec 18, 2026');
+      assert.equal(formatShortDate('2026-01-05T15:30:00.000Z'), 'Jan 5, 2026');
+      assert.equal(formatShortDate(null), '—');
+      assert.equal(gradeColorTier('g10', '10'), '10');
+      assert.equal(gradeColorTier('g9.5', '9.5'), '9');
+      assert.equal(gradeColorTier('g8', '8'), '8');
+      assert.equal(gradeColorTier('A', 'Auth'), 'other');
 
-    // Tap row to expand inline Pop Report table
-    assert.equal(psaRow.querySelector('.ws-row-body').hidden, true);
-    psaRow.querySelector('.ws-row-head').click();
-    assert.equal(psaRow.dataset.expanded, 'true');
-    assert.equal(psaRow.querySelector('.ws-row-body').hidden, false);
-    assert.equal(psaRow.querySelectorAll('.ws-pop-table tbody tr').length, 3);
+      // Tap row to expand inline Pop Report table
+      assert.equal(psaRow.querySelector('.ws-row-body').hidden, true);
+      psaRow.querySelector('.ws-row-head').click();
+      assert.equal(psaRow.dataset.expanded, 'true');
+      assert.equal(psaRow.querySelector('.ws-row-body').hidden, false);
+      assert.equal(psaRow.querySelectorAll('.ws-pop-table tbody tr').length, 3);
 
-    // Stop Camera -> stops tracks, hides Stop Camera, viewfinder & reticle, shows Resume Scanning
-    stopBtn.click();
-    assert.equal(trackStopped, 1);
-    assert.equal(ws.getState().cameraActive, false);
-    assert.equal(scannerCard.hidden, true);
-    assert.equal(stopBtn.hidden, true);
-    assert.equal(resumeBtn.hidden, false);
-    assert.equal(reticleLayer.hidden, true);
+      // Re-activate green hit state, then Stop Camera -> clears green immediately, stops tracks, hides viewfinder
+      ws.addDetections([{ grader: 'PSA', cert: '123456789' }], [], 800, 600);
+      assert.equal(stage.classList.contains('ws-hit'), true);
+      stopBtn.click();
+      assert.equal(stage.classList.contains('ws-hit'), false, 'Stop Camera should clear green hit state immediately');
+      assert.equal(stage.hasAttribute('data-hit'), false);
+      assert.equal(reticleBox.hasAttribute('data-hit'), false);
+      assert.equal(trackStopped, 1);
+      assert.equal(ws.getState().cameraActive, false);
+      assert.equal(scannerCard.hidden, true);
+      assert.equal(stopBtn.hidden, true);
+      assert.equal(resumeBtn.hidden, false);
+      assert.equal(reticleLayer.hidden, true);
 
-    // Resume Scanning -> re-expands viewfinder, shows Stop Camera & reticle, hides Resume Scanning
-    resumeBtn.click();
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(cameraStarts, 2);
-    assert.equal(ws.getState().cameraActive, true);
-    assert.equal(scannerCard.hidden, false);
-    assert.equal(stopBtn.hidden, false);
-    assert.equal(resumeBtn.hidden, true);
-    assert.equal(reticleLayer.hidden, false);
+      // Resume Scanning -> re-expands viewfinder, shows Stop Camera & reticle, hides Resume Scanning
+      resumeBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(cameraStarts, 2);
+      assert.equal(ws.getState().cameraActive, true);
+      assert.equal(scannerCard.hidden, false);
+      assert.equal(stopBtn.hidden, false);
+      assert.equal(resumeBtn.hidden, true);
+      assert.equal(reticleLayer.hidden, false);
 
-    // Remove BGS row via × button (without expanding/affecting other rows)
-    const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
-    bgsRow.querySelector('.ws-row-rm').click();
-    assert.equal(ws.getState().items.length, 2);
+      // Remove BGS row via × button (without expanding/affecting other rows)
+      const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
+      bgsRow.querySelector('.ws-row-rm').click();
+      assert.equal(ws.getState().items.length, 2);
 
-    // Fill optional Investment & Notes, test Export CSV and Save to Collection
-    const inputs = ws.shadowRoot.querySelectorAll('.ws-input');
-    inputs[0].value = '1750';
-    inputs[1].value = 'Card show';
+      // Fill optional Investment & Notes, test Export CSV and Save to Collection
+      const inputs = ws.shadowRoot.querySelectorAll('.ws-input');
+      inputs[0].value = '1750';
+      inputs[1].value = 'Card show';
 
-    ws.shadowRoot.querySelector('.ws-btn-export').click();
-    assert.ok(exportedPayload);
-    assert.match(exportedPayload.csv, /,123456789,PSA,1750,Card show/);
+      ws.shadowRoot.querySelector('.ws-btn-export').click();
+      assert.ok(exportedPayload);
+      assert.match(exportedPayload.csv, /,123456789,PSA,1750,Card show/);
 
-    ws.shadowRoot.querySelector('.ws-btn-save').click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.ok(savedPayload);
-    assert.equal(savedPayload.imported.length, 1);
-    assert.equal(savedPayload.skipped.length, 1);
-    assert.equal(savedPayload.skipped[0].grader, 'TAG');
+      ws.shadowRoot.querySelector('.ws-btn-save').click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.ok(savedPayload);
+      assert.equal(savedPayload.imported.length, 1);
+      assert.equal(savedPayload.skipped.length, 1);
+      assert.equal(savedPayload.skipped[0].grader, 'TAG');
 
-    ws.close();
-    assert.equal(ws.getState().closed, true);
-    assert.equal(trackStopped, 2);
-    assert.equal(bridge.terminated, 1);
+      ws.close();
+      assert.equal(ws.getState().closed, true);
+      assert.equal(trackStopped, 2);
+      assert.equal(bridge.terminated, 1);
+    } finally {
+      if (!ws.getState().closed) ws.close();
+    }
   });
 
   it('shows camera-unavailable fallback cleanly without rendering Photo/Video Sweep controls', async () => {
