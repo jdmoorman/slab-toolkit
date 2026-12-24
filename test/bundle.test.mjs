@@ -100,66 +100,39 @@ describe('bundle & static architecture invariants', () => {
     assert.deepEqual(cycles, [], `Circular imports detected: ${JSON.stringify(cycles)}`);
   });
 
-  it('dead-code-eliminates all scanner modules from the production slab-toolkit.user.js bundle', () => {
-    const prod = readFileSync(BUNDLE_PATH, 'utf8');
-    for (const forbidden of [
-      'openSlabScannerOverlay',
-      'SCANNER_OVERLAY_CSS',
-      'mountCollectionScanner',
-      'mountQuickCompsScanner',
+  it('includes live Card Ladder sidebar scanner workspace and enrichment modules in slab-toolkit.user.js', () => {
+    const bundle = readFileSync(BUNDLE_PATH, 'utf8');
+    for (const expected of [
+      'mountSidebarScanner',
+      'createScannerWorkspace',
+      'SCANNER_WORKSPACE_CSS',
+      'lookupCardLadderSlab',
+      'readCardLadderTokens',
       'automateCardLadderCertCsvUpload',
       'buildCardLadderCertCsv',
       'detectCandidateLabels',
       'demuxMp4',
-      'createMultiSlabScannerRaw',
       'parseScannerBarcode',
       'extractLuckyVideoFrames',
     ]) {
       assert.equal(
-        prod.includes(forbidden),
-        false,
-        `Production bundle must not contain scanner symbol "${forbidden}"`,
+        bundle.includes(expected),
+        true,
+        `Production bundle must include live scanner symbol "${expected}"`,
       );
     }
-  });
-
-  it('builds experimental bundle cleanly with scanner modules, adjusted metadata, zero __name(, zero unsafe sinks, and valid JS syntax', async () => {
-    const exp1 = await buildBundle({ experimental: true });
-    const exp2 = await buildBundle({ experimental: true });
-    assert.equal(exp1, exp2, 'buildBundle({ experimental: true }) must be byte-deterministic');
-
-    assert.match(exp1, /^\/\/\s*@name\s+Slab Toolkit \(Experimental\)$/m);
-    assert.equal(/^\/\/\s*@updateURL\b/m.test(exp1), false, 'experimental build must strip @updateURL');
-    assert.equal(/^\/\/\s*@downloadURL\b/m.test(exp1), false, 'experimental build must strip @downloadURL');
-    assert.ok(exp1.includes('const CenteringEngine = (() => {'));
-    assert.equal(/\b__name\s*\(/.test(exp1), false, 'experimental bundle must not contain __name() helpers');
-
-    for (const expected of [
-      'openSlabScannerOverlay',
-      'SCANNER_OVERLAY_CSS',
-      'mountCollectionScanner',
+    for (const removed of [
       'mountQuickCompsScanner',
-      'buildCardLadderCertCsv',
-      'detectCandidateLabels',
-      'demuxMp4',
+      'mountCollectionScanner',
+      'FEATURE_CL_COLLECTION_SCANNER',
+      'FEATURE_CL_QUICK_COMPS',
     ]) {
       assert.equal(
-        exp1.includes(expected),
-        true,
-        `Experimental bundle must include scanner symbol "${expected}"`,
+        bundle.includes(removed),
+        false,
+        `Production bundle must not contain removed symbol "${removed}"`,
       );
     }
-
-    const unsafeRe = /\.(?:innerHTML|insertAdjacentHTML)\b|\bdocument\.write\s*\(|\.outerHTML\s*[+]?=/;
-    const lines = exp1.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (/^\s*\/\//.test(lines[i])) continue;
-      assert.equal(unsafeRe.test(lines[i]), false, `Unsafe DOM sink in experimental bundle:${i + 1}`);
-    }
-
-    assert.doesNotThrow(() => {
-      execFileSync(process.execPath, ['--check'], { input: exp1, stdio: ['pipe', 'pipe', 'pipe'] });
-    });
   });
 });
 

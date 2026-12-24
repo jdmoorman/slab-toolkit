@@ -2,21 +2,31 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { installMockBrowser } from './helpers/mock-dom.mjs';
 import {
-  OVERLAY_HOST_ID,
-  openSlabScannerOverlay,
+  CL_APPCHECK_COMPOSITE_KEY,
+  CL_APPCHECK_IDB_NAME,
+  CL_APPCHECK_IDB_STORE,
+  CL_AUTH_IDB_NAME,
+  CL_AUTH_IDB_STORE,
+  clearProfileCache,
+  lookupCardLadderSlab,
+  readCardLadderTokens,
+  readFirebaseAppCheckToken,
+  readFirebaseAuthToken,
+  selectKeyGrades,
+} from '../src/cardladder/api.js';
+import {
+  WORKSPACE_HOST_ID,
+  createScannerWorkspace,
+  formatCurrency,
 } from '../src/scanner/overlay.js';
-import { SCANNER_OVERLAY_CSS } from '../src/scanner/overlay-styles.js';
+import { SCANNER_WORKSPACE_CSS } from '../src/scanner/overlay-styles.js';
+import { automateCardLadderCertCsvUpload } from '../src/cardladder/collection-scanner.js';
 import {
-  CL_SCAN_STYLE_ID,
-  COLLECTION_SCAN_BTN_ID,
-  automateCardLadderCertCsvUpload,
-  mountCollectionScanner,
-} from '../src/cardladder/collection-scanner.js';
-import {
-  QUICK_COMPS_SCAN_BTN_ID,
-  buildQuickCompsUrl,
-  mountQuickCompsScanner,
-} from '../src/cardladder/quick-comps-scanner.js';
+  SIDEBAR_SCAN_BTN_ID,
+  SIDEBAR_SCAN_STYLE_ID,
+  mountSidebarScanner,
+  readCardLadderTheme,
+} from '../src/cardladder/sidebar-scanner.js';
 
 class MockDataTransfer {
   constructor() {
@@ -54,7 +64,241 @@ function makeFakeBridge(scanImpl = async () => ({ detections: [], candidateLabel
   };
 }
 
-describe('scanner/overlay: Shadow DOM lifecycle, collection tray, quick-comps & media inputs', () => {
+function makeMockIndexedDB(dbs = {}) {
+  let abortedCreations = 0;
+  return {
+    get abortedCreations() { return abortedCreations; },
+    open(name) {
+      const req = { result: null, transaction: { abort() { abortedCreations++; } } };
+      queueMicrotask(() => {
+        if (!Object.prototype.hasOwnProperty.call(dbs, name)) {
+          if (typeof req.onupgradeneeded === 'function') req.onupgradeneeded({ oldVersion: 0 });
+          if (typeof req.onerror === 'function') req.onerror({});
+          return;
+        }
+        const stores = dbs[name];
+        const db = {
+          closed: false,
+          objectStoreNames: { contains: (s) => Object.prototype.hasOwnProperty.call(stores, s) },
+          close() { this.closed = true; },
+          transaction(storeName) {
+            const entries = stores[storeName] || {};
+            return {
+              objectStore() {
+                return {
+                  get(key) {
+                    const r = { result: entries[key] };
+                    queueMicrotask(() => { if (typeof r.onsuccess === 'function') r.onsuccess({ target: r }); });
+                    return r;
+                  },
+                  getAll() {
+                    const r = { result: Object.values(entries) };
+                    queueMicrotask(() => { if (typeof r.onsuccess === 'function') r.onsuccess({ target: r }); });
+                    return r;
+                  },
+                };
+              },
+            };
+          },
+        };
+        req.result = db;
+        if (typeof req.onsuccess === 'function') req.onsuccess({ target: req });
+      });
+      return req;
+    },
+  };
+}
+
+function makeSampleProfileResponse(profileId = 'prof_charizard') {
+  return {
+    id: profileId,
+    label: '1999 Pokemon Base Set Charizard Holo #4',
+    image: 'https://img.cardladder.com/default-charizard.jpg',
+    comboImages: {
+      'psa|g10|base': 'https://img.cardladder.com/psa10-charizard.jpg',
+      'psa|g9|base': 'https://img.cardladder.com/psa9-charizard.jpg',
+    },
+    totalPopulation: 4200,
+    totalGems: 121,
+    gemRate: 0.0288,
+    graders: [
+      {
+        grader: 'psa',
+        graderId: '544051',
+        grades: [
+          { grade: 'g10', label: '10', clValue: 11500, price: 11200, value: 121 },
+          { grade: 'g9', label: '9', clValue: 1850, price: 1790, value: 642 },
+          { grade: 'g8', label: '8', clValue: 610, price: 590, value: 1240 },
+          { grade: 'g7', label: '7', clValue: 340, price: 325, value: 890 },
+        ],
+      },
+    ],
+  };
+}
+
+function buildCardLadderShell(doc, opts = {}) {
+  const app = doc.createElement('div');
+  app.id = 'app';
+  if (opts.collapsed) app.classList.add('nav-collapsed');
+  if (opts.dark !== false) doc.body.classList.add('dark');
+  doc.body.style.setProperty('--theme-background', opts.dark === false ? '#FFFFFF' : '#13151B');
+  doc.body.style.setProperty('--theme-color', opts.dark === false ? '#09090B' : '#F0F6FC');
+
+  const nav = doc.createElement('nav');
+  if (opts.drawerOpen) nav.classList.add('open');
+
+  const makeNavLink = (href, label) => {
+    const a = doc.createElement('a');
+    a.className = `nav-item${opts.collapsed ? ' collapsed' : ''}`;
+    a.href = href;
+    const tw = doc.createElement('div');
+    tw.className = 'text-wrapper';
+    tw.textContent = label;
+    a.appendChild(tw);
+    return a;
+  };
+
+  const dashLink = makeNavLink('https://app.cardladder.com/dashboard', 'Dashboard');
+  const colLink = makeNavLink('https://app.cardladder.com/collection', 'Collection');
+  const salesLink = makeNavLink('https://app.cardladder.com/sales-history', 'Sales');
+  const collapseBtn = doc.createElement('button');
+  collapseBtn.className = 'nav-item collapse-toggle medium-up';
+  nav.append(dashLink, colLink, salesLink, collapseBtn);
+
+  const main = doc.createElement('main');
+  const header = doc.createElement('header');
+  const menuBtn = doc.createElement('button');
+  menuBtn.className = 'menu icon-button';
+  header.appendChild(menuBtn);
+
+  const content = doc.createElement('section');
+  content.id = 'content';
+  const mask = doc.createElement('div');
+  mask.className = 'mask';
+  const panelView = doc.createElement('div');
+  panelView.className = 'panel-view';
+  content.append(mask, panelView);
+
+  main.append(header, content);
+  app.append(nav, main);
+  doc.body.appendChild(app);
+
+  return { app, nav, dashLink, colLink, salesLink, collapseBtn, header, menuBtn, content, mask, panelView };
+}
+
+describe('cardladder/api: same-origin IDB token reader & httpcertlookup -> httpprofile client', () => {
+  beforeEach(() => {
+    clearProfileCache();
+  });
+
+  it('reads unexpired Firebase Auth & App Check tokens from IndexedDB and ignores expired or missing DBs', async () => {
+    const now = () => 1_700_000_000_000;
+    const idb = makeMockIndexedDB({
+      [CL_AUTH_IDB_NAME]: {
+        [CL_AUTH_IDB_STORE]: {
+          k1: { value: { stsTokenManager: { accessToken: 'auth_live_tok', expirationTime: now() + 3600_000 } } },
+        },
+      },
+      [CL_APPCHECK_IDB_NAME]: {
+        [CL_APPCHECK_IDB_STORE]: {
+          [CL_APPCHECK_COMPOSITE_KEY]: {
+            compositeKey: CL_APPCHECK_COMPOSITE_KEY,
+            value: { token: 'appcheck_live_tok', expireTimeMillis: now() + 1800_000 },
+          },
+        },
+      },
+    });
+
+    const tokens = await readCardLadderTokens({ indexedDB: idb, now });
+    assert.deepEqual(tokens, { authToken: 'auth_live_tok', appCheckToken: 'appcheck_live_tok' });
+
+    // Expired tokens return null
+    const later = () => 1_700_010_000_000;
+    assert.equal(await readFirebaseAuthToken({ indexedDB: idb, now: later }), null);
+    assert.equal(await readFirebaseAppCheckToken({ indexedDB: idb, now: later }), null);
+
+    // Missing DB aborts creation and returns nulls cleanly
+    const emptyIdb = makeMockIndexedDB({});
+    const missing = await readCardLadderTokens({ indexedDB: emptyIdb, now });
+    assert.deepEqual(missing, { authToken: null, appCheckToken: null });
+    assert.equal(emptyIdb.abortedCreations, 2);
+  });
+
+  it('chains httpcertlookup -> httpprofile, caches profile by canonicalProfileId, and handles unsupported graders', async () => {
+    const calls = [];
+    const mockFetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, headers: init.headers, data: body.data });
+      if (url.endsWith('/httpcertlookup')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            result: {
+              label: 'Fallback Label',
+              profileId: 'psa-544051',
+              grader: 'psa',
+              grade: 'g9',
+              profile: { canonicalProfileId: 'prof_charizard' },
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/httpprofile')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ result: makeSampleProfileResponse(body.data.profileId) }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: { message: 'Not found' } }) };
+    };
+
+    const res1 = await lookupCardLadderSlab('PSA', '123456789', {
+      fetch: mockFetch,
+      tokens: { authToken: 'jwt_1', appCheckToken: 'ac_1' },
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.label, '1999 Pokemon Base Set Charizard Holo #4');
+    assert.equal(res1.gradeLabel, '9');
+    assert.equal(res1.clValue, 1850);
+    assert.equal(res1.lastSold, 1790);
+    assert.equal(res1.pop, 642);
+    assert.equal(res1.totalPopulation, 4200);
+    assert.equal(res1.gemRate, 0.0288);
+    assert.equal(res1.imageUrl, 'https://img.cardladder.com/psa9-charizard.jpg');
+    assert.equal(res1.profileId, 'prof_charizard');
+    assert.deepEqual(res1.keyGrades.map((g) => g.label), ['10', '9', '8']);
+    assert.equal(res1.allGrades.length, 4);
+    assert.equal(calls[0].headers.Authorization, 'Bearer jwt_1');
+    assert.equal(calls[0].headers['X-Firebase-AppCheck'], 'ac_1');
+    assert.equal(calls.filter((c) => c.url.endsWith('/httpprofile')).length, 1);
+
+    // Second cert with same canonicalProfileId hits profile cache (only 1 httpprofile call total)
+    const res2 = await lookupCardLadderSlab('PSA', '987654321', {
+      fetch: mockFetch,
+      tokens: { authToken: 'jwt_1', appCheckToken: 'ac_1' },
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(calls.filter((c) => c.url.endsWith('/httpprofile')).length, 1);
+
+    // TAG is not supported on Card Ladder -> fast local skip without network call
+    const tagRes = await lookupCardLadderSlab('TAG', 'A1234567', { fetch: mockFetch, tokens: {} });
+    assert.equal(tagRes.ok, false);
+    assert.equal(tagRes.reason, 'unsupported_grader');
+
+    // selectKeyGrades handles half grades cleanly
+    const keyHalf = selectKeyGrades([
+      { grade: 'g10', label: '10', rank: 10, clValue: 1000, lastSold: null, pop: 5 },
+      { grade: 'g9.5', label: '9.5', rank: 9.5, clValue: 450, lastSold: null, pop: 40 },
+      { grade: 'g9', label: '9', rank: 9, clValue: 220, lastSold: null, pop: 120 },
+      { grade: 'g8.5', label: '8.5', rank: 8.5, clValue: 130, lastSold: null, pop: 90 },
+    ], 'g9.5', 3);
+    assert.deepEqual(keyHalf.map((g) => g.label), ['10', '9.5', '9']);
+  });
+});
+
+describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, live Pop Report rows & actions', () => {
   let env;
   beforeEach(() => { env = null; });
   afterEach(() => {
@@ -64,63 +308,73 @@ describe('scanner/overlay: Shadow DOM lifecycle, collection tray, quick-comps & 
     }
   });
 
-  it('mounts isolated Shadow DOM, locks body scroll, stops camera tracks + worker on Escape close', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
-    env.document.body.style.overflow = 'auto';
+  it('mounts inside #content, supports Stop Camera -> Resume Scanning, enriches rows live with expandable Pop Report, and runs Save/Export/Clear', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
 
     let trackStopped = 0;
-    const fakeStream = {
-      getTracks: () => [{ stop: () => { trackStopped++; } }],
+    let cameraStarts = 0;
+    const fakeGetUserMedia = async () => {
+      cameraStarts++;
+      return { getTracks: () => [{ stop: () => { trackStopped++; } }] };
     };
     const bridge = makeFakeBridge();
-    let closedCalled = 0;
 
-    const handle = openSlabScannerOverlay({
-      mode: 'collection',
+    const lookupSlab = async (grader, cert) => {
+      if (grader === 'PSA' && cert === '123456789') {
+        return {
+          ok: true,
+          grader: 'PSA',
+          clGrader: 'psa',
+          cert,
+          label: '1999 Charizard Holo #4',
+          grade: 'g9',
+          gradeLabel: '9',
+          clValue: 1850,
+          lastSold: 1790,
+          pop: 642,
+          totalPopulation: 4200,
+          gemRate: 0.0288,
+          imageUrl: 'https://img.cardladder.com/psa9.jpg',
+          profileId: 'prof_charizard',
+          keyGrades: [
+            { grade: 'g10', label: '10', clValue: 11500, lastSold: 11200, pop: 121 },
+            { grade: 'g9', label: '9', clValue: 1850, lastSold: 1790, pop: 642 },
+            { grade: 'g8', label: '8', clValue: 610, lastSold: 590, pop: 1240 },
+          ],
+          allGrades: [
+            { grade: 'g10', label: '10', clValue: 11500, lastSold: 11200, pop: 121 },
+            { grade: 'g9', label: '9', clValue: 1850, lastSold: 1790, pop: 642 },
+            { grade: 'g8', label: '8', clValue: 610, lastSold: 590, pop: 1240 },
+          ],
+        };
+      }
+      return { ok: false, reason: 'not_found', grader, cert };
+    };
+
+    let savedPayload = null;
+    let exportedPayload = null;
+
+    const ws = createScannerWorkspace({
+      mountContainer: content,
       bridge,
-      getUserMedia: async () => fakeStream,
-      onClose: () => { closedCalled++; },
+      getUserMedia: fakeGetUserMedia,
+      lookupSlab,
+      onSaveToCollection: async (payload) => { savedPayload = payload; },
+      onExportCsv: (payload) => { exportedPayload = payload; },
     });
 
-    // Wait a microtask for startCamera() to attach fakeStream
     await Promise.resolve();
     await Promise.resolve();
 
-    assert.equal(env.document.body.style.overflow, 'hidden');
-    assert.ok(env.document.getElementById(OVERLAY_HOST_ID));
-    assert.ok(handle.shadowRoot, 'overlay must use Shadow DOM');
-    const styleNode = handle.shadowRoot.querySelector('style');
-    assert.ok(styleNode && styleNode.textContent === SCANNER_OVERLAY_CSS);
+    assert.ok(env.document.getElementById(WORKSPACE_HOST_ID));
+    assert.equal(ws.host.parentNode, content);
+    assert.equal(ws.shadowRoot.querySelector('style').textContent, SCANNER_WORKSPACE_CSS);
+    assert.equal(cameraStarts, 1);
+    assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, false);
 
-    // Escape closes overlay and restores body scroll + tears down camera & worker
-    env.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
-
-    assert.equal(handle.getState().closed, true);
-    assert.equal(closedCalled, 1);
-    assert.equal(trackStopped, 1);
-    assert.equal(bridge.terminated, 1);
-    assert.equal(env.document.body.style.overflow, 'auto');
-    assert.equal(env.document.getElementById(OVERLAY_HOST_ID), null);
-  });
-
-  it('collection mode deduplicates slabs, reports TAG/ACE non-importable, removes chips, and exports CSV with defaults', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
-    const bridge = makeFakeBridge();
-    let importedPayload = null;
-
-    const handle = openSlabScannerOverlay({
-      mode: 'collection',
-      bridge,
-      getUserMedia: async () => { throw Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }); },
-      onImport: async (payload) => { importedPayload = payload; },
-    });
-    await new Promise((r) => setTimeout(r, 0));
-
-    // Camera denied -> fallback notice visible
-    assert.equal(handle.shadowRoot.querySelector('.ov-fallback').hidden, false);
-
-    // Feed detections including duplicate PSA, BGS, and unsupported TAG + unread candidate label
-    handle.addDetections(
+    // Feed detections: PSA (enrichable), duplicate PSA, BGS (lookup fails gracefully), TAG (non-CL)
+    ws.addDetections(
       [
         { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
         { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
@@ -132,86 +386,90 @@ describe('scanner/overlay: Shadow DOM lifecycle, collection tray, quick-comps & 
       600,
     );
 
-    assert.equal(handle.getState().scanned.length, 3);
-    assert.equal(handle.shadowRoot.querySelectorAll('.ov-box-hit').length, 3);
-    assert.equal(handle.shadowRoot.querySelectorAll('.ov-box-unread').length, 1);
-    assert.match(handle.shadowRoot.querySelector('.ov-tray-summary').textContent, /2 slabs ready/);
-    assert.match(handle.shadowRoot.querySelector('.ov-tray-skipped').textContent, /1 non-importable \(TAG\)/);
+    // Wait for async enrichment lookups to resolve
+    await new Promise((r) => setTimeout(r, 15));
 
-    // Remove BGS chip via × button
-    const chips = handle.shadowRoot.querySelectorAll('.ov-chip');
-    assert.equal(chips.length, 3);
-    const bgsChip = chips.find((c) => c.dataset.key === 'BGS:0015432109');
-    bgsChip.querySelector('.ov-chip-rm').click();
-    assert.equal(handle.getState().scanned.length, 2);
+    assert.equal(ws.getState().items.length, 3);
+    assert.equal(ws.shadowRoot.querySelectorAll('.ws-box-hit').length, 3);
+    assert.equal(ws.shadowRoot.querySelectorAll('.ws-box-unread').length, 1);
+    assert.match(ws.shadowRoot.querySelector('.ws-total').textContent, /\$1,850/);
+    assert.match(ws.shadowRoot.querySelector('.ws-skipped').textContent, /1 non-CL \(TAG\)/);
 
-    // Fill optional Investment & Notes and click Import
-    const inputs = handle.shadowRoot.querySelectorAll('.ov-input');
-    inputs[0].value = '175';
-    inputs[1].value = 'Card show pickup';
+    const psaRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:123456789');
+    assert.ok(psaRow, 'PSA row should be rendered');
+    assert.match(psaRow.querySelector('.ws-row-title').textContent, /1999 Charizard Holo #4/);
+    assert.equal(psaRow.querySelector('.ws-grade-pill').textContent, '9');
+    assert.equal(psaRow.querySelector('.ws-val-main').textContent, formatCurrency(1850));
+    assert.equal(psaRow.querySelectorAll('.ws-grade-chip').length, 3);
+    assert.equal(psaRow.querySelector('.ws-pop-link').href, 'https://app.cardladder.com/profiles/prof_charizard');
 
-    const importBtn = handle.shadowRoot.querySelector('.ov-btn-primary');
-    assert.match(importBtn.textContent, /Import 1 Slab/);
-    importBtn.click();
+    // Tap row to expand inline Pop Report table
+    assert.equal(psaRow.querySelector('.ws-row-body').hidden, true);
+    psaRow.querySelector('.ws-row-head').click();
+    assert.equal(psaRow.dataset.expanded, 'true');
+    assert.equal(psaRow.querySelector('.ws-row-body').hidden, false);
+    assert.equal(psaRow.querySelectorAll('.ws-pop-table tbody tr').length, 3);
 
-    await new Promise((r) => setTimeout(r, 10));
-    assert.ok(importedPayload, 'onImport should be invoked');
-    assert.equal(importedPayload.imported.length, 1);
-    assert.equal(importedPayload.skipped.length, 1);
-    assert.equal(importedPayload.skipped[0].grader, 'TAG');
-    assert.match(importedPayload.csv, /Date Purchased,Cert #,Grader,Investment,Notes/);
-    assert.match(importedPayload.csv, /,123456789,PSA,175,Card show pickup/);
-    assert.equal(handle.getState().closed, true, 'overlay closes after successful import');
-  });
-
-  it('quick-comps mode rejects TAG/ACE with inline notice and immediately locks + closes on PSA/CGC/BGS/SGC', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/sales-history' });
-    let trackStopped = 0;
-    const bridge = makeFakeBridge();
-    let selected = null;
-
-    const handle = openSlabScannerOverlay({
-      mode: 'quick-comps',
-      bridge,
-      getUserMedia: async () => ({ getTracks: () => [{ stop: () => { trackStopped++; } }] }),
-      onSelect: (hit) => { selected = hit; },
-    });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // TAG slab -> stays open and shows inline notice
-    handle.addDetections([{ grader: 'TAG', cert: 'A1234567' }], [], 640, 480);
-    assert.equal(selected, null);
-    assert.equal(handle.getState().closed, false);
-    assert.equal(handle.shadowRoot.querySelector('.ov-notice').hidden, false);
-    assert.match(handle.shadowRoot.querySelector('.ov-notice').textContent, /TAG/);
-
-    // BGS slab -> locks immediately, stops camera + worker, closes overlay, calls onSelect
-    handle.addDetections([{ grader: 'BGS', cert: '0015432109' }], [], 640, 480);
-    assert.deepEqual(selected, { grader: 'BGS', cert: '0015432109', clGrader: 'beckett' });
-    assert.equal(handle.getState().closed, true);
+    // Stop Camera -> kills tracks and collapses viewfinder cleanly
+    ws.shadowRoot.querySelector('.ws-header .ws-btn-stop').click();
     assert.equal(trackStopped, 1);
+    assert.equal(ws.getState().cameraActive, false);
+    assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, true);
+
+    // Resume Scanning -> re-expands viewfinder & acquires camera again
+    ws.shadowRoot.querySelector('.ws-header .ws-btn-primary').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(cameraStarts, 2);
+    assert.equal(ws.getState().cameraActive, true);
+    assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, false);
+
+    // Remove BGS row via × button (without expanding/affecting other rows)
+    const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
+    bgsRow.querySelector('.ws-row-rm').click();
+    assert.equal(ws.getState().items.length, 2);
+
+    // Fill optional Investment & Notes, test Export CSV and Save to Collection
+    const inputs = ws.shadowRoot.querySelectorAll('.ws-input');
+    inputs[0].value = '1750';
+    inputs[1].value = 'Card show';
+
+    ws.shadowRoot.querySelector('.ws-btn-export').click();
+    assert.ok(exportedPayload);
+    assert.match(exportedPayload.csv, /,123456789,PSA,1750,Card show/);
+
+    ws.shadowRoot.querySelector('.ws-btn-save').click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(savedPayload);
+    assert.equal(savedPayload.imported.length, 1);
+    assert.equal(savedPayload.skipped.length, 1);
+    assert.equal(savedPayload.skipped[0].grader, 'TAG');
+
+    ws.close();
+    assert.equal(ws.getState().closed, true);
+    assert.equal(trackStopped, 2);
     assert.equal(bridge.terminated, 1);
   });
 
   it('handles Photo and Video Sweep file inputs cleanly even when camera is unavailable', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
     const origCreateBitmap = globalThis.createImageBitmap;
     globalThis.createImageBitmap = async () => ({ width: 400, height: 300, close() {} });
 
     let scanCall = 0;
     const bridge = makeFakeBridge(async () => {
       scanCall++;
-      if (scanCall === 1) {
-        return { detections: [{ grader: 'PSA', cert: '87654321' }], candidateLabels: [] };
-      }
-      return { detections: [{ grader: 'CGC', cert: '4012345678' }], candidateLabels: [] };
+      return scanCall === 1
+        ? { detections: [{ grader: 'PSA', cert: '87654321' }], candidateLabels: [] }
+        : { detections: [{ grader: 'CGC', cert: '4012345678' }], candidateLabels: [] };
     });
 
-    const handle = openSlabScannerOverlay({
-      mode: 'collection',
+    const ws = createScannerWorkspace({
+      mountContainer: content,
       bridge,
       getUserMedia: null,
+      lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
       extractVideo: async () => ({
         ok: true,
         width: 400,
@@ -221,22 +479,23 @@ describe('scanner/overlay: Shadow DOM lifecycle, collection tray, quick-comps & 
     });
 
     try {
-      await handle.handlePhotoFile(new MockFile(['img'], 'slab.jpg', { type: 'image/jpeg' }));
-      await handle.handleVideoFile(new MockFile(['vid'], 'sweep.mov', { type: 'video/quicktime' }));
+      await ws.handlePhotoFile(new MockFile(['img'], 'slab.jpg', { type: 'image/jpeg' }));
+      await ws.handleVideoFile(new MockFile(['vid'], 'sweep.mov', { type: 'video/quicktime' }));
 
+      // Newest first: CGC from video, then PSA from photo
       assert.deepEqual(
-        handle.getState().scanned.map((s) => `${s.grader}:${s.cert}`),
-        ['PSA:87654321', 'CGC:4012345678'],
+        ws.getState().items.map((s) => `${s.grader}:${s.cert}`),
+        ['CGC:4012345678', 'PSA:87654321'],
       );
     } finally {
-      handle.close();
+      ws.close();
       if (origCreateBitmap === undefined) delete globalThis.createImageBitmap;
       else globalThis.createImageBitmap = origCreateBitmap;
     }
   });
 });
 
-describe('cardladder/collection-scanner: Option 1 /collection mount & pure-DOM Cert CSV upload', () => {
+describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to Collection & pure-DOM Cert CSV upload', () => {
   let env;
   beforeEach(() => { env = null; });
   afterEach(() => {
@@ -246,107 +505,168 @@ describe('cardladder/collection-scanner: Option 1 /collection mount & pure-DOM C
     }
   });
 
-  function buildCollectionDom(doc) {
-    const view = doc.createElement('div');
-    view.className = 'collection-view';
-    const actions = doc.createElement('div');
-    actions.className = 'align';
-    const addBtn = doc.createElement('button');
-    addBtn.className = 'icon-button add-card';
-    actions.appendChild(addBtn);
-    view.appendChild(actions);
-    doc.body.appendChild(view);
-    return { view, actions, addBtn };
-  }
+  it('injects Scan Slabs after Collection nav item, mirrors collapsed state, dismisses mobile drawer, and preserves list across nav switches', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/sales-history' });
+    const { app, nav, dashLink, colLink, salesLink, mask, panelView } = buildCardLadderShell(env.document, {
+      collapsed: true,
+      drawerOpen: true,
+      dark: true,
+    });
 
-  it('mounts Scan Slabs button on /collection and unmounts cleanly on SPA route leave', () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
-    const { actions, addBtn } = buildCollectionDom(env.document);
+    let maskClicked = 0;
+    mask.addEventListener('click', () => {
+      maskClicked++;
+      nav.classList.remove('open');
+    });
 
-    const ctl = mountCollectionScanner({ openOverlay: () => ({ close() {} }) });
-    const scanBtn = env.document.getElementById(COLLECTION_SCAN_BTN_ID);
-    assert.ok(scanBtn, 'Scan Slabs button should mount on /collection');
-    assert.equal(scanBtn.parentNode, actions);
-    assert.equal(scanBtn.nextSibling, addBtn, 'Scan Slabs button should sit directly beside Add Card button');
-    const styleEl = env.document.getElementById(CL_SCAN_STYLE_ID);
-    assert.ok(styleEl, 'Card Ladder scan button CSS should be injected');
-    assert.match(styleEl.textContent, /\.psa-cf-cl-scan-pill:not\(:last-child\)\{margin-right:20px\}/);
-    assert.match(styleEl.textContent, /\.psa-cf-cl-scan-icon:not\(:last-child\)\{margin-right:10px\}/);
+    const theme = readCardLadderTheme(env.document);
+    assert.equal(theme.mode, 'dark');
+    assert.equal(theme.bg, '#13151B');
 
-    // bfcache-persisted pagehide must not tear down the scanner
+    const ctl = mountSidebarScanner({
+      workspaceOptions: {
+        bridge: makeFakeBridge(),
+        getUserMedia: null,
+        lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
+      },
+    });
+
+    const navBtn = env.document.getElementById(SIDEBAR_SCAN_BTN_ID);
+    assert.ok(navBtn, 'Scan Slabs button must mount in #app > nav');
+    assert.ok(env.document.getElementById(SIDEBAR_SCAN_STYLE_ID), 'sidebar CSS must be injected');
+    assert.equal(navBtn.parentNode, nav);
+    assert.equal(colLink.nextSibling, navBtn, 'Scan Slabs must sit directly after Collection link');
+    assert.equal(navBtn.classList.contains('collapsed'), true, 'must mirror collapsed sidebar state');
+
+    // Expanding sidebar removes collapsed class on next sync
+    app.classList.remove('nav-collapsed');
+    dashLink.classList.remove('collapsed');
+    colLink.classList.remove('collapsed');
+    salesLink.classList.remove('collapsed');
+    ctl.sync();
+    assert.equal(navBtn.classList.contains('collapsed'), false);
+
+    // Click Scan Slabs -> dismisses mobile drawer, hides .panel-view, mounts workspace
+    navBtn.click();
+    assert.equal(maskClicked, 1, 'mobile drawer mask should be clicked to dismiss drawer');
+    assert.equal(panelView.style.display, 'none');
+    assert.equal(navBtn.classList.contains('psa-cf-cl-nav-active'), true);
+
+    const ws = ctl.getWorkspace();
+    assert.ok(ws);
+    ws.addDetections([{ grader: 'PSA', cert: '123456789' }], [], 640, 480);
+    assert.equal(ctl.getPreservedItems().length, 1);
+
+    // Clicking another sidebar nav link closes workspace, restores .panel-view, and preserves items
+    salesLink.click();
+    assert.equal(ctl.getWorkspace(), null);
+    assert.equal(panelView.style.display, '');
+    assert.equal(navBtn.classList.contains('psa-cf-cl-nav-active'), false);
+    assert.equal(ctl.getPreservedItems().length, 1);
+
+    // Re-opening Scan Slabs restores the preserved card list cleanly
+    navBtn.click();
+    assert.deepEqual(
+      ctl.getWorkspace().getState().items.map((i) => i.key),
+      ['PSA:123456789'],
+    );
+
+    // bfcache-persisted pagehide must NOT tear down the sidebar scanner
     env.window.dispatchEvent({ type: 'pagehide', persisted: true });
-    assert.ok(env.document.getElementById(COLLECTION_SCAN_BTN_ID), 'button must survive persisted pagehide');
+    assert.ok(env.document.getElementById(SIDEBAR_SCAN_BTN_ID));
 
-    // Navigate away to /sales-history via SPA route change
-    env.location.setUrl('https://app.cardladder.com/sales-history');
-    env.window.dispatchEvent({ type: 'popstate' });
-    assert.equal(env.document.getElementById(COLLECTION_SCAN_BTN_ID), null, 'button must unmount off /collection');
-
-    // Navigate back to /collection -> remounts cleanly
-    env.location.setUrl('https://app.cardladder.com/collection');
-    env.window.dispatchEvent({ type: 'popstate' });
-    assert.ok(env.document.getElementById(COLLECTION_SCAN_BTN_ID));
     ctl.teardown();
-    assert.equal(env.document.getElementById(COLLECTION_SCAN_BTN_ID), null);
+    assert.equal(env.document.getElementById(SIDEBAR_SCAN_BTN_ID), null);
+    assert.equal(panelView.style.display, '');
   });
 
-  it('automates Add Card -> Cert CSV -> DataTransfer File injection + change event via pure DOM', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
-    const { addBtn } = buildCollectionDom(env.document);
+  it('navigates in-SPA to /collection via sidebar link and runs pure-DOM Add -> Cert CSV upload on Save to Collection', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { colLink, panelView } = buildCardLadderShell(env.document);
 
     let receivedCsv = null;
     let receivedFileName = null;
 
-    // Simulate Card Ladder's Add Card chooser modal opening on Add click
-    addBtn.addEventListener('click', () => {
-      const modal = env.document.createElement('div');
-      modal.className = 'other-options';
-      const certCsvCard = env.document.createElement('div');
-      certCsvCard.className = 'cta-card card';
-      const h5 = env.document.createElement('h5');
-      h5.textContent = 'Cert CSV';
-      certCsvCard.appendChild(h5);
-      modal.appendChild(certCsvCard);
-      env.document.body.appendChild(modal);
+    // Simulate Vue Router clicking Collection sidebar link -> mounts .collection-view with button.add-card
+    colLink.addEventListener('click', () => {
+      env.location.setUrl('https://app.cardladder.com/collection');
+      const view = env.document.createElement('div');
+      view.className = 'collection-view';
+      const addBtn = env.document.createElement('button');
+      addBtn.className = 'icon-button add-card';
+      addBtn.addEventListener('click', () => {
+        const modal = env.document.createElement('div');
+        modal.className = 'other-options';
+        const certCsvCard = env.document.createElement('div');
+        certCsvCard.className = 'cta-card card';
+        const h5 = env.document.createElement('h5');
+        h5.textContent = 'Cert CSV';
+        certCsvCard.appendChild(h5);
+        modal.appendChild(certCsvCard);
+        env.document.body.appendChild(modal);
 
-      // Simulate Cert CSV upload modal opening on Cert CSV card click
-      certCsvCard.addEventListener('click', () => {
-        const uploadWrap = env.document.createElement('div');
-        uploadWrap.className = 'file-upload';
-        const input = env.document.createElement('input');
-        input.setAttribute('type', 'file');
-        input.setAttribute('accept', '.csv');
-        input.addEventListener('change', async () => {
-          const f = input.files && input.files[0];
-          if (f) {
-            receivedFileName = f.name;
-            receivedCsv = await f.text();
-          }
+        certCsvCard.addEventListener('click', () => {
+          const uploadWrap = env.document.createElement('div');
+          uploadWrap.className = 'file-upload';
+          const input = env.document.createElement('input');
+          input.setAttribute('type', 'file');
+          input.setAttribute('accept', '.csv');
+          input.addEventListener('change', async () => {
+            const f = input.files && input.files[0];
+            if (f) {
+              receivedFileName = f.name;
+              receivedCsv = await f.text();
+            }
+          });
+          uploadWrap.appendChild(input);
+          env.document.body.appendChild(uploadWrap);
         });
-        uploadWrap.appendChild(input);
-        env.document.body.appendChild(uploadWrap);
       });
+      view.appendChild(addBtn);
+      panelView.appendChild(view);
     });
 
-    const csv = 'Date Purchased,Cert #,Grader,Investment,Notes\r\n,123456789,PSA,100,Show\r\n,0015432109,Beckett,,';
-    const res = await automateCardLadderCertCsvUpload(csv, {
-      document: env.document,
+    const ctl = mountSidebarScanner({
       File: MockFile,
       DataTransfer: MockDataTransfer,
       Event: class MockEvent { constructor(type, init) { this.type = type; Object.assign(this, init); } },
       timeoutMs: 500,
       pollMs: 5,
+      workspaceOptions: {
+        bridge: makeFakeBridge(),
+        getUserMedia: null,
+        lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
+      },
     });
 
-    await Promise.resolve();
-    assert.equal(res.ok, true);
+    env.document.getElementById(SIDEBAR_SCAN_BTN_ID).click();
+    const ws = ctl.getWorkspace();
+    ws.addDetections([
+      { grader: 'PSA', cert: '123456789' },
+      { grader: 'BGS', cert: '0015432109' },
+    ], [], 640, 480);
+
+    ws.shadowRoot.querySelector('.ws-btn-save').click();
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(env.location.pathname, '/collection');
+    assert.equal(ctl.getWorkspace(), null, 'workspace closes before /collection Cert CSV handoff');
+    assert.equal(panelView.style.display, '', '.panel-view restored for /collection');
     assert.equal(receivedFileName, 'scanned-slabs.csv');
-    assert.equal(receivedCsv, csv);
+    assert.match(receivedCsv, /123456789,PSA/);
+    assert.match(receivedCsv, /0015432109,Beckett/);
+    assert.equal(ctl.getPreservedItems().length, 0, 'preserved list clears after successful save');
+    ctl.teardown();
   });
 
-  it('throws a clear error when Card Ladder Cert CSV modal is not present', async () => {
+  it('automateCardLadderCertCsvUpload throws a clear error when Card Ladder Cert CSV modal is not present', async () => {
     env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
-    buildCollectionDom(env.document);
+    const view = env.document.createElement('div');
+    view.className = 'collection-view';
+    const addBtn = env.document.createElement('button');
+    addBtn.className = 'icon-button add-card';
+    view.appendChild(addBtn);
+    env.document.body.appendChild(view);
 
     await assert.rejects(
       () => automateCardLadderCertCsvUpload('Date Purchased,Cert #,Grader,Investment,Notes', {
@@ -358,97 +678,5 @@ describe('cardladder/collection-scanner: Option 1 /collection mount & pure-DOM C
       }),
       /Cert CSV/i,
     );
-  });
-});
-
-describe('cardladder/quick-comps-scanner: Option 2 /sales-history mount & single-slab navigation', () => {
-  let env;
-  beforeEach(() => { env = null; });
-  afterEach(() => {
-    if (env) {
-      env.window.dispatchEvent({ type: 'pagehide' });
-      env.restore();
-    }
-  });
-
-  it('mounts Scan icon button beside .search-area on /sales-history, navigates on scan, and unmounts on route leave', () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/sales-history' });
-    const sf = env.document.createElement('div');
-    sf.className = 'shared-filters';
-    const align = env.document.createElement('div');
-    align.className = 'align';
-    const searchArea = env.document.createElement('div');
-    searchArea.className = 'search-area search-area-filters';
-    const tuneWrap = env.document.createElement('div');
-    align.append(searchArea, tuneWrap);
-    sf.appendChild(align);
-    env.document.body.appendChild(sf);
-
-    let openedOpts = null;
-    const ctl = mountQuickCompsScanner({
-      openOverlay: (opts) => { openedOpts = opts; return { close() {} }; },
-    });
-
-    const btn = env.document.getElementById(QUICK_COMPS_SCAN_BTN_ID);
-    assert.ok(btn, 'Scan icon button should mount on /sales-history');
-    assert.equal(btn.parentNode, align);
-    assert.equal(searchArea.nextSibling, btn);
-
-    btn.click();
-    assert.ok(openedOpts && openedOpts.mode === 'quick-comps');
-
-    // Simulate decoding a Beckett BGS slab -> navigates to sales-history?cert=...&grader=beckett&psa_cf_profile=1
-    openedOpts.onSelect({ grader: 'BGS', cert: '0015432109', clGrader: 'beckett' });
-    assert.deepEqual(env.location.assigned, [
-      'https://app.cardladder.com/sales-history?cert=0015432109&grader=beckett&psa_cf_profile=1',
-    ]);
-
-    // Verify URL builder for all 4 Card Ladder graders + TAG rejection
-    assert.equal(buildQuickCompsUrl('PSA', '123456789'), 'https://app.cardladder.com/sales-history?cert=123456789&grader=psa&psa_cf_profile=1');
-    assert.equal(buildQuickCompsUrl('CGC', '4012345678'), 'https://app.cardladder.com/sales-history?cert=4012345678&grader=cgc&psa_cf_profile=1');
-    assert.equal(buildQuickCompsUrl('SGC', '1234567-001'), 'https://app.cardladder.com/sales-history?cert=1234567-001&grader=sgc&psa_cf_profile=1');
-    assert.equal(buildQuickCompsUrl('TAG', 'A1234567'), null);
-
-    // bfcache-persisted pagehide must not tear down the quick-comps scanner
-    env.window.dispatchEvent({ type: 'pagehide', persisted: true });
-    assert.ok(env.document.getElementById(QUICK_COMPS_SCAN_BTN_ID), 'button must survive persisted pagehide');
-
-    // Leave /sales-history -> button unmounts
-    env.location.setUrl('https://app.cardladder.com/profiles/prof_1');
-    env.window.dispatchEvent({ type: 'popstate' });
-    assert.equal(env.document.getElementById(QUICK_COMPS_SCAN_BTN_ID), null);
-    ctl.teardown();
-  });
-
-  it('respects runtime localStorage flag overrides ("0" disables mounting even when compiled in)', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/sales-history' });
-    const sf = env.document.createElement('div');
-    sf.className = 'shared-filters';
-    const align = env.document.createElement('div');
-    const searchArea = env.document.createElement('div');
-    searchArea.className = 'search-area search-area-filters';
-    align.appendChild(searchArea);
-    sf.appendChild(align);
-    env.document.body.appendChild(sf);
-
-    globalThis.__FEATURE_CL_COLLECTION_SCANNER__ = true;
-    globalThis.__FEATURE_CL_QUICK_COMPS__ = true;
-    try {
-      // Disable via localStorage override
-      env.localStorage.setItem('psa_cf_flag_clQuickComps', '0');
-      env.localStorage.setItem('psa_cf_flag_clCollectionScanner', '0');
-
-      const pageMod = await import(`../src/cardladder/page.js?flag_gate=${Date.now()}`);
-      pageMod.runCardLadderPage();
-      assert.equal(env.document.getElementById(QUICK_COMPS_SCAN_BTN_ID), null, 'quick-comps must stay off when localStorage flag=0');
-
-      // Re-enable via localStorage override -> mounts cleanly!
-      env.localStorage.setItem('psa_cf_flag_clQuickComps', '1');
-      pageMod.runCardLadderPage();
-      assert.ok(env.document.getElementById(QUICK_COMPS_SCAN_BTN_ID), 'quick-comps should mount when compiled in and localStorage flag=1');
-    } finally {
-      delete globalThis.__FEATURE_CL_COLLECTION_SCANNER__;
-      delete globalThis.__FEATURE_CL_QUICK_COMPS__;
-    }
   });
 });

@@ -1,19 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
-import * as esbuild from 'esbuild';
 import { ensureImageData } from './helpers/mock-dom.mjs';
-import { buildFeatureDefines } from '../scripts/build.mjs';
-import {
-  COMPILED_FEATURES,
-  FEATURE_CL_COLLECTION_SCANNER,
-  FEATURE_CL_QUICK_COMPS,
-  FEATURE_STORAGE_PREFIX,
-  isFeatureEnabled,
-  readFeatureOverride,
-} from '../src/features.js';
 import {
   ALL_SCANNER_GRADERS,
   CARD_LADDER_CSV_HEADERS,
@@ -42,8 +30,6 @@ import {
 } from '../src/scanner/video.js';
 
 const ImageDataCtor = ensureImageData();
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = resolve(__dirname, '..');
 
 function makeRgba(w, h, r = 128, g = 128, b = 128) {
   const img = new ImageDataCtor(w, h);
@@ -226,92 +212,6 @@ function makeSyntheticMp4({
   const pass1 = buildFile(0);
   return buildFile(pass1.mdatDataOffset).bytes.buffer;
 }
-
-describe('features.js: compile-time & runtime flag gating + esbuild DCE', () => {
-  it('defaults compile-time flags to false in Node ESM and blocks localStorage overrides', () => {
-    assert.equal(FEATURE_CL_COLLECTION_SCANNER, false);
-    assert.equal(FEATURE_CL_QUICK_COMPS, false);
-    assert.deepEqual(COMPILED_FEATURES, { clCollectionScanner: false, clQuickComps: false });
-
-    const mockStorage = {
-      getItem: (k) => (k.startsWith(FEATURE_STORAGE_PREFIX) ? '1' : null),
-    };
-    assert.equal(isFeatureEnabled('clCollectionScanner', mockStorage), false);
-    assert.equal(isFeatureEnabled('clQuickComps', mockStorage), false);
-    assert.equal(isFeatureEnabled('unknownFeature', mockStorage), false);
-  });
-
-  it('honors runtime localStorage overrides when compiled in (experimental)', async () => {
-    globalThis.__FEATURE_CL_COLLECTION_SCANNER__ = true;
-    globalThis.__FEATURE_CL_QUICK_COMPS__ = true;
-    try {
-      const mod = await import(`../src/features.js?compiled_test=${Date.now()}`);
-      assert.equal(mod.FEATURE_CL_COLLECTION_SCANNER, true);
-      assert.equal(mod.FEATURE_CL_QUICK_COMPS, true);
-
-      const map = new Map();
-      const storage = { getItem: (k) => (map.has(k) ? map.get(k) : null) };
-      assert.equal(mod.isFeatureEnabled('clCollectionScanner', storage), true);
-      assert.equal(mod.isFeatureEnabled('clQuickComps', storage, false), false);
-
-      map.set('psa_cf_flag_clCollectionScanner', '0');
-      assert.equal(mod.isFeatureEnabled('clCollectionScanner', storage), false);
-
-      map.set('psa_cf_flag_clCollectionScanner', 'false');
-      assert.equal(mod.isFeatureEnabled('clCollectionScanner', storage), false);
-
-      map.set('psa_cf_flag_clQuickComps', 'true');
-      assert.equal(mod.isFeatureEnabled('clQuickComps', storage, false), true);
-
-      const throwingStorage = { getItem() { throw new Error('SecurityError'); } };
-      assert.equal(mod.readFeatureOverride('clCollectionScanner', throwingStorage), null);
-      assert.equal(mod.isFeatureEnabled('clCollectionScanner', throwingStorage), true);
-      assert.equal(mod.isFeatureEnabled('nonexistent', storage), false);
-    } finally {
-      delete globalThis.__FEATURE_CL_COLLECTION_SCANNER__;
-      delete globalThis.__FEATURE_CL_QUICK_COMPS__;
-    }
-  });
-
-  it('dead-code-eliminates guarded scanner imports when buildFeatureDefines(false) is used', async () => {
-    const contents = `
-      import { isFeatureEnabled } from './src/features.js';
-      import { buildCardLadderCertCsv } from './src/scanner/graders.js';
-      import { createMultiSlabWorkerBridge } from './src/scanner/multi-slab.js';
-      import { extractLuckyVideoFrames } from './src/scanner/video.js';
-      if (typeof __FEATURE_CL_COLLECTION_SCANNER__ !== 'undefined' && __FEATURE_CL_COLLECTION_SCANNER__ && isFeatureEnabled('clCollectionScanner')) {
-        console.log(buildCardLadderCertCsv([]), createMultiSlabWorkerBridge(), extractLuckyVideoFrames());
-      }
-    `;
-    const prod = await esbuild.build({
-      stdin: { contents, resolveDir: ROOT, loader: 'js' },
-      bundle: true,
-      format: 'iife',
-      write: false,
-      define: buildFeatureDefines(false),
-    });
-    const exp = await esbuild.build({
-      stdin: { contents, resolveDir: ROOT, loader: 'js' },
-      bundle: true,
-      format: 'iife',
-      write: false,
-      define: buildFeatureDefines(true),
-    });
-
-    const prodText = prod.outputFiles[0].text;
-    const expText = exp.outputFiles[0].text;
-    assert.equal(prodText.includes('src/scanner/graders.js'), false, 'graders.js must be 100% eliminated');
-    assert.equal(prodText.includes('src/scanner/multi-slab.js'), false, 'multi-slab.js must be 100% eliminated');
-    assert.equal(prodText.includes('src/scanner/video.js'), false, 'video.js must be 100% eliminated');
-    assert.equal(prodText.includes('function buildCardLadderCertCsv'), false);
-    assert.equal(prodText.includes('detectCandidateLabels'), false);
-    assert.equal(prodText.includes('demuxMp4'), false);
-
-    assert.equal(expText.includes('function buildCardLadderCertCsv'), true);
-    assert.equal(expText.includes('detectCandidateLabels'), true);
-    assert.equal(expText.includes('demuxMp4'), true);
-  });
-});
 
 describe('scanner/graders: multi-grader parsing (PSA/CGC/BGS/SGC/TAG/ACE) & Card Ladder CSV', () => {
   it('parses URLs and bare slab barcodes cleanly across all 6 graders with disambiguation', () => {

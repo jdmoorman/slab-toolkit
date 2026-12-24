@@ -493,14 +493,36 @@ export class MockElement {
     ev.target = ev.target || this;
     ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
     ev.stopPropagation = ev.stopPropagation || (() => { ev._stopped = true; });
-    const list = [...(this._listeners.get(ev.type) || [])];
-    for (const { fn } of list) {
-      fn.call(this, ev);
+    const ancestors = [];
+    for (let p = this.parentNode; p; p = p.parentNode) {
+      if (p._listeners) ancestors.push(p);
+    }
+    // Capture phase (root -> parent)
+    for (let i = ancestors.length - 1; i >= 0 && !ev._stopped; i--) {
+      const node = ancestors[i];
+      for (const { fn, capture } of [...(node._listeners.get(ev.type) || [])]) {
+        if (capture && !ev._stopped) fn.call(node, ev);
+      }
+    }
+    // Target phase
+    if (!ev._stopped) {
+      for (const { fn } of [...(this._listeners.get(ev.type) || [])]) {
+        if (!ev._stopped) fn.call(this, ev);
+      }
+    }
+    // Bubble phase (parent -> root)
+    if (ev.bubbles && !ev._stopped) {
+      for (let i = 0; i < ancestors.length && !ev._stopped; i++) {
+        const node = ancestors[i];
+        for (const { fn, capture } of [...(node._listeners.get(ev.type) || [])]) {
+          if (!capture && !ev._stopped) fn.call(node, ev);
+        }
+      }
     }
     return !ev.defaultPrevented;
   }
   click() {
-    return this.dispatchEvent({ type: 'click', target: this });
+    return this.dispatchEvent({ type: 'click', target: this, bubbles: true });
   }
   getContext() {
     const self = this;
@@ -706,6 +728,11 @@ export function installMockBrowser(opts = {}) {
     visibility: (el && el.style && el.style.visibility) || (el && el._computedStyle && el._computedStyle.visibility) || 'visible',
     opacity: (el && el.style && el.style.opacity) || (el && el._computedStyle && el._computedStyle.opacity) || '1',
     objectFit: (el && el.style && el.style.objectFit) || (el && el._computedStyle && el._computedStyle.objectFit) || 'fill',
+    getPropertyValue: (prop) => (
+      (el && el.style && typeof el.style.getPropertyValue === 'function' && el.style.getPropertyValue(prop))
+      || (el && el._computedStyle && el._computedStyle[prop])
+      || ''
+    ),
   });
 
   globalThis.window = win;
