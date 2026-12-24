@@ -15,7 +15,7 @@ import {
   setUiCallbacks,
   status,
 } from '../storage.js';
-import { makeMarketButton } from '../market/popover.js';
+import { makeCardLadderButton, makeMarketButton } from '../market/popover.js';
 import {
   MEDIA_SEL,
   allowedGradersFor,
@@ -154,13 +154,14 @@ export function render(rec) {
     || (!IS_WATCHLIST && settings.dimViewed && !!viewed[rec.itemId])
   );
   if (canShowMkt) {
-    nodes.push(makeMarketButton({
+    const mktCtx = {
       itemId: rec.itemId,
       epid: rec.epid || null,
       title: rec.title,
       grader: entry && entry.c.length ? entryGrader : null,
       certs: entry && entry.c.length ? entry.c : [],
-    }));
+    };
+    nodes.push(makeMarketButton(mktCtx), makeCardLadderButton(mktCtx));
   }
   b.className = cls ? `psa-cf-badge ${cls}` : 'psa-cf-badge';
   b.title = title;

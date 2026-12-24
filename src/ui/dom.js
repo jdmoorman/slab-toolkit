@@ -37,6 +37,18 @@ export function makeDollarIcon() {
   );
 }
 
+export function makeLadderIcon() {
+  return svgEl(
+    'svg',
+    { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+    svgEl('path', { d: 'M7 3v18' }),
+    svgEl('path', { d: 'M17 3v18' }),
+    svgEl('path', { d: 'M7 7h10' }),
+    svgEl('path', { d: 'M7 12h10' }),
+    svgEl('path', { d: 'M7 17h10' }),
+  );
+}
+
 export function makeExternalLinkIcon() {
   return svgEl(
     'svg',
@@ -57,10 +69,10 @@ export const CSS = `
 .psa-cf-badge[hidden]{display:none!important}
 .psa-cf-badge a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .psa-cf-badge a .psa-cf-ext-icon{display:inline-block;width:.82em;height:.82em;vertical-align:-.1em;margin-left:.22em;opacity:.9}
-.psa-cf-mkt-btn{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:5px;padding:0;
+.psa-cf-mkt-btn,.psa-cf-badge a.psa-cf-cl-btn,a.psa-cf-cl-btn{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:5px;padding:0;box-sizing:border-box;
   width:1.35em;height:1.35em;border-radius:999px;border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.16);
-  color:inherit;cursor:pointer;line-height:1;flex-shrink:0;transition:background .12s ease,border-color .12s ease}
-.psa-cf-mkt-btn:hover,.psa-cf-mkt-btn[aria-expanded="true"]{background:rgba(255,255,255,.32);border-color:rgba(255,255,255,.85)}
+  color:inherit;text-decoration:none;cursor:pointer;line-height:1;flex-shrink:0;transition:background .12s ease,border-color .12s ease}
+.psa-cf-mkt-btn:hover,.psa-cf-mkt-btn[aria-expanded="true"],.psa-cf-badge a.psa-cf-cl-btn:hover,a.psa-cf-cl-btn:hover{background:rgba(255,255,255,.32);border-color:rgba(255,255,255,.85)}
 .psa-cf-mkt-btn svg{width:.85em;height:.85em;display:block}
 .psa-cf-psa-svg{position:absolute;left:0;top:0;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;z-index:5;overflow:visible}
 .psa-cf-psa-svg .psa-cf-ctr-line-grp{pointer-events:all;touch-action:none}

@@ -7,6 +7,7 @@ import {
   injectCss,
   makeDollarIcon,
   makeExternalLinkIcon,
+  makeLadderIcon,
   svgEl,
 } from '../src/ui/dom.js';
 
@@ -54,6 +55,12 @@ describe('ui/dom: Trusted-Types-safe DOM & SVG builders', () => {
     assert.equal(dollar.getAttribute('aria-hidden'), 'true');
     assert.equal(dollar.children.length, 2);
 
+    const ladder = makeLadderIcon();
+    assert.equal(ladder.tagName, 'SVG');
+    assert.equal(ladder.getAttribute('viewBox'), '0 0 24 24');
+    assert.equal(ladder.getAttribute('aria-hidden'), 'true');
+    assert.equal(ladder.children.length, 5);
+
     const ext = makeExternalLinkIcon();
     assert.equal(ext.tagName, 'SVG');
     assert.equal(ext.getAttribute('class'), 'psa-cf-ext-icon');
@@ -69,6 +76,7 @@ describe('ui/dom: Trusted-Types-safe DOM & SVG builders', () => {
     assert.ok(CSS.includes('var(--psa-cf-border, 0px)'));
     assert.equal(CSS.includes('var(--psa-cf-border, 4px)'), false);
     assert.ok(CSS.includes('#psa-cf-panel .psa-cf-row[hidden]{display:none}'));
+    assert.ok(CSS.includes('.psa-cf-badge a.psa-cf-cl-btn') && CSS.includes('text-decoration:none'));
     injectCss();
     assert.equal(env.document.querySelectorAll('#psa-cf-style').length, 1);
   });

@@ -217,6 +217,12 @@ describe('ebay/ui + scanner + item-page: badges, findCards, scanVisibleIdle, run
     // Title had explicit cert -> immediately resolved and cached without network
     assert.deepEqual(appState.cache['2000000001'].c, ['87654321']);
     assert.ok(rec.badge.textContent.includes('PSA: 87654321'));
+    const searchMktBtn = rec.badge.querySelector('button.psa-cf-mkt-btn');
+    const searchClBtn = rec.badge.querySelector('a.psa-cf-mkt-btn.psa-cf-cl-btn');
+    assert.ok(searchMktBtn, 'expected $ market insights button on search badge');
+    assert.ok(searchClBtn, 'expected Card Ladder button beside $ on search badge');
+    assert.equal(searchMktBtn.nextElementSibling, searchClBtn);
+    assert.equal(searchClBtn.href, 'https://app.cardladder.com/sales-history?cert=87654321&grader=psa&psa_cf_profile=1');
 
     // Also verify scanVisibleIdle handles an explicitly idle visible card
     rec.view = 'idle';
@@ -249,7 +255,12 @@ describe('ebay/ui + scanner + item-page: badges, findCards, scanVisibleIdle, run
     assert.ok(badge.textContent.includes('PSA: 12345678'));
     const certAnchor = badge.querySelector('a');
     assert.equal(certAnchor.href, 'https://www.psacard.com/cert/12345678/psa');
-    assert.ok(badge.querySelector('.psa-cf-mkt-btn'), 'expected market insights button');
+    const itemMktBtn = badge.querySelector('button.psa-cf-mkt-btn');
+    const itemClBtn = badge.querySelector('a.psa-cf-mkt-btn.psa-cf-cl-btn');
+    assert.ok(itemMktBtn, 'expected market insights button');
+    assert.ok(itemClBtn, 'expected Card Ladder button beside $ on item page badge');
+    assert.equal(itemMktBtn.nextElementSibling, itemClBtn);
+    assert.equal(itemClBtn.href, 'https://app.cardladder.com/sales-history?cert=12345678&grader=psa&psa_cf_profile=1');
   });
 
   it('buildPanel and applyAppearance default borderPx to 0px (off) and allow opting in via slider', () => {

@@ -21,7 +21,7 @@ import {
   store,
 } from '../storage.js';
 import { scanPhoto } from '../barcode/worker.js';
-import { makeMarketButton } from '../market/popover.js';
+import { makeCardLadderButton, makeMarketButton } from '../market/popover.js';
 import {
   certsFromItemDoc,
   epidOfUrl,
@@ -168,13 +168,14 @@ export async function runItemPage(itemId) {
       title = 'No readable barcode/QR in the photos and no cert number in the listing details.';
     }
     if (state === 'result') {
-      nodes.push(makeMarketButton({
+      const mktCtx = {
         itemId,
         epid: epidOfUrl(location.href),
         title: pageTitle,
         grader: entry && entry.c.length ? (entry.g || 'PSA') : (specGrader && specGrader.known) || hint || null,
         certs: entry && entry.c.length ? entry.c : [],
-      }));
+      };
+      nodes.push(makeMarketButton(mktCtx), makeCardLadderButton(mktCtx));
     }
     const belowCls = isItemBelow() ? ' psa-cf-item-below' : '';
     badge.className = cls ? `psa-cf-badge ${cls}${belowCls}` : `psa-cf-badge${belowCls}`;

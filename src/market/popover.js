@@ -6,7 +6,7 @@ import {
   fmtSoldDate,
   shortGraderName,
 } from '../config.js';
-import { el, makeDollarIcon, makeExternalLinkIcon } from '../ui/dom.js';
+import { el, makeDollarIcon, makeExternalLinkIcon, makeLadderIcon } from '../ui/dom.js';
 import {
   PSA_GRADER_ID,
   PSA_GRADE_IDS,
@@ -329,15 +329,7 @@ export function renderMarketPopover(ctx, state) {
       makeExternalLinkIcon(),
     ));
   }
-  const clGrader = selectedSalesGrade ? selectedSalesGrade.grader : graderLabel;
-  const clGrade = selectedSalesGrade ? selectedSalesGrade.grade : gradeLabel;
-  const clQuery = cleanCardQuery((popData && popData.specTitle) || displayTitle, clGrader, clGrade);
-  const clTarget = buildCardLadderTarget(ctx, mkt && mkt.ownGrader, clQuery);
-  const clTitle = clTarget.mode === 'cert'
-    ? `Open Card Ladder population report for ${clTarget.displayGrader} cert ${clTarget.cert}`
-    : clTarget.query
-      ? `Search Card Ladder for "${clTarget.query}" (also copies query)`
-      : 'Open Card Ladder Sales History';
+  const clTarget = resolveCardLadderTarget(ctx, mkt, popData, selectedSalesGrade);
   const clLink = el(
     'a',
     {
@@ -345,7 +337,7 @@ export function renderMarketPopover(ctx, state) {
       href: clTarget.url,
       target: '_blank',
       rel: 'noopener noreferrer',
-      title: clTitle,
+      title: clTarget.title,
     },
     'Card Ladder',
     makeExternalLinkIcon(),
@@ -363,6 +355,64 @@ export function renderMarketPopover(ctx, state) {
 
   pop.replaceChildren(...body);
   positionMarketPopover();
+}
+
+export function resolveCardLadderTarget(ctx, mkt = null, popData = null, selectedGrade = null) {
+  const displayTitle = (mkt && mkt.title) || (popData && popData.specTitle) || (ctx && ctx.title) || (ctx && ctx.itemId ? `Listing #${ctx.itemId}` : '');
+  const graderLabel = (mkt && mkt.ownGrader) || (ctx && ctx.grader) || null;
+  const gradeLabel = (mkt && mkt.ownGrade) || null;
+  const clGrader = selectedGrade ? selectedGrade.grader : graderLabel;
+  const clGrade = selectedGrade ? selectedGrade.grade : gradeLabel;
+  const clQuery = cleanCardQuery((popData && popData.specTitle) || displayTitle, clGrader, clGrade);
+  const target = buildCardLadderTarget(ctx, mkt && mkt.ownGrader, clQuery);
+  const title = target.mode === 'cert'
+    ? `Open Card Ladder population report for ${target.displayGrader} cert ${target.cert}`
+    : target.query
+      ? `Search Card Ladder for "${target.query}" (also copies query)`
+      : 'Open Card Ladder Sales History';
+  return { ...target, title };
+}
+
+export function makeCardLadderButton(ctx) {
+  const resolveCurrent = () => {
+    const cached = ctx && ctx.itemId ? marketCache.get(ctx.itemId) : null;
+    return resolveCardLadderTarget(ctx, cached && cached.market, cached && cached.pop, null);
+  };
+  let current = resolveCurrent();
+  const link = el(
+    'a',
+    {
+      className: 'psa-cf-mkt-btn psa-cf-cl-btn',
+      href: current.url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      title: current.title,
+      'aria-label': current.title,
+    },
+    makeLadderIcon(),
+  );
+  const syncLink = () => {
+    current = resolveCurrent();
+    if (link.href !== current.url) link.href = current.url;
+    if (link.title !== current.title) {
+      link.title = current.title;
+      link.setAttribute('aria-label', current.title);
+    }
+    return current;
+  };
+  const stopOnly = (e) => { e.stopPropagation(); };
+  link.addEventListener('pointerdown', stopOnly);
+  link.addEventListener('touchend', stopOnly);
+  link.addEventListener('pointerenter', syncLink);
+  link.addEventListener('focus', syncLink);
+  link.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const latest = syncLink();
+    if (latest.mode === 'query' && latest.query && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(latest.query).catch(() => {});
+    }
+  });
+  return link;
 }
 
 export function makeMarketButton(ctx) {

@@ -1013,6 +1013,17 @@
       svgEl("path", { d: "M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" })
     );
   }
+  function makeLadderIcon() {
+    return svgEl(
+      "svg",
+      { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
+      svgEl("path", { d: "M7 3v18" }),
+      svgEl("path", { d: "M17 3v18" }),
+      svgEl("path", { d: "M7 7h10" }),
+      svgEl("path", { d: "M7 12h10" }),
+      svgEl("path", { d: "M7 17h10" })
+    );
+  }
   function makeExternalLinkIcon() {
     return svgEl(
       "svg",
@@ -1032,10 +1043,10 @@
 .psa-cf-badge[hidden]{display:none!important}
 .psa-cf-badge a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .psa-cf-badge a .psa-cf-ext-icon{display:inline-block;width:.82em;height:.82em;vertical-align:-.1em;margin-left:.22em;opacity:.9}
-.psa-cf-mkt-btn{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:5px;padding:0;
+.psa-cf-mkt-btn,.psa-cf-badge a.psa-cf-cl-btn,a.psa-cf-cl-btn{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:5px;padding:0;box-sizing:border-box;
   width:1.35em;height:1.35em;border-radius:999px;border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.16);
-  color:inherit;cursor:pointer;line-height:1;flex-shrink:0;transition:background .12s ease,border-color .12s ease}
-.psa-cf-mkt-btn:hover,.psa-cf-mkt-btn[aria-expanded="true"]{background:rgba(255,255,255,.32);border-color:rgba(255,255,255,.85)}
+  color:inherit;text-decoration:none;cursor:pointer;line-height:1;flex-shrink:0;transition:background .12s ease,border-color .12s ease}
+.psa-cf-mkt-btn:hover,.psa-cf-mkt-btn[aria-expanded="true"],.psa-cf-badge a.psa-cf-cl-btn:hover,a.psa-cf-cl-btn:hover{background:rgba(255,255,255,.32);border-color:rgba(255,255,255,.85)}
 .psa-cf-mkt-btn svg{width:.85em;height:.85em;display:block}
 .psa-cf-psa-svg{position:absolute;left:0;top:0;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;z-index:5;overflow:visible}
 .psa-cf-psa-svg .psa-cf-ctr-line-grp{pointer-events:all;touch-action:none}
@@ -3559,11 +3570,7 @@ meta {
         makeExternalLinkIcon()
       ));
     }
-    const clGrader = selectedSalesGrade ? selectedSalesGrade.grader : graderLabel;
-    const clGrade = selectedSalesGrade ? selectedSalesGrade.grade : gradeLabel;
-    const clQuery = cleanCardQuery(popData && popData.specTitle || displayTitle, clGrader, clGrade);
-    const clTarget = buildCardLadderTarget(ctx, mkt && mkt.ownGrader, clQuery);
-    const clTitle = clTarget.mode === "cert" ? `Open Card Ladder population report for ${clTarget.displayGrader} cert ${clTarget.cert}` : clTarget.query ? `Search Card Ladder for "${clTarget.query}" (also copies query)` : "Open Card Ladder Sales History";
+    const clTarget = resolveCardLadderTarget(ctx, mkt, popData, selectedSalesGrade);
     const clLink = el(
       "a",
       {
@@ -3571,7 +3578,7 @@ meta {
         href: clTarget.url,
         target: "_blank",
         rel: "noopener noreferrer",
-        title: clTitle
+        title: clTarget.title
       },
       "Card Ladder",
       makeExternalLinkIcon()
@@ -3591,6 +3598,61 @@ meta {
     body.push(el("div", { className: "psa-cf-mkt-foot" }, ...footItems));
     pop.replaceChildren(...body);
     positionMarketPopover();
+  }
+  function resolveCardLadderTarget(ctx, mkt = null, popData = null, selectedGrade = null) {
+    const displayTitle = mkt && mkt.title || popData && popData.specTitle || ctx && ctx.title || (ctx && ctx.itemId ? `Listing #${ctx.itemId}` : "");
+    const graderLabel = mkt && mkt.ownGrader || ctx && ctx.grader || null;
+    const gradeLabel = mkt && mkt.ownGrade || null;
+    const clGrader = selectedGrade ? selectedGrade.grader : graderLabel;
+    const clGrade = selectedGrade ? selectedGrade.grade : gradeLabel;
+    const clQuery = cleanCardQuery(popData && popData.specTitle || displayTitle, clGrader, clGrade);
+    const target = buildCardLadderTarget(ctx, mkt && mkt.ownGrader, clQuery);
+    const title = target.mode === "cert" ? `Open Card Ladder population report for ${target.displayGrader} cert ${target.cert}` : target.query ? `Search Card Ladder for "${target.query}" (also copies query)` : "Open Card Ladder Sales History";
+    return { ...target, title };
+  }
+  function makeCardLadderButton(ctx) {
+    const resolveCurrent = () => {
+      const cached = ctx && ctx.itemId ? marketCache.get(ctx.itemId) : null;
+      return resolveCardLadderTarget(ctx, cached && cached.market, cached && cached.pop, null);
+    };
+    let current = resolveCurrent();
+    const link = el(
+      "a",
+      {
+        className: "psa-cf-mkt-btn psa-cf-cl-btn",
+        href: current.url,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        title: current.title,
+        "aria-label": current.title
+      },
+      makeLadderIcon()
+    );
+    const syncLink = () => {
+      current = resolveCurrent();
+      if (link.href !== current.url) link.href = current.url;
+      if (link.title !== current.title) {
+        link.title = current.title;
+        link.setAttribute("aria-label", current.title);
+      }
+      return current;
+    };
+    const stopOnly = (e) => {
+      e.stopPropagation();
+    };
+    link.addEventListener("pointerdown", stopOnly);
+    link.addEventListener("touchend", stopOnly);
+    link.addEventListener("pointerenter", syncLink);
+    link.addEventListener("focus", syncLink);
+    link.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const latest = syncLink();
+      if (latest.mode === "query" && latest.query && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(latest.query).catch(() => {
+        });
+      }
+    });
+    return link;
   }
   function makeMarketButton(ctx) {
     const isOpen = marketActiveId === ctx.itemId && marketPop && !marketPop.hidden;
@@ -3766,13 +3828,14 @@ meta {
     }
     const canShowMkt = !hideBadge && rec.itemId && (entry && entry.c.length > 0 || rec.view === "result" || excl && excl !== "Off" || !!lang || !IS_WATCHLIST && settings.dimViewed && !!viewed[rec.itemId]);
     if (canShowMkt) {
-      nodes.push(makeMarketButton({
+      const mktCtx = {
         itemId: rec.itemId,
         epid: rec.epid || null,
         title: rec.title,
         grader: entry && entry.c.length ? entryGrader : null,
         certs: entry && entry.c.length ? entry.c : []
-      }));
+      };
+      nodes.push(makeMarketButton(mktCtx), makeCardLadderButton(mktCtx));
     }
     b.className = cls ? `psa-cf-badge ${cls}` : "psa-cf-badge";
     b.title = title;
@@ -4212,13 +4275,14 @@ meta {
         title = "No readable barcode/QR in the photos and no cert number in the listing details.";
       }
       if (state === "result") {
-        nodes.push(makeMarketButton({
+        const mktCtx = {
           itemId,
           epid: epidOfUrl(location.href),
           title: pageTitle,
           grader: entry && entry.c.length ? entry.g || "PSA" : specGrader && specGrader.known || hint || null,
           certs: entry && entry.c.length ? entry.c : []
-        }));
+        };
+        nodes.push(makeMarketButton(mktCtx), makeCardLadderButton(mktCtx));
       }
       const belowCls = isItemBelow() ? " psa-cf-item-below" : "";
       badge.className = cls ? `psa-cf-badge ${cls}${belowCls}` : `psa-cf-badge${belowCls}`;

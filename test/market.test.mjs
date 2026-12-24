@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { installMockBrowser } from './helpers/mock-dom.mjs';
 import {
   extractApolloCsrfToken,
+  marketCache,
   parseMarketPayload,
   parseMoneyField,
   parsePopPayload,
@@ -11,7 +12,9 @@ import {
 import {
   buildSaleDrawer,
   closeMarketPopover,
+  makeCardLadderButton,
   renderMarketPopover,
+  resolveCardLadderTarget,
 } from '../src/market/popover.js';
 
 describe('market/api: payload & CSRF parsers', () => {
@@ -168,6 +171,7 @@ describe('market/popover: UI rendering', () => {
   });
   afterEach(() => {
     closeMarketPopover();
+    marketCache.clear();
     const pop = env.document.getElementById('psa-cf-mkt-pop');
     if (pop) pop.remove();
     env.restore();
@@ -206,6 +210,63 @@ describe('market/popover: UI rendering', () => {
     renderMarketPopover({ itemId: '123456789', title: 'Pikachu', grader: 'PSA', certs: [] }, state);
     const clQueryLink = pop.querySelectorAll('a.psa-cf-mkt-link').find((a) => a.textContent.includes('Card Ladder'));
     assert.ok(clQueryLink.href.startsWith('https://app.cardladder.com/sales-history?q='));
+  });
+
+  it('makeCardLadderButton matches popover target, updates from marketCache, stops propagation without preventDefault, and copies ?q= query', () => {
+    const certCtx = { itemId: '777', title: 'Charizard PSA 10', grader: 'PSA', certs: ['123456789'] };
+    const certBtn = makeCardLadderButton(certCtx);
+    const certTarget = resolveCardLadderTarget(certCtx, null, null, null);
+    assert.equal(certBtn.tagName, 'A');
+    assert.equal(certBtn.className, 'psa-cf-mkt-btn psa-cf-cl-btn');
+    assert.equal(certBtn.target, '_blank');
+    assert.equal(certBtn.rel, 'noopener noreferrer');
+    assert.equal(certBtn.href, certTarget.url);
+    assert.equal(certBtn.title, certTarget.title);
+    assert.equal(certBtn.getAttribute('aria-label'), certTarget.title);
+    assert.equal(certBtn.querySelector('svg').children.length, 5);
+
+    // Without cert -> ?q= fallback, enriches from marketCache on hover/focus/click, and copies query
+    const copied = [];
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText: (t) => { copied.push(t); return Promise.resolve(); } } },
+    });
+    try {
+      const qCtx = { itemId: '888', title: 'Charizard PSA 9', grader: 'PSA', certs: [] };
+      const qBtn = makeCardLadderButton(qCtx);
+      assert.equal(qBtn.href, resolveCardLadderTarget(qCtx, null, null, null).url);
+
+      // Populate marketCache after button creation; pointerenter syncs href/title
+      const cachedState = {
+        done: true,
+        market: { title: 'Charizard Base Set #4', ownGrader: 'PSA', ownGrade: '9' },
+        pop: { specTitle: 'Charizard Holo #4' },
+      };
+      marketCache.set('888', cachedState);
+      renderMarketPopover(qCtx, cachedState);
+      const popLink = env.document.getElementById('psa-cf-mkt-pop').querySelectorAll('a.psa-cf-mkt-link').find((a) => a.textContent.includes('Card Ladder'));
+
+      qBtn.dispatchEvent({ type: 'pointerenter', target: qBtn });
+      assert.equal(qBtn.href, popLink.href);
+      assert.equal(qBtn.title, popLink.title);
+      assert.equal(qBtn.getAttribute('aria-label'), popLink.title);
+
+      // pointerdown, touchend, click stop propagation without preventing default navigation
+      for (const type of ['pointerdown', 'touchend']) {
+        const ev = { type, target: qBtn };
+        qBtn.dispatchEvent(ev);
+        assert.equal(ev._stopped, true);
+        assert.equal(ev.defaultPrevented, undefined);
+      }
+      const clickEv = { type: 'click', target: qBtn };
+      qBtn.dispatchEvent(clickEv);
+      assert.equal(clickEv._stopped, true);
+      assert.equal(clickEv.defaultPrevented, undefined);
+      assert.deepEqual(copied, ['Charizard Holo 4 PSA 9']);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    }
   });
 
   it('prioritizes current non-PSA grade pill first in the other-grades strip', () => {
