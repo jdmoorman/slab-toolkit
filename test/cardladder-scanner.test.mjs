@@ -22,7 +22,7 @@ import {
   formatShortDate,
   gradeColorTier,
 } from '../src/scanner/overlay.js';
-import { LIVE_TARGET_ROI } from '../src/scanner/multi-slab.js';
+import { LIVE_TARGET_ROI, getLiveTargetRoi } from '../src/scanner/multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from '../src/scanner/overlay-styles.js';
 import { automateCardLadderCertCsvUpload } from '../src/cardladder/collection-scanner.js';
 import {
@@ -419,15 +419,27 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
       const stageEl = ws.shadowRoot.querySelector('.ws-stage');
       const videoEl = ws.shadowRoot.querySelector('.ws-video');
+      const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
+      const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
+      assert.ok(reticleLayer && reticleBox, 'reticle layer & box should render inside viewfinder');
       assert.equal(stageEl.style.aspectRatio, '4 / 3');
       assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), (4 / 3).toFixed(6));
 
-      // Portrait iPhone camera metadata updates stage aspect-ratio cleanly once; same-ratio resize does not thrash
+      const defaultRoi = getLiveTargetRoi(4, 3);
+      assert.equal(reticleBox.style.width, `${defaultRoi.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${defaultRoi.h * 100}%`);
+
+      // Portrait iPhone camera metadata updates stage aspect-ratio and barcode reticle ROI cleanly; same-ratio resize does not thrash
       videoEl.videoWidth = 1080;
       videoEl.videoHeight = 1920;
       videoEl.dispatchEvent({ type: 'loadedmetadata' });
       assert.equal(stageEl.style.aspectRatio, '1080 / 1920');
       assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '0.562500');
+      const portraitRoi = getLiveTargetRoi(1080, 1920);
+      assert.equal(reticleBox.style.left, `${portraitRoi.x * 100}%`);
+      assert.equal(reticleBox.style.top, `${portraitRoi.y * 100}%`);
+      assert.equal(reticleBox.style.width, `${portraitRoi.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${portraitRoi.h * 100}%`);
 
       videoEl.videoWidth = 1920;
       videoEl.videoHeight = 1080;
@@ -449,15 +461,13 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(stopBtn.hidden, false);
       assert.equal(resumeBtn.hidden, true);
 
-      // Target reticle matches LIVE_TARGET_ROI and is visible while camera is active
-      const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
-      const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
-      assert.ok(reticleLayer && reticleBox, 'reticle layer & box should render inside viewfinder');
+      // Target reticle stays visible and matches 16:9 landscape ROI while camera is active
       assert.equal(reticleLayer.hidden, false);
-      assert.equal(reticleBox.style.left, `${LIVE_TARGET_ROI.x * 100}%`);
-      assert.equal(reticleBox.style.top, `${LIVE_TARGET_ROI.y * 100}%`);
-      assert.equal(reticleBox.style.width, `${LIVE_TARGET_ROI.w * 100}%`);
-      assert.equal(reticleBox.style.height, `${LIVE_TARGET_ROI.h * 100}%`);
+      const landscapeRoi = getLiveTargetRoi(1920, 1080);
+      assert.equal(reticleBox.style.left, `${landscapeRoi.x * 100}%`);
+      assert.equal(reticleBox.style.top, `${landscapeRoi.y * 100}%`);
+      assert.equal(reticleBox.style.width, `${landscapeRoi.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${landscapeRoi.h * 100}%`);
       assert.deepEqual(
         ws.shadowRoot.querySelectorAll('.ws-reticle-corner').map((c) => c.dataset.pos),
         ['tl', 'tr', 'bl', 'br'],
@@ -618,6 +628,74 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, true);
       assert.equal(ws.shadowRoot.querySelector('.ws-btn-stop').hidden, true);
       assert.equal(ws.shadowRoot.querySelector('.ws-header .ws-btn-primary').hidden, false);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('syncs reticleBox.style and bridge.scan targetRoi to getLiveTargetRoi on portrait loadedmetadata', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+
+    const origCreateElement = env.document.createElement.bind(env.document);
+    env.document.createElement = (tag, ...rest) => {
+      const node = origCreateElement(tag, ...rest);
+      if (String(tag).toLowerCase() === 'canvas') {
+        const origGetCtx = node.getContext.bind(node);
+        node.getContext = (type, ...args) => {
+          const ctx = origGetCtx(type, ...args);
+          const origGetImg = ctx.getImageData.bind(ctx);
+          ctx.getImageData = (x, y, w, h) => {
+            const img = origGetImg(x, y, w, h);
+            for (let row = 0; row < h; row++) {
+              for (let col = 0; col < w; col++) {
+                const v = (Math.floor(col / 2) % 2 === 0) ? 0 : 255;
+                const idx = (row * w + col) * 4;
+                img.data[idx] = v;
+                img.data[idx + 1] = v;
+                img.data[idx + 2] = v;
+                img.data[idx + 3] = 255;
+              }
+            }
+            return img;
+          };
+          return ctx;
+        };
+      }
+      return node;
+    };
+
+    let scannedTargetRoi = null;
+    const bridge = makeFakeBridge(async (_src, opts) => {
+      scannedTargetRoi = opts.targetRoi;
+      return { detections: [], candidateLabels: [] };
+    });
+
+    const ws = createScannerWorkspace({
+      mountContainer: content,
+      bridge,
+      getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }),
+      lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
+    });
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const videoEl = ws.shadowRoot.querySelector('.ws-video');
+      const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
+      videoEl.videoWidth = 1080;
+      videoEl.videoHeight = 1920;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+
+      const expected = getLiveTargetRoi(1080, 1920);
+      assert.equal(reticleBox.style.left, `${expected.x * 100}%`);
+      assert.equal(reticleBox.style.top, `${expected.y * 100}%`);
+      assert.equal(reticleBox.style.width, `${expected.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${expected.h * 100}%`);
+
+      await new Promise((r) => setTimeout(r, 330));
+      assert.deepEqual(scannedTargetRoi, expected);
     } finally {
       ws.close();
     }

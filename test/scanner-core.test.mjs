@@ -18,6 +18,7 @@ import {
   detectCandidateLabels,
   estimateSlabBox,
   gammaContrast,
+  getLiveTargetRoi,
   measureHorizSharpness,
   padWhite,
 } from '../src/scanner/multi-slab.js';
@@ -644,6 +645,30 @@ describe('scanner/multi-slab: sharpness, preprocessing, candidate labels, multi-
     assert.equal(res.detections.length, 1);
     assert.equal(res.detections[0].cert, '123456789');
     bridge.terminate();
+  });
+
+  it('getLiveTargetRoi maintains a centered ~3.0–3.6:1 barcode aspect ratio across portrait and landscape frames', () => {
+    assert.deepEqual(getLiveTargetRoi(0, 0), LIVE_TARGET_ROI);
+    assert.deepEqual(getLiveTargetRoi(-10, 100), LIVE_TARGET_ROI);
+    assert.deepEqual(getLiveTargetRoi(NaN, 100), LIVE_TARGET_ROI);
+
+    const cases = [
+      [1080, 1920], // 9:16 portrait iPhone
+      [1440, 1920], // 3:4 portrait iPhone
+      [1000, 1000], // 1:1 square
+      [1200, 900],  // 4:3 landscape
+      [1600, 1000], // 16:10 landscape
+      [1920, 1080], // 16:9 landscape
+    ];
+    for (const [w, h] of cases) {
+      const roi = getLiveTargetRoi(w, h);
+      assert.ok(roi.x > 0 && roi.y > 0 && roi.w > 0 && roi.h > 0, `valid bounds for ${w}x${h}`);
+      assert.ok(Math.abs((roi.x * 2 + roi.w) - 1) < 1e-3, `horizontally centered for ${w}x${h}`);
+      assert.ok(Math.abs((roi.y * 2 + roi.h) - 1) < 1e-3, `vertically centered for ${w}x${h}`);
+      const visualRatio = (roi.w * w) / (roi.h * h);
+      assert.ok(visualRatio >= 3.0 && visualRatio <= 3.6, `visual ratio ${visualRatio.toFixed(2)} out of range for ${w}x${h}`);
+    }
+    assert.deepEqual(getLiveTargetRoi(1600, 1000), LIVE_TARGET_ROI);
   });
 });
 

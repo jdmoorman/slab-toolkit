@@ -8074,6 +8074,30 @@ meta {
     w: 0.72,
     h: 0.36
   });
+  function getLiveTargetRoi(width, height) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return LIVE_TARGET_ROI;
+    }
+    const aspect = width / height;
+    const round4 = (n) => Math.round(n * 1e4) / 1e4;
+    let w;
+    let h;
+    if (aspect >= 1.2) {
+      w = 0.72;
+      h = Math.max(0.24, Math.min(0.38, w * aspect / 3.2));
+    } else {
+      w = 0.82;
+      h = Math.max(0.14, Math.min(0.34, w * aspect / 3.1));
+    }
+    const wRound = round4(w);
+    const hRound = round4(h);
+    return {
+      x: round4((1 - wRound) / 2),
+      y: round4((1 - hRound) / 2),
+      w: wRound,
+      h: hRound
+    };
+  }
   function defaultCertUrl(grader, cert) {
     const entry = SCANNER_GRADER_MAP[grader];
     return entry ? entry.certUrl(cert) : "#";
@@ -10956,10 +10980,6 @@ ${preamble}
       el("span", { className: "ws-reticle-corner", dataset: { pos: "br" } }),
       el("span", { className: "ws-reticle-label" }, "Center barcode here")
     );
-    reticleBox.style.left = `${LIVE_TARGET_ROI.x * 100}%`;
-    reticleBox.style.top = `${LIVE_TARGET_ROI.y * 100}%`;
-    reticleBox.style.width = `${LIVE_TARGET_ROI.w * 100}%`;
-    reticleBox.style.height = `${LIVE_TARGET_ROI.h * 100}%`;
     const reticleLayer = el(
       "div",
       { className: "ws-reticle-layer", hidden: true, "aria-hidden": "true" },
@@ -10975,12 +10995,21 @@ ${preamble}
     );
     const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, hintPill, fallbackBox);
     const scannerCard = el("div", { className: "ws-scanner-card" }, stage);
+    let currentTargetRoi = LIVE_TARGET_ROI;
+    function applyReticleRoi(roi) {
+      currentTargetRoi = roi || LIVE_TARGET_ROI;
+      reticleBox.style.left = `${currentTargetRoi.x * 100}%`;
+      reticleBox.style.top = `${currentTargetRoi.y * 100}%`;
+      reticleBox.style.width = `${currentTargetRoi.w * 100}%`;
+      reticleBox.style.height = `${currentTargetRoi.h * 100}%`;
+    }
     const isPortraitViewport = typeof window !== "undefined" && Number(window.innerHeight) > Number(window.innerWidth);
     const defaultAspectRatio = isPortraitViewport ? 3 / 4 : 4 / 3;
-    function applyStageAspectRatio(ratio, ratioStr) {
+    function applyStageAspectRatio(ratio, ratioStr, vw, vh) {
       lastAspectRatio = ratio;
       stage.style.setProperty("--ws-aspect", ratio.toFixed(6));
       stage.style.aspectRatio = ratioStr;
+      applyReticleRoi(vw && vh ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(ratio, 1));
     }
     function syncVideoAspectRatio() {
       const vw = videoEl.videoWidth;
@@ -10988,7 +11017,7 @@ ${preamble}
       if (!vw || !vh) return;
       const ratio = vw / vh;
       if (lastAspectRatio > 0 && Math.abs(ratio - lastAspectRatio) <= 0.01) return;
-      applyStageAspectRatio(ratio, `${vw} / ${vh}`);
+      applyStageAspectRatio(ratio, `${vw} / ${vh}`, vw, vh);
     }
     applyStageAspectRatio(defaultAspectRatio, isPortraitViewport ? "3 / 4" : "4 / 3");
     videoEl.addEventListener("loadedmetadata", syncVideoAspectRatio);
@@ -11534,7 +11563,7 @@ ${preamble}
             thorough: false,
             scanLabels: sharp >= 28,
             detectLabels: true,
-            targetRoi: LIVE_TARGET_ROI,
+            targetRoi: currentTargetRoi,
             seenKeys: [...itemsByKey.keys()]
           });
           if (!closed && cameraActive) {

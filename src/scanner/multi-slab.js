@@ -54,6 +54,36 @@ export const LIVE_TARGET_ROI = /* @__PURE__ */ Object.freeze({
   h: 0.36,
 });
 
+/**
+ * Compute a centered, horizontal barcode-shaped normalized ROI `{ x, y, w, h }` for a frame
+ * of size `width × height` so the target window keeps a ~3.1–3.4:1 visual aspect ratio across
+ * both portrait mobile cameras (3:4 / 9:16) and landscape webcams (16:9 / 16:10 / 4:3).
+ */
+export function getLiveTargetRoi(width, height) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return LIVE_TARGET_ROI;
+  }
+  const aspect = width / height;
+  const round4 = (n) => Math.round(n * 10000) / 10000;
+  let w;
+  let h;
+  if (aspect >= 1.2) {
+    w = 0.72;
+    h = Math.max(0.24, Math.min(0.38, (w * aspect) / 3.2));
+  } else {
+    w = 0.82;
+    h = Math.max(0.14, Math.min(0.34, (w * aspect) / 3.1));
+  }
+  const wRound = round4(w);
+  const hRound = round4(h);
+  return {
+    x: round4((1 - wRound) / 2),
+    y: round4((1 - hRound) / 2),
+    w: wRound,
+    h: hRound,
+  };
+}
+
 function defaultCertUrl(grader, cert) {
   const entry = SCANNER_GRADER_MAP[grader];
   return entry ? entry.certUrl(cert) : '#';

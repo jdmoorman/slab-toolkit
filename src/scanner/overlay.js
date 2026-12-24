@@ -14,7 +14,7 @@ import {
   cardLadderCertGrader,
   isValidCardLadderCert,
 } from './graders.js';
-import { LIVE_TARGET_ROI, createMultiSlabWorkerBridge, measureHorizSharpness } from './multi-slab.js';
+import { LIVE_TARGET_ROI, createMultiSlabWorkerBridge, getLiveTargetRoi, measureHorizSharpness } from './multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from './overlay-styles.js';
 import { lookupCardLadderSlab } from '../cardladder/api.js';
 
@@ -324,10 +324,6 @@ export function createScannerWorkspace(options = {}) {
     el('span', { className: 'ws-reticle-corner', dataset: { pos: 'br' } }),
     el('span', { className: 'ws-reticle-label' }, 'Center barcode here'),
   );
-  reticleBox.style.left = `${LIVE_TARGET_ROI.x * 100}%`;
-  reticleBox.style.top = `${LIVE_TARGET_ROI.y * 100}%`;
-  reticleBox.style.width = `${LIVE_TARGET_ROI.w * 100}%`;
-  reticleBox.style.height = `${LIVE_TARGET_ROI.h * 100}%`;
   const reticleLayer = el(
     'div',
     { className: 'ws-reticle-layer', hidden: true, 'aria-hidden': 'true' },
@@ -345,12 +341,22 @@ export function createScannerWorkspace(options = {}) {
   const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, hintPill, fallbackBox);
   const scannerCard = el('div', { className: 'ws-scanner-card' }, stage);
 
+  let currentTargetRoi = LIVE_TARGET_ROI;
+  function applyReticleRoi(roi) {
+    currentTargetRoi = roi || LIVE_TARGET_ROI;
+    reticleBox.style.left = `${currentTargetRoi.x * 100}%`;
+    reticleBox.style.top = `${currentTargetRoi.y * 100}%`;
+    reticleBox.style.width = `${currentTargetRoi.w * 100}%`;
+    reticleBox.style.height = `${currentTargetRoi.h * 100}%`;
+  }
+
   const isPortraitViewport = typeof window !== 'undefined' && Number(window.innerHeight) > Number(window.innerWidth);
   const defaultAspectRatio = isPortraitViewport ? (3 / 4) : (4 / 3);
-  function applyStageAspectRatio(ratio, ratioStr) {
+  function applyStageAspectRatio(ratio, ratioStr, vw, vh) {
     lastAspectRatio = ratio;
     stage.style.setProperty('--ws-aspect', ratio.toFixed(6));
     stage.style.aspectRatio = ratioStr;
+    applyReticleRoi(vw && vh ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(ratio, 1));
   }
   function syncVideoAspectRatio() {
     const vw = videoEl.videoWidth;
@@ -358,7 +364,7 @@ export function createScannerWorkspace(options = {}) {
     if (!vw || !vh) return;
     const ratio = vw / vh;
     if (lastAspectRatio > 0 && Math.abs(ratio - lastAspectRatio) <= 0.01) return;
-    applyStageAspectRatio(ratio, `${vw} / ${vh}`);
+    applyStageAspectRatio(ratio, `${vw} / ${vh}`, vw, vh);
   }
   applyStageAspectRatio(defaultAspectRatio, isPortraitViewport ? '3 / 4' : '4 / 3');
   videoEl.addEventListener('loadedmetadata', syncVideoAspectRatio);
@@ -976,7 +982,7 @@ export function createScannerWorkspace(options = {}) {
           thorough: false,
           scanLabels: sharp >= 28,
           detectLabels: true,
-          targetRoi: LIVE_TARGET_ROI,
+          targetRoi: currentTargetRoi,
           seenKeys: [...itemsByKey.keys()],
         });
         if (!closed && cameraActive) {
