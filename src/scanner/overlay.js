@@ -1,23 +1,25 @@
 /**
- * Minimal, Trusted-Types-safe Shadow DOM live slab scanner overlay for Card Ladder.
- * Supports two lean modes:
- * - `mode: 'collection'`: multi-slab live tray + optional default Investment/Notes + "Import N Slabs" CTA
- * - `mode: 'quick-comps'`: single-slab lock for PSA/CGC/BGS/SGC -> immediately stops camera, closes, and invokes `onSelect`
+ * Card Ladder in-page Shadow DOM Slab Scanner Workspace.
  *
- * Supports 4K live camera (`getUserMedia`), Photo capture/upload, and Video Sweep (`extractLuckyVideoFrames`).
+ * Mounts centered inside `<section id="content">` (keeping Card Ladder's sidebar & header
+ * live), streams 4K->1080p rear camera / Photo / Video Sweep scans, enriches each slab live
+ * via `httpcertlookup` -> `httpprofile`, and lets the user stop the camera to review rows,
+ * inspect per-grade Pop Reports, export CSV, or save directly to their Collection.
  */
 import { el, svgEl } from '../ui/dom.js';
 import {
   ALL_SCANNER_GRADERS,
+  SCANNER_GRADER_MAP,
   buildCardLadderCertCsv,
   cardLadderCertGrader,
   isValidCardLadderCert,
 } from './graders.js';
 import { createMultiSlabWorkerBridge, measureHorizSharpness } from './multi-slab.js';
 import { extractLuckyVideoFrames } from './video.js';
-import { SCANNER_OVERLAY_CSS } from './overlay-styles.js';
+import { SCANNER_WORKSPACE_CSS } from './overlay-styles.js';
+import { lookupCardLadderSlab } from '../cardladder/api.js';
 
-export const OVERLAY_HOST_ID = 'psa-cf-slab-scanner-host';
+export const WORKSPACE_HOST_ID = 'psa-cf-cl-scanner-workspace';
 
 const CAMERA_CONSTRAINTS_LADDER = [
   { video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false },
@@ -25,6 +27,8 @@ const CAMERA_CONSTRAINTS_LADDER = [
   { video: { facingMode: { ideal: 'environment' } }, audio: false },
   { video: true, audio: false },
 ];
+
+const LOOKUP_CONCURRENCY = 3;
 
 function makeIcon(paths, size = 18) {
   return svgEl(
@@ -56,18 +60,17 @@ export function makeScanBarcodeIcon(size = 18) {
   ], size);
 }
 
-function makeCloseIcon() {
-  return makeIcon([
-    ['path', { d: 'M18 6 6 18' }],
-    ['path', { d: 'm6 6 12 12' }],
-  ], 18);
-}
-
 function makeCameraIcon() {
   return makeIcon([
     ['path', { d: 'M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z' }],
     ['circle', { cx: '12', cy: '13', r: '3' }],
   ], 16);
+}
+
+function makeStopIcon() {
+  return makeIcon([
+    ['rect', { x: '6', y: '6', width: '12', height: '12', rx: '2' }],
+  ], 15);
 }
 
 function makeVideoIcon() {
@@ -85,11 +88,64 @@ function makeUploadIcon() {
   ], 15);
 }
 
+function makeDownloadIcon() {
+  return makeIcon([
+    ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+    ['polyline', { points: '7 10 12 15 17 10' }],
+    ['line', { x1: '12', x2: '12', y1: '15', y2: '3' }],
+  ], 15);
+}
+
+function makeExternalIcon() {
+  return makeIcon([
+    ['path', { d: 'M15 3h6v6' }],
+    ['path', { d: 'M10 14 21 3' }],
+    ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }],
+  ], 14);
+}
+
+function makeChevronIcon() {
+  return makeIcon([
+    ['polyline', { points: '6 9 12 15 18 9' }],
+  ], 16);
+}
+
+function makeCloseIcon(size = 16) {
+  return makeIcon([
+    ['path', { d: 'M18 6 6 18' }],
+    ['path', { d: 'm6 6 12 12' }],
+  ], size);
+}
+
 /** Returns `{ ok, clGrader }` indicating whether Card Ladder accepts this grader + cert format. */
 export function checkCardLadderSupport(grader, cert) {
   const clGrader = cardLadderCertGrader(grader);
   if (!clGrader) return { ok: false, clGrader: null };
   return { ok: isValidCardLadderCert(clGrader, String(cert || '').trim()), clGrader };
+}
+
+/** Format a USD currency value concisely (`$420`, `$1,250`, `$12.50`). */
+export function formatCurrency(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const hasCents = n < 100 && Math.abs(n - Math.round(n)) >= 0.005;
+  const fixed = hasCents ? n.toFixed(2) : String(Math.round(n));
+  const [intPart, decPart] = fixed.split('.');
+  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return decPart ? `$${withCommas}.${decPart}` : `$${withCommas}`;
+}
+
+export function formatPop(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+export function formatPercent(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  const pct = n <= 1 ? n * 100 : n;
+  return `${pct.toFixed(1).replace(/\.0$/, '')}%`;
 }
 
 async function decodeImageFile(file) {
@@ -137,30 +193,62 @@ async function acquireCameraStream(getUserMediaFn) {
   throw lastErr || new Error('Camera unavailable');
 }
 
-let activeOverlay = null;
+function triggerCsvDownload(csvText, filename = 'cardladder-scanned-slabs.csv') {
+  if (typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new Error('CSV download is not supported in this browser.');
+  }
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = el('a', { href: url, download: filename });
+  link.style.display = 'none';
+  (document.body || document.documentElement).appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }, 1000);
+  }
+}
+
+function clearChildren(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function buildSalesHistoryCertUrl(clGrader, cert) {
+  if (!clGrader || !cert) return null;
+  return `https://app.cardladder.com/sales-history?cert=${encodeURIComponent(cert)}&grader=${encodeURIComponent(clGrader)}&psa_cf_profile=1`;
+}
+
+function buildGraderCertUrl(grader, cert) {
+  const g = SCANNER_GRADER_MAP[grader];
+  return g && typeof g.certUrl === 'function' ? g.certUrl(cert) : null;
+}
 
 /**
- * Open the full-screen Shadow DOM slab scanner overlay.
+ * Create and mount the centered in-page Shadow DOM Slab Scanner Workspace.
  */
-export function openSlabScannerOverlay(options = {}) {
-  if (activeOverlay) {
-    activeOverlay.close();
-  }
-
-  const mode = options.mode === 'quick-comps' ? 'quick-comps' : 'collection';
+export function createScannerWorkspace(options = {}) {
+  const mountContainer = options.mountContainer
+    || (typeof document !== 'undefined' && (document.getElementById('content') || document.body || document.documentElement));
   const allowedGraders = options.allowedGraders || ALL_SCANNER_GRADERS;
-  const onImport = typeof options.onImport === 'function' ? options.onImport : null;
-  const onSelect = typeof options.onSelect === 'function' ? options.onSelect : null;
+  const onSaveToCollection = typeof options.onSaveToCollection === 'function' ? options.onSaveToCollection : null;
+  const onExportCsv = typeof options.onExportCsv === 'function' ? options.onExportCsv : null;
   const onClose = typeof options.onClose === 'function' ? options.onClose : null;
+  const onItemsChange = typeof options.onItemsChange === 'function' ? options.onItemsChange : null;
+  const lookupSlabFn = options.lookupSlab || lookupCardLadderSlab;
   const bridge = options.bridge || createMultiSlabWorkerBridge();
   const extractVideoFn = options.extractVideo || extractLuckyVideoFrames;
-  const getUserMediaFn = options.getUserMedia
-    || (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'
+  const getUserMediaFn = options.getUserMedia !== undefined
+    ? options.getUserMedia
+    : (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'
       ? (c) => navigator.mediaDevices.getUserMedia(c)
       : null);
 
   let closed = false;
-  let importing = false;
+  let cameraActive = options.autoStartCamera !== false;
+  let saving = false;
   let busyFile = false;
   let stream = null;
   let scanTimer = null;
@@ -169,139 +257,193 @@ export function openSlabScannerOverlay(options = {}) {
   let sharpCtx = null;
   let frameCanvas = null;
   let frameCtx = null;
-  let lastDetections = [];
-  let lastCandidateLabels = [];
   let lastFrameW = 0;
   let lastFrameH = 0;
-  const scannedByKey = new Map(); // `${grader}:${cert}` -> { grader, cert, importable, clGrader }
+  let activeLookups = 0;
+  const lookupQueue = [];
+  const expandedKeys = new Set();
 
-  // Body scroll lock (restore exact previous inline value on close)
-  const prevBodyOverflow = document.body ? document.body.style.overflow : '';
-  if (document.body) document.body.style.overflow = 'hidden';
+  // Ordered oldest->newest internally; getOrderedItems() reverses to newest-first for display
+  const itemsByKey = new Map();
+  if (Array.isArray(options.initialItems)) {
+    for (let i = options.initialItems.length - 1; i >= 0; i--) {
+      const raw = options.initialItems[i];
+      if (!raw || !raw.grader || !raw.cert) continue;
+      const key = `${String(raw.grader).toUpperCase()}:${String(raw.cert).trim()}`;
+      if (!itemsByKey.has(key)) {
+        itemsByKey.set(key, { ...raw, key });
+      }
+    }
+  }
 
-  const host = el('div', { id: OVERLAY_HOST_ID, dataset: { mode } });
+  const host = el('div', { id: WORKSPACE_HOST_ID });
   const shadow = host.attachShadow({ mode: 'open' });
-  const styleNode = el('style', {}, SCANNER_OVERLAY_CSS);
+  const styleNode = el('style', {}, SCANNER_WORKSPACE_CSS);
 
-  const statusPill = el('span', { className: 'ov-pill' }, mode === 'quick-comps' ? 'Quick Comps' : 'Collection');
-  const closeBtn = el('button', {
+  // Header
+  const statusPill = el('span', { className: 'ws-status-pill' }, cameraActive ? 'Camera Live' : 'Camera Paused');
+  const stopCameraBtn = el('button', {
     type: 'button',
-    className: 'ov-close',
-    'aria-label': 'Close slab scanner',
-    title: 'Close (Esc)',
-  }, makeCloseIcon());
+    className: 'ws-btn ws-btn-stop',
+    'aria-label': 'Stop camera and review scanned cards',
+  }, makeStopIcon(), 'Stop Camera');
+  const resumeCameraBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-primary',
+    hidden: true,
+    'aria-label': 'Resume live camera scanning',
+  }, makeCameraIcon(), 'Resume Scanning');
+  const closeWorkspaceBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-ghost',
+    'aria-label': 'Close Scan Slabs workspace',
+    title: 'Close workspace',
+  }, makeCloseIcon(16), 'Close');
 
   const header = el(
     'div',
-    { className: 'ov-header' },
+    { className: 'ws-header' },
     el(
       'div',
-      { className: 'ov-title-wrap' },
-      makeScanBarcodeIcon(18),
-      el('h2', { className: 'ov-title' }, mode === 'quick-comps' ? 'Scan Slab for Comps' : 'Scan Slabs to Collection'),
+      { className: 'ws-title-wrap' },
+      makeScanBarcodeIcon(22),
+      el('h1', { className: 'ws-title' }, 'Scan Slabs'),
       statusPill,
     ),
-    closeBtn,
+    el('div', { className: 'ws-header-actions' }, stopCameraBtn, resumeCameraBtn, closeWorkspaceBtn),
   );
 
-  const videoEl = el('video', { className: 'ov-video', playsinline: '', muted: '', autoplay: '' });
+  // Viewfinder card
+  const videoEl = el('video', { className: 'ws-video', playsinline: '', muted: '', autoplay: '' });
   videoEl.muted = true;
   videoEl.playsInline = true;
   videoEl.autoplay = true;
 
-  const overlaySvg = svgEl('svg', { class: 'ov-svg', preserveAspectRatio: 'xMidYMid slice' });
-  const hintPill = el('div', { className: 'ov-hint' }, 'Starting camera…');
-
+  const overlaySvg = svgEl('svg', { class: 'ws-svg', preserveAspectRatio: 'xMidYMid slice' });
+  const hintPill = el('div', { className: 'ws-hint' }, 'Starting camera…');
   const fallbackBox = el(
     'div',
-    { className: 'ov-fallback', hidden: true },
+    { className: 'ws-fallback', hidden: true },
     makeCameraIcon(),
-    el('div', { className: 'ov-fallback-title' }, 'Live camera unavailable'),
-    el('div', { className: 'ov-fallback-sub' }, 'Use Take Photo or Video Sweep below to scan slabs.'),
+    el('div', { className: 'ws-fallback-title' }, 'Live camera unavailable'),
+    el('div', { className: 'ws-fallback-sub' }, 'Use Photo or Video Sweep below to scan slabs.'),
   );
-
-  const progressLabel = el('div', { className: 'ov-progress-label' }, '');
-  const progressFill = el('div', { className: 'ov-progress-fill' });
+  const progressLabel = el('div', { className: 'ws-progress-label' }, '');
+  const progressFill = el('div', { className: 'ws-progress-fill' });
   const progressBox = el(
     'div',
-    { className: 'ov-progress', hidden: true },
+    { className: 'ws-progress', hidden: true },
     progressLabel,
-    el('div', { className: 'ov-progress-track' }, progressFill),
+    el('div', { className: 'ws-progress-track' }, progressFill),
   );
-
-  const stage = el('div', { className: 'ov-stage' }, videoEl, overlaySvg, hintPill, fallbackBox, progressBox);
-
-  const noticeBar = el('div', { className: 'ov-notice', hidden: true, role: 'status' });
+  const stage = el('div', { className: 'ws-stage' }, videoEl, overlaySvg, hintPill, fallbackBox, progressBox);
 
   const photoInput = el('input', {
     type: 'file',
     accept: 'image/*',
     capture: 'environment',
-    className: 'ov-file-input',
+    className: 'ws-file-input',
     'aria-label': 'Take photo or upload slab image',
   });
-  const photoBtn = el('button', { type: 'button', className: 'ov-btn' }, makeCameraIcon(), 'Photo');
+  const photoBtn = el('button', { type: 'button', className: 'ws-btn' }, makeCameraIcon(), 'Photo');
   photoBtn.addEventListener('click', () => photoInput.click());
 
   const videoInput = el('input', {
     type: 'file',
     accept: 'video/*',
-    className: 'ov-file-input',
+    className: 'ws-file-input',
     'aria-label': 'Upload slab video sweep',
   });
-  const videoBtn = el('button', { type: 'button', className: 'ov-btn' }, makeVideoIcon(), 'Video Sweep');
+  const videoBtn = el('button', { type: 'button', className: 'ws-btn' }, makeVideoIcon(), 'Video Sweep');
   videoBtn.addEventListener('click', () => videoInput.click());
 
-  const controls = el('div', { className: 'ov-controls' }, photoBtn, photoInput, videoBtn, videoInput);
+  const controlsStopBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-stop',
+  }, makeStopIcon(), 'Done Scanning');
 
-  // Collection mode tray vs quick-comps footer
-  let traySummary = null;
-  let traySkipped = null;
-  let clearBtn = null;
-  let chipsWrap = null;
-  let investmentInput = null;
-  let notesInput = null;
-  let importBtn = null;
-  let footerNode = null;
+  const controls = el('div', { className: 'ws-controls' }, photoBtn, photoInput, videoBtn, videoInput, controlsStopBtn);
+  const scannerCard = el('div', { className: 'ws-scanner-card' }, stage, controls);
 
-  if (mode === 'collection') {
-    traySummary = el('span', { className: 'ov-tray-summary' }, '0 slabs scanned');
-    traySkipped = el('span', { className: 'ov-tray-skipped', hidden: true });
-    clearBtn = el('button', { type: 'button', className: 'ov-tray-clear', hidden: true }, 'Clear');
-    chipsWrap = el('div', { className: 'ov-chips' }, el('span', { className: 'ov-empty' }, 'Point at slabs, take a photo, or upload a video sweep.'));
-    investmentInput = el('input', {
-      type: 'text',
-      inputmode: 'decimal',
-      className: 'ov-input',
-      placeholder: 'Investment ($)',
-      'aria-label': 'Default investment',
-    });
-    notesInput = el('input', {
-      type: 'text',
-      className: 'ov-input',
-      placeholder: 'Notes (optional)',
-      'aria-label': 'Default notes',
-    });
-    importBtn = el('button', { type: 'button', className: 'ov-btn ov-btn-primary', disabled: true }, makeUploadIcon(), 'Import 0 Slabs');
+  const noticeBar = el('div', { className: 'ws-notice', hidden: true, role: 'status' });
 
-    footerNode = el(
+  // Summary & actions card
+  const countLabel = el('span', { className: 'ws-count' }, '0 slabs scanned');
+  const totalLabel = el('span', { className: 'ws-total' }, 'Total CL Value: —');
+  const skippedLabel = el('span', { className: 'ws-skipped', hidden: true }, '');
+
+  const saveBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-primary ws-btn-save',
+    disabled: true,
+  }, makeUploadIcon(), 'Save to Collection');
+  const exportBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-export',
+    disabled: true,
+  }, makeDownloadIcon(), 'Export CSV');
+  const clearBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-ghost ws-btn-clear',
+    disabled: true,
+  }, 'Clear');
+
+  const investmentInput = el('input', {
+    type: 'text',
+    inputmode: 'decimal',
+    className: 'ws-input',
+    placeholder: 'Default investment ($)',
+    'aria-label': 'Default investment',
+    value: options.initialInvestment || '',
+  });
+  const notesInput = el('input', {
+    type: 'text',
+    className: 'ws-input',
+    placeholder: 'Default notes (optional)',
+    'aria-label': 'Default notes',
+    value: options.initialNotes || '',
+  });
+
+  const summaryCard = el(
+    'div',
+    { className: 'ws-summary-card' },
+    el(
       'div',
-      { className: 'ov-tray' },
-      el('div', { className: 'ov-tray-head' }, el('div', {}, traySummary, traySkipped), clearBtn),
-      chipsWrap,
-      el('div', { className: 'ov-defaults' }, investmentInput, notesInput, importBtn),
-    );
-  } else {
-    footerNode = el(
-      'div',
-      { className: 'ov-quick-foot' },
-      'Point at any PSA, CGC, BGS, or SGC slab — or use Photo / Video Sweep above.',
-    );
+      { className: 'ws-summary-top' },
+      el('div', { className: 'ws-metrics' }, countLabel, totalLabel, skippedLabel),
+      el('div', { className: 'ws-action-row' }, saveBtn, exportBtn, clearBtn),
+    ),
+    el('div', { className: 'ws-defaults' }, investmentInput, notesInput),
+  );
+
+  const listWrap = el('div', { className: 'ws-list' });
+  const root = el('div', { className: 'ws-root' }, header, scannerCard, noticeBar, summaryCard, listWrap);
+
+  shadow.append(styleNode, root);
+  if (mountContainer) mountContainer.appendChild(host);
+
+  function setTheme(theme) {
+    if (!theme || typeof theme !== 'object') return;
+    if (theme.mode === 'light' || theme.mode === 'dark') {
+      host.setAttribute('data-theme', theme.mode);
+    }
+    const varMap = [
+      ['bg', '--ws-bg'],
+      ['fg', '--ws-fg'],
+      ['card', '--ws-card'],
+      ['border', '--ws-border'],
+      ['active', '--ws-active'],
+      ['inputBg', '--ws-input-bg'],
+      ['inputBorder', '--ws-input-border'],
+    ];
+    for (const [k, cssVar] of varMap) {
+      if (theme[k] && host.style && typeof host.style.setProperty === 'function') {
+        host.style.setProperty(cssVar, String(theme[k]));
+      }
+    }
   }
 
-  const root = el('div', { className: 'ov-root' }, header, stage, noticeBar, controls, footerNode);
-  shadow.append(styleNode, root);
-  (document.body || document.documentElement).appendChild(host);
+  if (options.theme) setTheme(options.theme);
 
   function setHint(text, tone = '') {
     hintPill.textContent = text;
@@ -327,8 +469,23 @@ export function openSlabScannerOverlay(options = {}) {
     progressFill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
   }
 
-  function clearChildren(node) {
-    while (node.firstChild) node.removeChild(node.firstChild);
+  function notifyItemsChange() {
+    if (onItemsChange) onItemsChange(getOrderedItems());
+  }
+
+  function getOrderedItems() {
+    // Newest first (itemsByKey stores oldest->newest; reverse for display)
+    return [...itemsByKey.values()].reverse();
+  }
+
+  function renderCameraUiState() {
+    scannerCard.hidden = !cameraActive;
+    stopCameraBtn.hidden = !cameraActive;
+    resumeCameraBtn.hidden = cameraActive;
+    statusPill.textContent = cameraActive
+      ? 'Camera Live'
+      : (itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : 'Camera Paused');
+    statusPill.setAttribute('data-state', cameraActive ? 'live' : 'paused');
   }
 
   function renderSvgOverlay(w, h, detections, candidateLabels) {
@@ -349,7 +506,7 @@ export function openSlabScannerOverlay(options = {}) {
       hitBoxes.push(box);
       overlaySvg.append(
         svgEl('rect', {
-          class: 'ov-box-hit',
+          class: 'ws-box-hit',
           x: String(Math.round(box.x)),
           y: String(Math.round(box.y)),
           width: String(Math.round(box.w)),
@@ -357,7 +514,7 @@ export function openSlabScannerOverlay(options = {}) {
           rx: '8',
         }),
         svgEl('text', {
-          class: 'ov-box-tag',
+          class: 'ws-box-tag',
           x: String(Math.round(box.x + 8)),
           y: String(Math.max(18, Math.round(box.y + 20))),
         }, `${det.grader} #${det.cert}`),
@@ -371,7 +528,7 @@ export function openSlabScannerOverlay(options = {}) {
       if (covered) continue;
       overlaySvg.append(
         svgEl('rect', {
-          class: 'ov-box-unread',
+          class: 'ws-box-unread',
           x: String(Math.round(lbl.x)),
           y: String(Math.round(lbl.y)),
           width: String(Math.round(lbl.w)),
@@ -382,115 +539,393 @@ export function openSlabScannerOverlay(options = {}) {
     }
   }
 
-  function renderTray() {
-    if (mode !== 'collection') return;
-    const all = [...scannedByKey.values()];
-    const importable = all.filter((c) => c.importable);
-    const skipped = all.filter((c) => !c.importable);
+  function buildPopReportBody(item) {
+    const body = el('div', {
+      className: 'ws-row-body',
+      hidden: !expandedKeys.has(item.key),
+    });
 
-    traySummary.textContent = importable.length === 1
-      ? '1 slab ready for Card Ladder'
-      : `${importable.length} slabs ready for Card Ladder`;
+    const d = item.details;
+    if (d && d.ok) {
+      const statNodes = [];
+      if (d.totalPopulation != null) {
+        statNodes.push(el('span', {}, 'Total Pop: ', el('strong', {}, formatPop(d.totalPopulation))));
+      }
+      if (d.gemRate != null) {
+        statNodes.push(el('span', {}, 'Gem Rate: ', el('strong', {}, formatPercent(d.gemRate))));
+      }
+      if (d.pop != null) {
+        statNodes.push(el('span', {}, `Grade ${d.gradeLabel || d.grade} Pop: `, el('strong', {}, formatPop(d.pop))));
+      }
+      if (statNodes.length) {
+        body.append(el('div', { className: 'ws-pop-stats' }, ...statNodes));
+      }
+
+      if (Array.isArray(d.allGrades) && d.allGrades.length) {
+        const thead = el(
+          'thead',
+          {},
+          el('tr', {},
+            el('th', {}, 'Grade'),
+            el('th', {}, 'CL Value'),
+            el('th', {}, 'Last Sold'),
+            el('th', {}, 'Pop'),
+          ),
+        );
+        const tbody = el('tbody');
+        const scannedNorm = String(d.grade || '').toLowerCase();
+        for (const g of d.allGrades) {
+          const isScanned = Boolean(scannedNorm && String(g.grade || '').toLowerCase() === scannedNorm);
+          tbody.append(
+            el(
+              'tr',
+              { dataset: { scanned: isScanned ? 'true' : 'false' } },
+              el('td', {}, `${item.grader} ${g.label}`),
+              el('td', {}, formatCurrency(g.clValue)),
+              el('td', {}, formatCurrency(g.lastSold)),
+              el('td', {}, formatPop(g.pop)),
+            ),
+          );
+        }
+        body.append(el('table', { className: 'ws-pop-table' }, thead, tbody));
+      }
+    } else if (item.status === 'loading') {
+      body.append(el('div', { className: 'ws-pop-stats' }, 'Fetching Card Ladder Pop Report…'));
+    } else if (!item.importable) {
+      body.append(
+        el('div', { className: 'ws-pop-stats' }, `${item.grader} is not supported on Card Ladder (PSA, CGC, BGS, and SGC only).`),
+      );
+    } else {
+      body.append(
+        el('div', { className: 'ws-pop-stats' }, 'Live Card Ladder details unavailable for this cert — it can still be saved via Cert CSV.'),
+      );
+    }
+
+    const links = [];
+    if (d && d.profileId) {
+      links.push(el('a', {
+        className: 'ws-text-link',
+        href: `https://app.cardladder.com/profiles/${encodeURIComponent(d.profileId)}`,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      }, 'Open Card Ladder Pop Report ↗'));
+    } else if (item.clGrader) {
+      const shUrl = buildSalesHistoryCertUrl(item.clGrader, item.cert);
+      if (shUrl) {
+        links.push(el('a', {
+          className: 'ws-text-link',
+          href: shUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, 'Search Cert on Card Ladder ↗'));
+      }
+    }
+    const graderUrl = buildGraderCertUrl(item.grader, item.cert);
+    if (graderUrl) {
+      links.push(el('a', {
+        className: 'ws-text-link',
+        href: graderUrl,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      }, `Verify on ${item.grader} ↗`));
+    }
+    if (links.length) {
+      body.append(el('div', { className: 'ws-body-links' }, ...links));
+    }
+    return body;
+  }
+
+  function renderList() {
+    const items = getOrderedItems();
+    const importable = items.filter((c) => c.importable);
+    const skipped = items.filter((c) => !c.importable);
+
+    let totalClValue = 0;
+    let valuedCount = 0;
+    for (const item of items) {
+      const v = item.details && item.details.ok ? item.details.clValue : null;
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        totalClValue += v;
+        valuedCount++;
+      }
+    }
+
+    countLabel.textContent = items.length === 1 ? '1 slab scanned' : `${items.length} slabs scanned`;
+    totalLabel.textContent = valuedCount > 0
+      ? `Total CL Value: ${formatCurrency(totalClValue)}`
+      : 'Total CL Value: —';
 
     if (skipped.length > 0) {
-      const graders = [...new Set(skipped.map((s) => s.grader))].join('/');
-      traySkipped.textContent = `· ${skipped.length} non-importable (${graders})`;
-      traySkipped.hidden = false;
+      const names = [...new Set(skipped.map((s) => s.grader))].join('/');
+      skippedLabel.textContent = `· ${skipped.length} non-CL (${names})`;
+      skippedLabel.hidden = false;
     } else {
-      traySkipped.hidden = true;
-      traySkipped.textContent = '';
+      skippedLabel.hidden = true;
+      skippedLabel.textContent = '';
     }
 
-    clearBtn.hidden = all.length === 0;
-    importBtn.disabled = importing || importable.length === 0;
-    clearChildren(importBtn);
-    importBtn.append(
+    saveBtn.disabled = saving || importable.length === 0;
+    clearChildren(saveBtn);
+    saveBtn.append(
       makeUploadIcon(),
       document.createTextNode(
-        importing
-          ? 'Importing…'
-          : `Import ${importable.length} ${importable.length === 1 ? 'Slab' : 'Slabs'}`,
+        saving
+          ? 'Saving…'
+          : (importable.length ? `Save ${importable.length} to Collection` : 'Save to Collection'),
       ),
     );
+    exportBtn.disabled = importable.length === 0;
+    clearBtn.disabled = items.length === 0;
+    renderCameraUiState();
 
-    clearChildren(chipsWrap);
-    if (!all.length) {
-      chipsWrap.append(el('span', { className: 'ov-empty' }, 'Point at slabs, take a photo, or upload a video sweep.'));
+    clearChildren(listWrap);
+    if (!items.length) {
+      listWrap.append(
+        el(
+          'div',
+          { className: 'ws-empty' },
+          'Point your camera at graded slabs, snap a photo, or upload a video sweep. Each card appears here with live Card Ladder values and Pop Report grades.',
+        ),
+      );
       return;
     }
-    for (const item of all) {
-      const key = `${item.grader}:${item.cert}`;
+
+    for (const item of items) {
+      const d = item.details && item.details.ok ? item.details : null;
+      const expanded = expandedKeys.has(item.key);
+
+      // Thumbnail
+      const thumbWrap = el('div', { className: 'ws-thumb-wrap' });
+      const makePlaceholder = () => el('div', { className: 'ws-thumb-ph' }, makeScanBarcodeIcon(18));
+      if (d && d.imageUrl) {
+        const img = el('img', {
+          className: 'ws-thumb',
+          src: d.imageUrl,
+          alt: d.label || `${item.grader} #${item.cert}`,
+          loading: 'lazy',
+        });
+        img.addEventListener('error', () => {
+          clearChildren(thumbWrap);
+          thumbWrap.append(makePlaceholder());
+        });
+        thumbWrap.append(img);
+      } else {
+        thumbWrap.append(makePlaceholder());
+      }
+
+      // Title
+      const titleText = d
+        ? d.label
+        : (item.status === 'loading' ? `Looking up ${item.grader} #${item.cert}…` : `${item.grader} #${item.cert}`);
+      const titleEl = el('div', {
+        className: 'ws-row-title',
+        dataset: { loading: item.status === 'loading' ? 'true' : 'false' },
+      }, titleText);
+
+      // Meta badges
+      const metaChildren = [
+        el('span', { className: 'ws-grader', dataset: { grader: item.grader } }, item.grader),
+      ];
+      if (d && d.gradeLabel) {
+        metaChildren.push(el('span', { className: 'ws-grade-pill' }, d.gradeLabel));
+      }
+      metaChildren.push(el('span', { className: 'ws-cert' }, `#${item.cert}`));
+      if (!item.importable) {
+        metaChildren.push(el('span', { className: 'ws-tag-note' }, 'Not on Card Ladder'));
+      } else if (item.status === 'error') {
+        metaChildren.push(el('span', { className: 'ws-tag-note' }, 'Lookup unavailable'));
+      }
+      const metaEl = el('div', { className: 'ws-row-meta' }, ...metaChildren);
+
+      // Key grade chips
+      const mainChildren = [titleEl, metaEl];
+      if (d && Array.isArray(d.keyGrades) && d.keyGrades.length) {
+        const scannedNorm = String(d.grade || '').toLowerCase();
+        const chips = d.keyGrades.map((g) => {
+          const valStr = g.clValue != null ? formatCurrency(g.clValue) : formatCurrency(g.lastSold);
+          const isActive = Boolean(scannedNorm && String(g.grade || '').toLowerCase() === scannedNorm);
+          return el(
+            'span',
+            { className: 'ws-grade-chip', dataset: { active: isActive ? 'true' : 'false' } },
+            `${g.label}: ${valStr}`,
+          );
+        });
+        mainChildren.push(el('div', { className: 'ws-chips-row' }, ...chips));
+      }
+      const mainCol = el('div', { className: 'ws-row-main' }, ...mainChildren);
+
+      // Value + Pop Report link + chevron + remove
+      const primaryVal = d && d.clValue != null
+        ? formatCurrency(d.clValue)
+        : (d && d.lastSold != null ? formatCurrency(d.lastSold) : '—');
+      const valSubText = d && d.clValue != null
+        ? 'CL Value'
+        : (d && d.lastSold != null ? 'Last Sold' : (item.status === 'loading' ? 'Loading…' : 'No Value'));
+      const valCol = el(
+        'div',
+        { className: 'ws-val-col' },
+        el('span', { className: 'ws-val-main', dataset: { empty: primaryVal === '—' ? 'true' : 'false' } }, primaryVal),
+        el('span', { className: 'ws-val-sub' }, valSubText),
+      );
+
+      const extHref = d && d.profileId
+        ? `https://app.cardladder.com/profiles/${encodeURIComponent(d.profileId)}`
+        : (item.clGrader ? buildSalesHistoryCertUrl(item.clGrader, item.cert) : buildGraderCertUrl(item.grader, item.cert));
+      const extLink = extHref
+        ? el('a', {
+          className: 'ws-icon-link ws-pop-link',
+          href: extHref,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          title: d && d.profileId ? 'Open Card Ladder Pop Report' : `Look up ${item.grader} #${item.cert}`,
+          'aria-label': d && d.profileId ? 'Open Pop Report' : 'Open cert lookup',
+        }, makeExternalIcon())
+        : null;
+      if (extLink) {
+        extLink.addEventListener('click', (ev) => {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        });
+      }
+
+      const chevron = el('span', { className: 'ws-chevron', 'aria-hidden': 'true' }, makeChevronIcon());
       const rmBtn = el('button', {
         type: 'button',
-        className: 'ov-chip-rm',
+        className: 'ws-icon-btn ws-row-rm',
+        title: `Remove ${item.grader} #${item.cert}`,
         'aria-label': `Remove ${item.grader} ${item.cert}`,
-      }, '×');
-      rmBtn.addEventListener('click', () => {
-        scannedByKey.delete(key);
-        renderTray();
+      }, makeCloseIcon(15));
+      rmBtn.addEventListener('click', (ev) => {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        itemsByKey.delete(item.key);
+        expandedKeys.delete(item.key);
+        renderList();
+        notifyItemsChange();
       });
-      const chip = el(
-        'span',
+
+      const rightCol = el('div', { className: 'ws-row-right' }, valCol, extLink, chevron, rmBtn);
+      const rowHead = el('div', {
+        className: 'ws-row-head',
+        role: 'button',
+        tabindex: '0',
+        'aria-expanded': expanded ? 'true' : 'false',
+      }, thumbWrap, mainCol, rightCol);
+
+      const rowBody = buildPopReportBody(item);
+      const row = el(
+        'div',
         {
-          className: 'ov-chip',
-          dataset: { key, unsupported: item.importable ? 'false' : 'true' },
-          title: item.importable ? `${item.grader} #${item.cert}` : `${item.grader} is not supported by Card Ladder Cert CSV`,
+          className: 'ws-row',
+          dataset: {
+            key: item.key,
+            expanded: expanded ? 'true' : 'false',
+            unsupported: item.importable ? 'false' : 'true',
+          },
         },
-        el('span', { className: 'ov-grader', dataset: { grader: item.grader } }, item.grader),
-        document.createTextNode(item.cert),
-        rmBtn,
+        rowHead,
+        rowBody,
       );
-      chipsWrap.append(chip);
+
+      const toggleExpand = () => {
+        if (expandedKeys.has(item.key)) expandedKeys.delete(item.key);
+        else expandedKeys.add(item.key);
+        const nowExp = expandedKeys.has(item.key);
+        row.dataset.expanded = nowExp ? 'true' : 'false';
+        rowHead.setAttribute('aria-expanded', nowExp ? 'true' : 'false');
+        rowBody.hidden = !nowExp;
+      };
+      rowHead.addEventListener('click', toggleExpand);
+      rowHead.addEventListener('keydown', (ev) => {
+        if (ev && (ev.key === 'Enter' || ev.key === ' ')) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          toggleExpand();
+        }
+      });
+
+      listWrap.append(row);
+    }
+  }
+
+  function pumpLookupQueue() {
+    while (!closed && activeLookups < LOOKUP_CONCURRENCY && lookupQueue.length > 0) {
+      const key = lookupQueue.shift();
+      const item = itemsByKey.get(key);
+      if (!item || item.status !== 'loading') continue;
+      activeLookups++;
+      Promise.resolve()
+        .then(() => lookupSlabFn(item.grader, item.cert))
+        .then((res) => {
+          const cur = itemsByKey.get(key);
+          if (!cur) return;
+          if (res && res.ok) {
+            cur.status = 'loaded';
+            cur.details = res;
+          } else {
+            cur.status = 'error';
+            cur.details = res || { ok: false, reason: 'lookup_failed' };
+          }
+          if (!closed) renderList();
+          notifyItemsChange();
+        })
+        .catch(() => {
+          const cur = itemsByKey.get(key);
+          if (!cur) return;
+          cur.status = 'error';
+          cur.details = { ok: false, reason: 'lookup_failed' };
+          if (!closed) renderList();
+          notifyItemsChange();
+        })
+        .finally(() => {
+          activeLookups--;
+          pumpLookupQueue();
+        });
     }
   }
 
   function addDetections(detections, candidateLabels = [], frameW = 0, frameH = 0) {
     if (closed) return 0;
-    lastDetections = detections || [];
-    lastCandidateLabels = candidateLabels || [];
+    const detList = detections || [];
+    const candList = candidateLabels || [];
     if (frameW && frameH) {
       lastFrameW = frameW;
       lastFrameH = frameH;
-      renderSvgOverlay(frameW, frameH, lastDetections, lastCandidateLabels);
+      renderSvgOverlay(frameW, frameH, detList, candList);
     }
 
     let addedCount = 0;
     let unsupportedSeen = null;
 
-    for (const det of lastDetections) {
+    for (const det of detList) {
       if (!det || !det.grader || !det.cert) continue;
       const grader = String(det.grader).trim().toUpperCase();
       const cert = String(det.cert).trim();
       const support = checkCardLadderSupport(grader, cert);
-
-      if (mode === 'quick-comps') {
-        if (support.ok) {
-          close();
-          if (onSelect) onSelect({ grader, cert, clGrader: support.clGrader });
-          return 1;
-        }
-        unsupportedSeen = grader;
-        continue;
-      }
-
       const key = `${grader}:${cert}`;
-      if (!scannedByKey.has(key)) {
-        scannedByKey.set(key, { grader, cert, importable: support.ok, clGrader: support.clGrader });
+
+      if (!itemsByKey.has(key)) {
+        const record = {
+          key,
+          grader,
+          cert,
+          importable: support.ok,
+          clGrader: support.clGrader,
+          status: support.ok ? 'loading' : 'unsupported',
+          details: null,
+        };
+        itemsByKey.set(key, record);
         addedCount++;
+        if (support.ok) lookupQueue.push(key);
       }
       if (!support.ok) unsupportedSeen = grader;
     }
 
-    if (mode === 'quick-comps' && unsupportedSeen) {
-      showNotice(`${unsupportedSeen} slabs aren't supported by Card Ladder cert lookup (PSA, CGC, BGS, SGC only).`, 'warn');
-    } else if (mode === 'collection') {
-      if (addedCount > 0) {
-        renderTray();
-        setHint(`Locked ${scannedByKey.size} ${scannedByKey.size === 1 ? 'slab' : 'slabs'}`, 'ok');
-      }
-      if (unsupportedSeen) {
-        showNotice(`${unsupportedSeen} slabs will be skipped on import — Card Ladder Cert CSV supports PSA, CGC, BGS, and SGC.`, 'warn');
-      }
+    if (addedCount > 0) {
+      renderList();
+      notifyItemsChange();
+      setHint(`Scanned ${itemsByKey.size} ${itemsByKey.size === 1 ? 'slab' : 'slabs'}`, 'ok');
+      pumpLookupQueue();
+    }
+    if (unsupportedSeen) {
+      showNotice(`${unsupportedSeen} slabs aren't supported on Card Ladder and will be skipped when saving to Collection.`, 'warn');
     }
     return addedCount;
   }
@@ -514,8 +949,8 @@ export function openSlabScannerOverlay(options = {}) {
       if (closed) return;
       if (!res.detections.length) {
         showNotice('No readable slab barcodes found in that photo. Try a sharper angle or closer crop.', 'warn');
-      } else if (mode === 'collection' && added === 0) {
-        setHint('All slabs in photo already in tray', 'ok');
+      } else if (added === 0) {
+        setHint('All slabs in photo already in list', 'ok');
       }
     } catch (err) {
       if (!closed) showNotice(`Photo scan failed: ${(err && err.message) || String(err)}`, 'error');
@@ -587,67 +1022,14 @@ export function openSlabScannerOverlay(options = {}) {
     }
   }
 
-  photoInput.addEventListener('change', () => {
-    const file = photoInput.files && photoInput.files[0];
-    if (file) handlePhotoFile(file);
-  });
-
-  videoInput.addEventListener('change', () => {
-    const file = videoInput.files && videoInput.files[0];
-    if (file) handleVideoFile(file);
-  });
-
-  if (mode === 'collection') {
-    clearBtn.addEventListener('click', () => {
-      scannedByKey.clear();
-      showNotice('');
-      renderTray();
-    });
-
-    importBtn.addEventListener('click', async () => {
-      if (importing || closed) return;
-      const cards = [...scannedByKey.values()].map((c) => ({ grader: c.grader, cert: c.cert }));
-      const investment = investmentInput.value.trim();
-      const notes = notesInput.value.trim();
-      const built = buildCardLadderCertCsv(cards, { investment, notes });
-      if (!built.imported.length) {
-        showNotice('No Card Ladder-supported slabs to import.', 'warn');
-        return;
-      }
-      importing = true;
-      showNotice('');
-      renderTray();
-      try {
-        if (onImport) {
-          await onImport({
-            cards: built.imported,
-            csv: built.csv,
-            imported: built.imported,
-            skipped: built.skipped,
-            investment,
-            notes,
-          });
-        }
-        if (!closed) close();
-      } catch (err) {
-        importing = false;
-        if (!closed) {
-          renderTray();
-          showNotice((err && err.message) || 'Failed to hand off CSV to Card Ladder.', 'error');
-        }
-      }
-    });
-  }
-
   async function tickLiveCamera() {
-    if (closed || !stream || scanInFlight || busyFile) return;
+    if (closed || !cameraActive || !stream || scanInFlight || busyFile) return;
     const vw = videoEl.videoWidth;
     const vh = videoEl.videoHeight;
     if (!vw || !vh) return;
 
     scanInFlight = true;
     try {
-      // Fast sharpness probe to coach user to hold steady on blurry frames
       const sW = Math.max(240, Math.round(vw * 0.4));
       const sH = Math.min(200, vh);
       if (!sharpCanvas) {
@@ -663,7 +1045,7 @@ export function openSlabScannerOverlay(options = {}) {
         return;
       }
 
-      setHint(mode === 'quick-comps' ? 'Scanning slab…' : 'Pan slowly across slabs…');
+      setHint('Pan slowly across slabs…');
       let src = null;
       let releaseBmp = null;
       if (typeof createImageBitmap === 'function') {
@@ -692,7 +1074,7 @@ export function openSlabScannerOverlay(options = {}) {
           scanLabels: sharp >= 28,
           detectLabels: true,
         });
-        if (!closed) addDetections(res.detections, res.candidateLabels, vw, vh);
+        if (!closed && cameraActive) addDetections(res.detections, res.candidateLabels, vw, vh);
       } finally {
         if (releaseBmp) releaseBmp();
       }
@@ -703,49 +1085,8 @@ export function openSlabScannerOverlay(options = {}) {
     }
   }
 
-  async function startCamera() {
-    if (!getUserMediaFn) {
-      videoEl.hidden = true;
-      fallbackBox.hidden = false;
-      setHint('Use Photo or Video Sweep below', 'warn');
-      return;
-    }
-    try {
-      bridge.warm().catch(() => {});
-      const mediaStream = await acquireCameraStream(getUserMediaFn);
-      if (closed) {
-        for (const t of mediaStream.getTracks ? mediaStream.getTracks() : []) {
-          try { t.stop(); } catch { /* ignore */ }
-        }
-        return;
-      }
-      stream = mediaStream;
-      videoEl.srcObject = stream;
-      if (typeof videoEl.play === 'function') {
-        try { await videoEl.play(); } catch { /* autoplay policy fallback */ }
-      }
-      if (closed) return;
-      setHint(mode === 'quick-comps' ? 'Point at a slab barcode or QR' : 'Pan slowly across slabs');
-      scanTimer = setInterval(tickLiveCamera, 280);
-    } catch {
-      if (closed) return;
-      videoEl.hidden = true;
-      fallbackBox.hidden = false;
-      setHint('Camera unavailable — use Photo or Video below', 'warn');
-    }
-  }
-
-  function onKeyDown(ev) {
-    if (ev && ev.key === 'Escape') {
-      if (typeof ev.preventDefault === 'function') ev.preventDefault();
-      close();
-    }
-  }
-
-  function close() {
-    if (closed) return;
-    closed = true;
-    if (activeOverlay === handle) activeOverlay = null;
+  function stopCamera() {
+    cameraActive = false;
     if (scanTimer) {
       clearInterval(scanTimer);
       scanTimer = null;
@@ -758,39 +1099,175 @@ export function openSlabScannerOverlay(options = {}) {
       stream = null;
     }
     videoEl.srcObject = null;
-    if (sharpCanvas) { sharpCanvas.width = 0; sharpCanvas.height = 0; sharpCanvas = null; }
-    if (frameCanvas) { frameCanvas.width = 0; frameCanvas.height = 0; frameCanvas = null; }
-    try { bridge.terminate(); } catch { /* ignore */ }
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('keydown', onKeyDown, true);
+    if (sharpCanvas) { sharpCanvas.width = 0; sharpCanvas.height = 0; sharpCanvas = null; sharpCtx = null; }
+    if (frameCanvas) { frameCanvas.width = 0; frameCanvas.height = 0; frameCanvas = null; frameCtx = null; }
+    clearChildren(overlaySvg);
+    renderCameraUiState();
+  }
+
+  async function startCamera() {
+    if (closed) return;
+    cameraActive = true;
+    renderCameraUiState();
+    videoEl.hidden = false;
+    fallbackBox.hidden = true;
+    setHint('Starting camera…');
+
+    if (!getUserMediaFn) {
+      videoEl.hidden = true;
+      fallbackBox.hidden = false;
+      setHint('Use Photo or Video Sweep below', 'warn');
+      return;
     }
-    if (document.body) document.body.style.overflow = prevBodyOverflow;
+    try {
+      bridge.warm().catch(() => {});
+      const mediaStream = await acquireCameraStream(getUserMediaFn);
+      if (closed || !cameraActive) {
+        for (const t of mediaStream.getTracks ? mediaStream.getTracks() : []) {
+          try { t.stop(); } catch { /* ignore */ }
+        }
+        return;
+      }
+      stream = mediaStream;
+      videoEl.srcObject = stream;
+      if (typeof videoEl.play === 'function') {
+        try { await videoEl.play(); } catch { /* autoplay fallback */ }
+      }
+      if (closed || !cameraActive) return;
+      setHint('Pan slowly across slabs');
+      if (scanTimer) clearInterval(scanTimer);
+      scanTimer = setInterval(tickLiveCamera, 280);
+    } catch {
+      if (closed || !cameraActive) return;
+      videoEl.hidden = true;
+      fallbackBox.hidden = false;
+      setHint('Camera unavailable — use Photo or Video below', 'warn');
+    }
+  }
+
+  function buildCurrentCsv() {
+    const cards = getOrderedItems().map((c) => ({ grader: c.grader, cert: c.cert }));
+    const investment = investmentInput.value.trim();
+    const notes = notesInput.value.trim();
+    return {
+      ...buildCardLadderCertCsv(cards, { investment, notes }),
+      investment,
+      notes,
+    };
+  }
+
+  photoInput.addEventListener('change', () => {
+    const file = photoInput.files && photoInput.files[0];
+    if (file) handlePhotoFile(file);
+  });
+  videoInput.addEventListener('change', () => {
+    const file = videoInput.files && videoInput.files[0];
+    if (file) handleVideoFile(file);
+  });
+
+  stopCameraBtn.addEventListener('click', () => stopCamera());
+  controlsStopBtn.addEventListener('click', () => stopCamera());
+  resumeCameraBtn.addEventListener('click', () => startCamera());
+  closeWorkspaceBtn.addEventListener('click', () => close());
+
+  clearBtn.addEventListener('click', () => {
+    itemsByKey.clear();
+    expandedKeys.clear();
+    showNotice('');
+    renderList();
+    notifyItemsChange();
+  });
+
+  exportBtn.addEventListener('click', () => {
+    const built = buildCurrentCsv();
+    if (!built.imported.length) {
+      showNotice('No Card Ladder-supported slabs to export.', 'warn');
+      return;
+    }
+    try {
+      if (onExportCsv) {
+        onExportCsv(built);
+      } else {
+        triggerCsvDownload(built.csv, 'cardladder-scanned-slabs.csv');
+      }
+      showNotice(`Exported ${built.imported.length} ${built.imported.length === 1 ? 'slab' : 'slabs'} to CSV.`, 'ok');
+    } catch (err) {
+      showNotice((err && err.message) || 'Could not export CSV.', 'error');
+    }
+  });
+
+  saveBtn.addEventListener('click', async () => {
+    if (saving || closed) return;
+    const built = buildCurrentCsv();
+    if (!built.imported.length) {
+      showNotice('No Card Ladder-supported slabs to save to Collection.', 'warn');
+      return;
+    }
+    saving = true;
+    showNotice('');
+    renderList();
+    try {
+      if (onSaveToCollection) {
+        await onSaveToCollection({
+          cards: built.imported,
+          csv: built.csv,
+          imported: built.imported,
+          skipped: built.skipped,
+          investment: built.investment,
+          notes: built.notes,
+        });
+      }
+      saving = false;
+      if (!closed) renderList();
+    } catch (err) {
+      saving = false;
+      if (!closed) {
+        renderList();
+        showNotice((err && err.message) || 'Failed to hand off CSV to Card Ladder Collection.', 'error');
+      }
+    }
+  });
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    stopCamera();
+    try { bridge.terminate(); } catch { /* ignore */ }
     if (host.parentNode) host.remove();
-    if (onClose) onClose();
+    if (onClose) onClose({ items: getOrderedItems(), investment: investmentInput.value.trim(), notes: notesInput.value.trim() });
   }
 
-  closeBtn.addEventListener('click', close);
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('keydown', onKeyDown, true);
+  // Enqueue any initial items that haven't been looked up yet
+  for (const item of itemsByKey.values()) {
+    if (item.importable && item.status === 'loading') {
+      lookupQueue.push(item.key);
+    }
   }
 
-  const handle = {
+  renderList();
+  if (lookupQueue.length) pumpLookupQueue();
+  if (cameraActive) startCamera();
+
+  return {
     host,
     shadowRoot: shadow,
     close,
+    stopCamera,
+    startCamera,
+    resumeScanning: startCamera,
     addDetections,
     handlePhotoFile,
     handleVideoFile,
+    setTheme,
+    showNotice,
     getState: () => ({
       closed,
-      mode,
-      scanned: [...scannedByKey.values()],
+      cameraActive,
+      items: getOrderedItems(),
       lastFrameW,
       lastFrameH,
+      investment: investmentInput.value.trim(),
+      notes: notesInput.value.trim(),
     }),
   };
-
-  activeOverlay = handle;
-  startCamera();
-  return handle;
 }
