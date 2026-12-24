@@ -18,6 +18,7 @@ import {
   WORKSPACE_HOST_ID,
   createScannerWorkspace,
   formatCurrency,
+  gradeColorTier,
 } from '../src/scanner/overlay.js';
 import { LIVE_TARGET_ROI } from '../src/scanner/multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from '../src/scanner/overlay-styles.js';
@@ -114,6 +115,11 @@ function makeSampleProfileResponse(profileId = 'prof_charizard') {
   return {
     id: profileId,
     label: '1999 Pokemon Base Set Charizard Holo #4',
+    year: '1999',
+    set: 'Pokemon Base Set',
+    subject: 'Charizard',
+    variation: 'Holo',
+    number: '4',
     image: 'https://img.cardladder.com/default-charizard.jpg',
     comboImages: {
       'psa|g10|base': 'https://img.cardladder.com/psa10-charizard.jpg',
@@ -261,6 +267,8 @@ describe('cardladder/api: same-origin IDB token reader & httpcertlookup -> httpp
     });
     assert.equal(res1.ok, true);
     assert.equal(res1.label, '1999 Pokemon Base Set Charizard Holo #4');
+    assert.equal(res1.cardSet, '1999 Pokemon Base Set');
+    assert.equal(res1.cardName, 'Charizard-Holo #4');
     assert.equal(res1.gradeLabel, '9');
     assert.equal(res1.clValue, 1850);
     assert.equal(res1.lastSold, 1790);
@@ -328,7 +336,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
           grader: 'PSA',
           clGrader: 'psa',
           cert,
-          label: '1999 Charizard Holo #4',
+          label: '1999 Pokemon Base Set Charizard Holo #4',
+          cardSet: '1999 Pokemon Base Set',
+          cardName: 'Charizard-Holo #4',
           grade: 'g9',
           gradeLabel: '9',
           clValue: 1850,
@@ -422,11 +432,27 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
 
     const psaRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:123456789');
     assert.ok(psaRow, 'PSA row should be rendered');
-    assert.match(psaRow.querySelector('.ws-row-title').textContent, /1999 Charizard Holo #4/);
-    assert.equal(psaRow.querySelector('.ws-grade-pill').textContent, '9');
+    assert.ok(psaRow.querySelector('.ws-thumb-frame .ws-thumb'), 'vertical 1:1.70 slab frame should wrap thumbnail');
+    assert.equal(psaRow.querySelector('.ws-card-set').textContent, '1999 Pokemon Base Set');
+    assert.equal(psaRow.querySelector('.ws-row-title').textContent, 'Charizard-Holo #4');
+    assert.equal(psaRow.querySelector('.ws-grade-pill').textContent, 'PSA 9');
+    assert.equal(psaRow.querySelector('.ws-grade-pill').dataset.gradeTier, '9');
     assert.equal(psaRow.querySelector('.ws-val-main').textContent, formatCurrency(1850));
+    assert.deepEqual(
+      psaRow.querySelectorAll('.ws-fields .ws-stat-label').map((l) => l.textContent),
+      ['CL Value', 'Last Sold', 'Pop'],
+    );
+    assert.deepEqual(
+      psaRow.querySelectorAll('.ws-fields .ws-stat-value span').map((s) => s.textContent),
+      ['$1,850', '$1,790', '642'],
+    );
     assert.equal(psaRow.querySelectorAll('.ws-grade-chip').length, 3);
     assert.equal(psaRow.querySelector('.ws-pop-link').href, 'https://app.cardladder.com/profiles/prof_charizard');
+
+    assert.equal(gradeColorTier('g10', '10'), '10');
+    assert.equal(gradeColorTier('g9.5', '9.5'), '9');
+    assert.equal(gradeColorTier('g8', '8'), '8');
+    assert.equal(gradeColorTier('A', 'Auth'), 'other');
 
     // Tap row to expand inline Pop Report table
     assert.equal(psaRow.querySelector('.ws-row-body').hidden, true);

@@ -148,6 +148,17 @@ export function formatPercent(val) {
   return `${pct.toFixed(1).replace(/\.0$/, '')}%`;
 }
 
+/** Map a grade string (`'g9.5'`, `'10'`, `'8'`) to Card Ladder's integer grade color tier (`'10'`..`'1'` or `'other'`). */
+export function gradeColorTier(grade, gradeLabel = '') {
+  const raw = String(gradeLabel || grade || '').trim();
+  const m = raw.match(/^(?:g|psa|bgs|cgc|sgc|tag|ace)?\s*(\d+)(?:\.\d+)?\b/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 10) return String(n);
+  }
+  return 'other';
+}
+
 async function decodeImageFile(file) {
   if (typeof createImageBitmap === 'function') {
     const bmp = await createImageBitmap(file);
@@ -452,6 +463,7 @@ export function createScannerWorkspace(options = {}) {
       ['fg', '--ws-fg'],
       ['card', '--ws-card'],
       ['border', '--ws-border'],
+      ['highlight', '--ws-highlight'],
       ['active', '--ws-active'],
       ['inputBg', '--ws-input-bg'],
       ['inputBorder', '--ws-input-border'],
@@ -715,9 +727,9 @@ export function createScannerWorkspace(options = {}) {
       const d = item.details && item.details.ok ? item.details : null;
       const expanded = expandedKeys.has(item.key);
 
-      // Thumbnail
-      const thumbWrap = el('div', { className: 'ws-thumb-wrap' });
-      const makePlaceholder = () => el('div', { className: 'ws-thumb-ph' }, makeScanBarcodeIcon(18));
+      // Tall vertical graded-slab thumbnail matching Card Ladder's `.card-image .image-container` (padding-bottom: 170%)
+      const thumbFrame = el('div', { className: 'ws-thumb-frame' });
+      const makePlaceholder = () => el('div', { className: 'ws-thumb-ph' }, makeScanBarcodeIcon(20));
       if (d && d.imageUrl) {
         const img = el('img', {
           className: 'ws-thumb',
@@ -726,67 +738,100 @@ export function createScannerWorkspace(options = {}) {
           loading: 'lazy',
         });
         img.addEventListener('error', () => {
-          clearChildren(thumbWrap);
-          thumbWrap.append(makePlaceholder());
+          clearChildren(thumbFrame);
+          thumbFrame.append(makePlaceholder());
         });
-        thumbWrap.append(img);
+        thumbFrame.append(img);
       } else {
-        thumbWrap.append(makePlaceholder());
+        thumbFrame.append(makePlaceholder());
+      }
+      const thumbWrap = el('div', { className: 'ws-thumb-wrap' }, thumbFrame);
+
+      // Card Info (mirrors Card Ladder `.card-item-info`: `.card-set`, bold `.card-name`, `.chips`)
+      const mainChildren = [];
+      if (d && d.cardSet) {
+        mainChildren.push(el('div', { className: 'ws-card-set' }, d.cardSet));
       }
 
-      // Title
       const titleText = d
-        ? d.label
+        ? (d.cardName || d.label)
         : (item.status === 'loading' ? `Looking up ${item.grader} #${item.cert}…` : `${item.grader} #${item.cert}`);
       const titleEl = el('div', {
         className: 'ws-row-title',
         dataset: { loading: item.status === 'loading' ? 'true' : 'false' },
       }, titleText);
+      mainChildren.push(titleEl);
 
-      // Meta badges
+      // Outlined grade chip (mirrors `.grade-variation-chip`: e.g. `PSA 9` in grade color) + cert #
+      const gradeText = d && d.gradeLabel ? `${item.grader} ${d.gradeLabel}` : item.grader;
+      const tier = d && (d.grade || d.gradeLabel) ? gradeColorTier(d.grade, d.gradeLabel) : 'other';
       const metaChildren = [
-        el('span', { className: 'ws-grader', dataset: { grader: item.grader } }, item.grader),
+        el(
+          'span',
+          {
+            className: 'ws-grade-pill',
+            dataset: { gradeTier: tier, grader: item.grader },
+          },
+          gradeText,
+        ),
+        el('span', { className: 'ws-cert' }, `#${item.cert}`),
       ];
-      if (d && d.gradeLabel) {
-        metaChildren.push(el('span', { className: 'ws-grade-pill' }, d.gradeLabel));
-      }
-      metaChildren.push(el('span', { className: 'ws-cert' }, `#${item.cert}`));
       if (!item.importable) {
         metaChildren.push(el('span', { className: 'ws-tag-note' }, 'Not on Card Ladder'));
       } else if (item.status === 'error') {
         metaChildren.push(el('span', { className: 'ws-tag-note' }, 'Lookup unavailable'));
       }
-      const metaEl = el('div', { className: 'ws-row-meta' }, ...metaChildren);
+      mainChildren.push(el('div', { className: 'ws-row-meta' }, ...metaChildren));
 
-      // Key grade chips
-      const mainChildren = [titleEl, metaEl];
+      // Compact key grade value chips (`10: $X · 9: $Y · 8: $Z`)
       if (d && Array.isArray(d.keyGrades) && d.keyGrades.length) {
         const scannedNorm = String(d.grade || '').toLowerCase();
         const chips = d.keyGrades.map((g) => {
           const valStr = g.clValue != null ? formatCurrency(g.clValue) : formatCurrency(g.lastSold);
           const isActive = Boolean(scannedNorm && String(g.grade || '').toLowerCase() === scannedNorm);
+          const chipTier = gradeColorTier(g.grade, g.label);
           return el(
             'span',
-            { className: 'ws-grade-chip', dataset: { active: isActive ? 'true' : 'false' } },
+            {
+              className: 'ws-grade-chip',
+              dataset: { active: isActive ? 'true' : 'false', gradeTier: chipTier },
+            },
             `${g.label}: ${valStr}`,
           );
         });
         mainChildren.push(el('div', { className: 'ws-chips-row' }, ...chips));
       }
-      const mainCol = el('div', { className: 'ws-row-main' }, ...mainChildren);
 
-      // Value + Pop Report link + chevron + remove
+      const mainCol = el('div', { className: 'ws-row-main' }, ...mainChildren);
+      const contentCol = el('div', { className: 'ws-row-content' }, thumbWrap, mainCol);
+
+      // Right-hand stat columns (mirrors Card Ladder `.fields` with `.stat-item` columns)
       const primaryVal = d && d.clValue != null
         ? formatCurrency(d.clValue)
         : (d && d.lastSold != null ? formatCurrency(d.lastSold) : '—');
-      const valSubText = d && d.clValue != null
+      const primaryLabel = d && d.clValue != null
         ? 'CL Value'
-        : (d && d.lastSold != null ? 'Last Sold' : (item.status === 'loading' ? 'Loading…' : 'No Value'));
-      const valCol = el(
+        : (d && d.lastSold != null ? 'Last Sold' : (item.status === 'loading' ? 'Loading…' : 'CL Value'));
+      const lastSoldVal = d && d.lastSold != null ? formatCurrency(d.lastSold) : '—';
+      const popVal = d && d.pop != null ? formatPop(d.pop) : '—';
+
+      const makeStatItem = (labelText, valueText, extraClass = '', isEmpty = false) => el(
         'div',
-        { className: 'ws-val-col' },
-        el('span', { className: 'ws-val-main', dataset: { empty: primaryVal === '—' ? 'true' : 'false' } }, primaryVal),
-        el('span', { className: 'ws-val-sub' }, valSubText),
+        { className: 'ws-stat-item' },
+        el('label', { className: 'ws-stat-label' }, labelText),
+        el(
+          'div',
+          { className: 'ws-stat-value' },
+          el('span', { className: extraClass || 'ws-stat-num', dataset: { empty: isEmpty ? 'true' : 'false' } }, valueText),
+        ),
+      );
+
+      const fieldsCol = el(
+        'div',
+        { className: 'ws-fields' },
+        makeStatItem(primaryLabel, primaryVal, 'ws-val-main', primaryVal === '—'),
+        makeStatItem('Last Sold', lastSoldVal, 'ws-stat-num', lastSoldVal === '—'),
+        makeStatItem('Pop', popVal, 'ws-stat-num', popVal === '—'),
       );
 
       const extHref = d && d.profileId
@@ -823,13 +868,13 @@ export function createScannerWorkspace(options = {}) {
         notifyItemsChange();
       });
 
-      const rightCol = el('div', { className: 'ws-row-right' }, valCol, extLink, chevron, rmBtn);
+      const actionsCol = el('div', { className: 'ws-row-actions' }, extLink, chevron, rmBtn);
       const rowHead = el('div', {
         className: 'ws-row-head',
         role: 'button',
         tabindex: '0',
         'aria-expanded': expanded ? 'true' : 'false',
-      }, thumbWrap, mainCol, rightCol);
+      }, contentCol, fieldsCol, actionsCol);
 
       const rowBody = buildPopReportBody(item);
       const row = el(

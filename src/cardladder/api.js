@@ -533,12 +533,32 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
     const totalPopulation = profile ? toFiniteNonNegInt(profile.totalPopulation) : null;
     const totalGems = profile ? toFiniteNonNegInt(profile.totalGems) : null;
 
+    const year = profile && profile.year != null ? String(profile.year).trim() : '';
+    const set = profile && profile.set != null ? String(profile.set).trim() : '';
+    const subject = profile && (profile.subject != null || profile.player != null)
+      ? String(profile.subject != null ? profile.subject : profile.player).trim()
+      : '';
+    const variation = profile && profile.variation != null ? String(profile.variation).trim() : '';
+    const number = profile && profile.number != null ? String(profile.number).trim() : '';
+    const cardSet = [year, set].filter(Boolean).join(' ').trim();
+    const subjectWithVar = subject
+      ? (variation && !subject.toLowerCase().includes(variation.toLowerCase()) ? `${subject}-${variation}` : subject)
+      : variation;
+    const cardName = [subjectWithVar, number ? `#${number}` : ''].filter(Boolean).join(' ').trim();
+
     return {
       ok: true,
       grader: cleanGrader,
       clGrader,
       cert: cleanCert,
       label: label || `${cleanGrader} #${cleanCert}`,
+      year,
+      set,
+      subject,
+      variation,
+      number,
+      cardSet,
+      cardName,
       grade: rawGrade,
       gradeLabel,
       qualifierType,
