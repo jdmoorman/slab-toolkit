@@ -647,7 +647,7 @@ describe('scanner/multi-slab: sharpness, preprocessing, candidate labels, multi-
     bridge.terminate();
   });
 
-  it('getLiveTargetRoi maintains a centered ~3.0–3.6:1 barcode aspect ratio across portrait and landscape frames', () => {
+  it('getLiveTargetRoi keeps a ~3.0–3.6:1 barcode aspect ratio in the upper portion of portrait and landscape frames', () => {
     assert.deepEqual(getLiveTargetRoi(0, 0), LIVE_TARGET_ROI);
     assert.deepEqual(getLiveTargetRoi(-10, 100), LIVE_TARGET_ROI);
     assert.deepEqual(getLiveTargetRoi(NaN, 100), LIVE_TARGET_ROI);
@@ -662,13 +662,18 @@ describe('scanner/multi-slab: sharpness, preprocessing, candidate labels, multi-
     ];
     for (const [w, h] of cases) {
       const roi = getLiveTargetRoi(w, h);
-      assert.ok(roi.x > 0 && roi.y > 0 && roi.w > 0 && roi.h > 0, `valid bounds for ${w}x${h}`);
+      assert.ok(roi.x > 0 && roi.y >= 0.12 && roi.w > 0 && roi.h > 0, `valid bounds for ${w}x${h}`);
       assert.ok(Math.abs((roi.x * 2 + roi.w) - 1) < 1e-3, `horizontally centered for ${w}x${h}`);
-      assert.ok(Math.abs((roi.y * 2 + roi.h) - 1) < 1e-3, `vertically centered for ${w}x${h}`);
+      assert.ok(roi.y + roi.h / 2 < 0.5, `upper-frame center for ${w}x${h}`);
+      if (w / h < 1.2) {
+        assert.ok(roi.y + roi.h <= 0.4001, `portrait ROI within top 40% band for ${w}x${h}: got ${roi.y + roi.h}`);
+      } else {
+        assert.ok(roi.y + roi.h <= 0.5001, `landscape ROI within top 50% band for ${w}x${h}: got ${roi.y + roi.h}`);
+      }
       const visualRatio = (roi.w * w) / (roi.h * h);
       assert.ok(visualRatio >= 3.0 && visualRatio <= 3.6, `visual ratio ${visualRatio.toFixed(2)} out of range for ${w}x${h}`);
     }
-    assert.deepEqual(getLiveTargetRoi(1600, 1000), LIVE_TARGET_ROI);
+    assert.deepEqual(getLiveTargetRoi(1600, 1000), { x: 0.14, y: 0.12, w: 0.72, h: 0.36 });
   });
 });
 

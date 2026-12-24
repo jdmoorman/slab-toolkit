@@ -436,6 +436,8 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(stageEl.style.aspectRatio, '1080 / 1920');
       assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '0.562500');
       const portraitRoi = getLiveTargetRoi(1080, 1920);
+      assert.ok(portraitRoi.y >= 0.12 && portraitRoi.y + portraitRoi.h <= 0.4001);
+      assert.ok(portraitRoi.y + portraitRoi.h / 2 < 0.5);
       assert.equal(reticleBox.style.left, `${portraitRoi.x * 100}%`);
       assert.equal(reticleBox.style.top, `${portraitRoi.y * 100}%`);
       assert.equal(reticleBox.style.width, `${portraitRoi.w * 100}%`);

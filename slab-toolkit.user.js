@@ -8080,20 +8080,15 @@ meta {
     }
     const aspect = width / height;
     const round4 = (n) => Math.round(n * 1e4) / 1e4;
-    let w;
-    let h;
-    if (aspect >= 1.2) {
-      w = 0.72;
-      h = Math.max(0.24, Math.min(0.38, w * aspect / 3.2));
-    } else {
-      w = 0.82;
-      h = Math.max(0.14, Math.min(0.34, w * aspect / 3.1));
-    }
+    const isLandscape = aspect >= 1.2;
+    const w = isLandscape ? 0.72 : 0.82;
+    const h = isLandscape ? Math.max(0.24, Math.min(0.38, w * aspect / 3.2)) : Math.max(0.14, Math.min(0.34, w * aspect / 3.1));
     const wRound = round4(w);
     const hRound = round4(h);
+    const y = isLandscape ? Math.max(0.12, Math.min(Math.max(0.12, 0.5 - hRound), 0.3 - hRound / 2)) : Math.max(0.12, Math.min(Math.max(0.12, 0.4 - hRound), 0.25 - hRound / 2));
     return {
       x: round4((1 - wRound) / 2),
-      y: round4((1 - hRound) / 2),
+      y: round4(y),
       w: wRound,
       h: hRound
     };

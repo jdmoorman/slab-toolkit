@@ -55,9 +55,10 @@ export const LIVE_TARGET_ROI = /* @__PURE__ */ Object.freeze({
 });
 
 /**
- * Compute a centered, horizontal barcode-shaped normalized ROI `{ x, y, w, h }` for a frame
- * of size `width × height` so the target window keeps a ~3.1–3.4:1 visual aspect ratio across
- * both portrait mobile cameras (3:4 / 9:16) and landscape webcams (16:9 / 16:10 / 4:3).
+ * Compute a horizontally centered, upper-frame barcode-shaped normalized ROI `{ x, y, w, h }`
+ * for a frame of size `width × height` so the target window keeps a ~3.1–3.4:1 visual aspect
+ * ratio in the upper portion of the frame (below the top hint pill, keeping the slab body
+ * centered under autofocus) across portrait (3:4 / 9:16) and landscape (16:9 / 16:10 / 4:3) feeds.
  */
 export function getLiveTargetRoi(width, height) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -65,20 +66,19 @@ export function getLiveTargetRoi(width, height) {
   }
   const aspect = width / height;
   const round4 = (n) => Math.round(n * 10000) / 10000;
-  let w;
-  let h;
-  if (aspect >= 1.2) {
-    w = 0.72;
-    h = Math.max(0.24, Math.min(0.38, (w * aspect) / 3.2));
-  } else {
-    w = 0.82;
-    h = Math.max(0.14, Math.min(0.34, (w * aspect) / 3.1));
-  }
+  const isLandscape = aspect >= 1.2;
+  const w = isLandscape ? 0.72 : 0.82;
+  const h = isLandscape
+    ? Math.max(0.24, Math.min(0.38, (w * aspect) / 3.2))
+    : Math.max(0.14, Math.min(0.34, (w * aspect) / 3.1));
   const wRound = round4(w);
   const hRound = round4(h);
+  const y = isLandscape
+    ? Math.max(0.12, Math.min(Math.max(0.12, 0.50 - hRound), 0.30 - hRound / 2))
+    : Math.max(0.12, Math.min(Math.max(0.12, 0.40 - hRound), 0.25 - hRound / 2));
   return {
     x: round4((1 - wRound) / 2),
-    y: round4((1 - hRound) / 2),
+    y: round4(y),
     w: wRound,
     h: hRound,
   };
