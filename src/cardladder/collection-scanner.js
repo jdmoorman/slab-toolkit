@@ -18,7 +18,9 @@ const CL_SCAN_BUTTON_CSS = `
 .psa-cf-cl-scan-btn:hover{background:rgba(52,190,139,.26);border-color:#34be8b}
 .psa-cf-cl-scan-btn svg{width:16px;height:16px;color:#34be8b;flex-shrink:0;display:block}
 .psa-cf-cl-scan-pill{height:34px;padding:0 10px;white-space:nowrap}
+.psa-cf-cl-scan-pill:not(:last-child){margin-right:20px}
 .psa-cf-cl-scan-icon{width:38px;height:38px;padding:0;border-radius:7px}
+.psa-cf-cl-scan-icon:not(:last-child){margin-right:10px}
 `;
 
 export function injectCardLadderScanCss(doc = document) {
@@ -190,6 +192,9 @@ export function mountCollectionScanner(opts = {}) {
   }
 
   const onRoute = () => sync();
+  const onPageHide = (ev) => {
+    if (!ev || !ev.persisted) teardown();
+  };
 
   function teardown() {
     if (tornDown) return;
@@ -198,7 +203,8 @@ export function mountCollectionScanner(opts = {}) {
     if (mo) { mo.disconnect(); mo = null; }
     window.removeEventListener('popstate', onRoute);
     window.removeEventListener('hashchange', onRoute);
-    window.removeEventListener('pagehide', teardown);
+    window.removeEventListener('pageshow', onRoute);
+    window.removeEventListener('pagehide', onPageHide);
   }
 
   if (typeof MutationObserver === 'function' && document.body) {
@@ -207,7 +213,8 @@ export function mountCollectionScanner(opts = {}) {
   }
   window.addEventListener('popstate', onRoute);
   window.addEventListener('hashchange', onRoute);
-  window.addEventListener('pagehide', teardown);
+  window.addEventListener('pageshow', onRoute);
+  window.addEventListener('pagehide', onPageHide);
   sync();
 
   return { sync, teardown };

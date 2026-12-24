@@ -102,6 +102,9 @@ export function mountQuickCompsScanner(opts = {}) {
   }
 
   const onRoute = () => sync();
+  const onPageHide = (ev) => {
+    if (!ev || !ev.persisted) teardown();
+  };
 
   function teardown() {
     if (tornDown) return;
@@ -110,7 +113,8 @@ export function mountQuickCompsScanner(opts = {}) {
     if (mo) { mo.disconnect(); mo = null; }
     window.removeEventListener('popstate', onRoute);
     window.removeEventListener('hashchange', onRoute);
-    window.removeEventListener('pagehide', teardown);
+    window.removeEventListener('pageshow', onRoute);
+    window.removeEventListener('pagehide', onPageHide);
   }
 
   if (typeof MutationObserver === 'function' && document.body) {
@@ -119,7 +123,8 @@ export function mountQuickCompsScanner(opts = {}) {
   }
   window.addEventListener('popstate', onRoute);
   window.addEventListener('hashchange', onRoute);
-  window.addEventListener('pagehide', teardown);
+  window.addEventListener('pageshow', onRoute);
+  window.addEventListener('pagehide', onPageHide);
   sync();
 
   return { sync, teardown };

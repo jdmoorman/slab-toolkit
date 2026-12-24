@@ -7,6 +7,7 @@ import {
 } from '../src/scanner/overlay.js';
 import { SCANNER_OVERLAY_CSS } from '../src/scanner/overlay-styles.js';
 import {
+  CL_SCAN_STYLE_ID,
   COLLECTION_SCAN_BTN_ID,
   automateCardLadderCertCsvUpload,
   mountCollectionScanner,
@@ -267,6 +268,14 @@ describe('cardladder/collection-scanner: Option 1 /collection mount & pure-DOM C
     assert.ok(scanBtn, 'Scan Slabs button should mount on /collection');
     assert.equal(scanBtn.parentNode, actions);
     assert.equal(scanBtn.nextSibling, addBtn, 'Scan Slabs button should sit directly beside Add Card button');
+    const styleEl = env.document.getElementById(CL_SCAN_STYLE_ID);
+    assert.ok(styleEl, 'Card Ladder scan button CSS should be injected');
+    assert.match(styleEl.textContent, /\.psa-cf-cl-scan-pill:not\(:last-child\)\{margin-right:20px\}/);
+    assert.match(styleEl.textContent, /\.psa-cf-cl-scan-icon:not\(:last-child\)\{margin-right:10px\}/);
+
+    // bfcache-persisted pagehide must not tear down the scanner
+    env.window.dispatchEvent({ type: 'pagehide', persisted: true });
+    assert.ok(env.document.getElementById(COLLECTION_SCAN_BTN_ID), 'button must survive persisted pagehide');
 
     // Navigate away to /sales-history via SPA route change
     env.location.setUrl('https://app.cardladder.com/sales-history');
@@ -399,6 +408,10 @@ describe('cardladder/quick-comps-scanner: Option 2 /sales-history mount & single
     assert.equal(buildQuickCompsUrl('CGC', '4012345678'), 'https://app.cardladder.com/sales-history?cert=4012345678&grader=cgc&psa_cf_profile=1');
     assert.equal(buildQuickCompsUrl('SGC', '1234567-001'), 'https://app.cardladder.com/sales-history?cert=1234567-001&grader=sgc&psa_cf_profile=1');
     assert.equal(buildQuickCompsUrl('TAG', 'A1234567'), null);
+
+    // bfcache-persisted pagehide must not tear down the quick-comps scanner
+    env.window.dispatchEvent({ type: 'pagehide', persisted: true });
+    assert.ok(env.document.getElementById(QUICK_COMPS_SCAN_BTN_ID), 'button must survive persisted pagehide');
 
     // Leave /sales-history -> button unmounts
     env.location.setUrl('https://app.cardladder.com/profiles/prof_1');
