@@ -150,32 +150,20 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-video[hidden] {
   display: none;
 }
-.ws-svg {
+.ws-stage::after {
+  content: '';
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
   pointer-events: none;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px #2ecc71, inset 0 0 28px rgba(46, 204, 113, 0.38);
+  opacity: 0;
+  transition: opacity 0.16s ease;
 }
-.ws-box-hit {
-  fill: rgba(46, 204, 113, 0.14);
-  stroke: #2ecc71;
-  stroke-width: 3;
-}
-.ws-box-unread {
-  fill: rgba(245, 158, 11, 0.1);
-  stroke: #f59e0b;
-  stroke-width: 2.5;
-  stroke-dasharray: 8 5;
-}
-.ws-box-tag {
-  font-size: 13px;
-  font-weight: 700;
-  fill: #ffffff;
-  paint-order: stroke;
-  stroke: rgba(0, 0, 0, 0.85);
-  stroke-width: 4px;
-  stroke-linejoin: round;
+.ws-stage.ws-hit::after,
+.ws-stage[data-hit="1"]::after {
+  opacity: 1;
 }
 .ws-reticle-layer {
   position: absolute;
@@ -193,7 +181,9 @@ export const SCANNER_WORKSPACE_CSS = `
   box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32);
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.ws-reticle-box[data-pulse="hit"] {
+.ws-stage.ws-hit .ws-reticle-box,
+.ws-stage[data-hit="1"] .ws-reticle-box,
+.ws-reticle-box[data-hit="1"] {
   border-color: #2ecc71;
   box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32), inset 0 0 0 2px rgba(46, 204, 113, 0.45), 0 0 18px rgba(46, 204, 113, 0.45);
 }
@@ -206,7 +196,9 @@ export const SCANNER_WORKSPACE_CSS = `
   border-width: 0;
   transition: border-color 0.16s ease;
 }
-.ws-reticle-box[data-pulse="hit"] .ws-reticle-corner {
+.ws-stage.ws-hit .ws-reticle-corner,
+.ws-stage[data-hit="1"] .ws-reticle-corner,
+.ws-reticle-box[data-hit="1"] .ws-reticle-corner {
   border-color: #2ecc71;
 }
 .ws-reticle-corner[data-pos="tl"] { top: -2px; left: -2px; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 10px; }

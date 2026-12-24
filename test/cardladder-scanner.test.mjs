@@ -437,6 +437,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(ws.shadowRoot.querySelector('.ws-reticle-label').textContent, 'Center barcode here');
 
     // Feed detections: PSA (enrichable), duplicate PSA, BGS (lookup fails gracefully), TAG (non-CL)
+    const stage = ws.shadowRoot.querySelector('.ws-stage');
     ws.addDetections(
       [
         { grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } },
@@ -449,14 +450,27 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       600,
     );
 
+    assert.equal(stage.querySelectorAll('svg.ws-svg, rect, .ws-box-hit, .ws-box-unread, .ws-box-tag').length, 0);
+    assert.equal(stage.classList.contains('ws-hit'), true, 'viewfinder stage should pulse green on new scan');
+    assert.equal(stage.getAttribute('data-hit'), '1');
+    assert.equal(reticleBox.getAttribute('data-hit'), '1');
+
     // Wait for async enrichment lookups to resolve
     await new Promise((r) => setTimeout(r, 15));
 
     assert.equal(ws.getState().items.length, 3);
-    assert.equal(ws.shadowRoot.querySelectorAll('.ws-box-hit').length, 3);
-    assert.equal(ws.shadowRoot.querySelectorAll('.ws-box-unread').length, 1);
     assert.match(ws.shadowRoot.querySelector('.ws-total').textContent, /\$1,850/);
     assert.match(ws.shadowRoot.querySelector('.ws-skipped').textContent, /1 non-CL \(TAG\)/);
+
+    // Wait for ~450ms hit pulse to clear and confirm duplicate scan does not re-trigger it
+    await new Promise((r) => setTimeout(r, 470));
+    assert.equal(stage.classList.contains('ws-hit'), false, 'green hit pulse should clear after ~450ms');
+    assert.equal(stage.hasAttribute('data-hit'), false);
+    assert.equal(reticleBox.hasAttribute('data-hit'), false);
+
+    ws.addDetections([{ grader: 'PSA', cert: '123456789', slabBox: { x: 10, y: 10, w: 100, h: 160 } }], [], 800, 600);
+    assert.equal(stage.classList.contains('ws-hit'), false, 'duplicate scan should not re-trigger green pulse');
+    assert.equal(stage.hasAttribute('data-hit'), false);
 
     const psaRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:123456789');
     assert.ok(psaRow, 'PSA row should be rendered');

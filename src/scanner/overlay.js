@@ -254,7 +254,7 @@ export function createScannerWorkspace(options = {}) {
   let frameCtx = null;
   let lastFrameW = 0;
   let lastFrameH = 0;
-  let reticlePulseTimer = null;
+  let hitPulseTimer = null;
   let activeLookups = 0;
   const lookupQueue = [];
   const expandedKeys = new Set();
@@ -334,7 +334,6 @@ export function createScannerWorkspace(options = {}) {
     reticleBox,
   );
 
-  const overlaySvg = svgEl('svg', { class: 'ws-svg', preserveAspectRatio: 'xMidYMid slice' });
   const hintPill = el('div', { className: 'ws-hint' }, 'Starting camera…');
   const fallbackBox = el(
     'div',
@@ -343,7 +342,7 @@ export function createScannerWorkspace(options = {}) {
     el('div', { className: 'ws-fallback-title' }, 'Live camera unavailable'),
     el('div', { className: 'ws-fallback-sub' }, 'Check browser camera permissions to scan slabs with your live camera.'),
   );
-  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox);
+  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, hintPill, fallbackBox);
   const scannerCard = el('div', { className: 'ws-scanner-card' }, stage);
 
   const noticeBar = el('div', { className: 'ws-notice', hidden: true, role: 'status' });
@@ -462,57 +461,6 @@ export function createScannerWorkspace(options = {}) {
       ? 'Camera Live'
       : (itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : 'Camera Paused');
     statusPill.setAttribute('data-state', cameraActive ? 'live' : 'paused');
-  }
-
-  function renderSvgOverlay(w, h, detections, candidateLabels) {
-    clearChildren(overlaySvg);
-    if (!w || !h) return;
-    overlaySvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-
-    const hitBoxes = [];
-    const seen = new Set();
-    for (const det of detections || []) {
-      const box = det.slabBox || det.barcodeBox;
-      if (!box) continue;
-      const key = det.grader && det.cert ? `${det.grader}:${det.cert}` : null;
-      if (key) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-      }
-      hitBoxes.push(box);
-      overlaySvg.append(
-        svgEl('rect', {
-          class: 'ws-box-hit',
-          x: String(Math.round(box.x)),
-          y: String(Math.round(box.y)),
-          width: String(Math.round(box.w)),
-          height: String(Math.round(box.h)),
-          rx: '8',
-        }),
-        svgEl('text', {
-          class: 'ws-box-tag',
-          x: String(Math.round(box.x + 8)),
-          y: String(Math.max(18, Math.round(box.y + 20))),
-        }, `${det.grader} #${det.cert}`),
-      );
-    }
-
-    for (const lbl of candidateLabels || []) {
-      const cx = lbl.x + lbl.w * 0.5;
-      const cy = lbl.y + lbl.h * 0.5;
-      const covered = hitBoxes.some((b) => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h);
-      if (covered) continue;
-      overlaySvg.append(
-        svgEl('rect', {
-          class: 'ws-box-unread',
-          x: String(Math.round(lbl.x)),
-          y: String(Math.round(lbl.y)),
-          width: String(Math.round(lbl.w)),
-          height: String(Math.round(lbl.h)),
-          rx: '6',
-        }),
-      );
-    }
   }
 
   function buildPopReportBody(item) {
@@ -907,14 +855,12 @@ export function createScannerWorkspace(options = {}) {
     }
   }
 
-  function addDetections(detections, candidateLabels = [], frameW = 0, frameH = 0) {
+  function addDetections(detections, _candidateLabels = [], frameW = 0, frameH = 0) {
     if (closed) return 0;
     const detList = detections || [];
-    const candList = candidateLabels || [];
     if (frameW && frameH) {
       lastFrameW = frameW;
       lastFrameH = frameH;
-      renderSvgOverlay(frameW, frameH, detList, candList);
     }
 
     let addedCount = 0;
@@ -945,6 +891,7 @@ export function createScannerWorkspace(options = {}) {
     }
 
     if (addedCount > 0) {
+      if (cameraActive) pulseScanHit();
       renderList();
       notifyItemsChange();
       setHint(`Scanned ${itemsByKey.size} ${itemsByKey.size === 1 ? 'slab' : 'slabs'}`, 'ok');
@@ -1011,8 +958,7 @@ export function createScannerWorkspace(options = {}) {
           seenKeys: [...itemsByKey.keys()],
         });
         if (!closed && cameraActive) {
-          const added = addDetections(res.detections, res.candidateLabels, vw, vh);
-          if (added > 0 && res.roiHit) pulseReticle();
+          addDetections(res.detections, res.candidateLabels, vw, vh);
         }
       } finally {
         if (releaseBmp) releaseBmp();
@@ -1024,25 +970,31 @@ export function createScannerWorkspace(options = {}) {
     }
   }
 
-  function pulseReticle() {
-    if (reticlePulseTimer) {
-      clearTimeout(reticlePulseTimer);
-      reticlePulseTimer = null;
+  function pulseScanHit() {
+    if (hitPulseTimer) {
+      clearTimeout(hitPulseTimer);
+      hitPulseTimer = null;
     }
-    reticleBox.setAttribute('data-pulse', 'hit');
-    reticlePulseTimer = setTimeout(() => {
-      reticlePulseTimer = null;
-      reticleBox.removeAttribute('data-pulse');
-    }, 400);
+    stage.classList.add('ws-hit');
+    stage.setAttribute('data-hit', '1');
+    reticleBox.setAttribute('data-hit', '1');
+    hitPulseTimer = setTimeout(() => {
+      hitPulseTimer = null;
+      stage.classList.remove('ws-hit');
+      stage.removeAttribute('data-hit');
+      reticleBox.removeAttribute('data-hit');
+    }, 450);
   }
 
   function stopCamera() {
     cameraActive = false;
-    if (reticlePulseTimer) {
-      clearTimeout(reticlePulseTimer);
-      reticlePulseTimer = null;
+    if (hitPulseTimer) {
+      clearTimeout(hitPulseTimer);
+      hitPulseTimer = null;
     }
-    reticleBox.removeAttribute('data-pulse');
+    stage.classList.remove('ws-hit');
+    stage.removeAttribute('data-hit');
+    reticleBox.removeAttribute('data-hit');
     reticleLayer.hidden = true;
     if (scanTimer) {
       clearInterval(scanTimer);
@@ -1058,7 +1010,6 @@ export function createScannerWorkspace(options = {}) {
     videoEl.srcObject = null;
     if (sharpCanvas) { sharpCanvas.width = 0; sharpCanvas.height = 0; sharpCanvas = null; sharpCtx = null; }
     if (frameCanvas) { frameCanvas.width = 0; frameCanvas.height = 0; frameCanvas = null; frameCtx = null; }
-    clearChildren(overlaySvg);
     renderCameraUiState();
   }
 

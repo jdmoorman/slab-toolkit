@@ -9378,32 +9378,20 @@ ${preamble}
 .ws-video[hidden] {
   display: none;
 }
-.ws-svg {
+.ws-stage::after {
+  content: '';
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
   pointer-events: none;
+  z-index: 3;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px #2ecc71, inset 0 0 28px rgba(46, 204, 113, 0.38);
+  opacity: 0;
+  transition: opacity 0.16s ease;
 }
-.ws-box-hit {
-  fill: rgba(46, 204, 113, 0.14);
-  stroke: #2ecc71;
-  stroke-width: 3;
-}
-.ws-box-unread {
-  fill: rgba(245, 158, 11, 0.1);
-  stroke: #f59e0b;
-  stroke-width: 2.5;
-  stroke-dasharray: 8 5;
-}
-.ws-box-tag {
-  font-size: 13px;
-  font-weight: 700;
-  fill: #ffffff;
-  paint-order: stroke;
-  stroke: rgba(0, 0, 0, 0.85);
-  stroke-width: 4px;
-  stroke-linejoin: round;
+.ws-stage.ws-hit::after,
+.ws-stage[data-hit="1"]::after {
+  opacity: 1;
 }
 .ws-reticle-layer {
   position: absolute;
@@ -9421,7 +9409,9 @@ ${preamble}
   box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32);
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.ws-reticle-box[data-pulse="hit"] {
+.ws-stage.ws-hit .ws-reticle-box,
+.ws-stage[data-hit="1"] .ws-reticle-box,
+.ws-reticle-box[data-hit="1"] {
   border-color: #2ecc71;
   box-shadow: 0 0 0 9999px rgba(5, 7, 10, 0.32), inset 0 0 0 2px rgba(46, 204, 113, 0.45), 0 0 18px rgba(46, 204, 113, 0.45);
 }
@@ -9434,7 +9424,9 @@ ${preamble}
   border-width: 0;
   transition: border-color 0.16s ease;
 }
-.ws-reticle-box[data-pulse="hit"] .ws-reticle-corner {
+.ws-stage.ws-hit .ws-reticle-corner,
+.ws-stage[data-hit="1"] .ws-reticle-corner,
+.ws-reticle-box[data-hit="1"] .ws-reticle-corner {
   border-color: #2ecc71;
 }
 .ws-reticle-corner[data-pos="tl"] { top: -2px; left: -2px; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 10px; }
@@ -10895,7 +10887,7 @@ ${preamble}
     let frameCtx = null;
     let lastFrameW = 0;
     let lastFrameH = 0;
-    let reticlePulseTimer = null;
+    let hitPulseTimer = null;
     let activeLookups = 0;
     const lookupQueue = [];
     const expandedKeys = /* @__PURE__ */ new Set();
@@ -10965,7 +10957,6 @@ ${preamble}
       { className: "ws-reticle-layer", hidden: true, "aria-hidden": "true" },
       reticleBox
     );
-    const overlaySvg = svgEl("svg", { class: "ws-svg", preserveAspectRatio: "xMidYMid slice" });
     const hintPill = el("div", { className: "ws-hint" }, "Starting camera…");
     const fallbackBox = el(
       "div",
@@ -10974,7 +10965,7 @@ ${preamble}
       el("div", { className: "ws-fallback-title" }, "Live camera unavailable"),
       el("div", { className: "ws-fallback-sub" }, "Check browser camera permissions to scan slabs with your live camera.")
     );
-    const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox);
+    const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, hintPill, fallbackBox);
     const scannerCard = el("div", { className: "ws-scanner-card" }, stage);
     const noticeBar = el("div", { className: "ws-notice", hidden: true, role: "status" });
     const countLabel = el("span", { className: "ws-count" }, "0 slabs scanned");
@@ -11075,54 +11066,6 @@ ${preamble}
       resumeCameraBtn.hidden = cameraActive;
       statusPill.textContent = cameraActive ? "Camera Live" : itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : "Camera Paused";
       statusPill.setAttribute("data-state", cameraActive ? "live" : "paused");
-    }
-    function renderSvgOverlay(w, h, detections, candidateLabels) {
-      clearChildren(overlaySvg);
-      if (!w || !h) return;
-      overlaySvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-      const hitBoxes = [];
-      const seen = /* @__PURE__ */ new Set();
-      for (const det of detections || []) {
-        const box = det.slabBox || det.barcodeBox;
-        if (!box) continue;
-        const key = det.grader && det.cert ? `${det.grader}:${det.cert}` : null;
-        if (key) {
-          if (seen.has(key)) continue;
-          seen.add(key);
-        }
-        hitBoxes.push(box);
-        overlaySvg.append(
-          svgEl("rect", {
-            class: "ws-box-hit",
-            x: String(Math.round(box.x)),
-            y: String(Math.round(box.y)),
-            width: String(Math.round(box.w)),
-            height: String(Math.round(box.h)),
-            rx: "8"
-          }),
-          svgEl("text", {
-            class: "ws-box-tag",
-            x: String(Math.round(box.x + 8)),
-            y: String(Math.max(18, Math.round(box.y + 20)))
-          }, `${det.grader} #${det.cert}`)
-        );
-      }
-      for (const lbl of candidateLabels || []) {
-        const cx = lbl.x + lbl.w * 0.5;
-        const cy = lbl.y + lbl.h * 0.5;
-        const covered = hitBoxes.some((b) => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h);
-        if (covered) continue;
-        overlaySvg.append(
-          svgEl("rect", {
-            class: "ws-box-unread",
-            x: String(Math.round(lbl.x)),
-            y: String(Math.round(lbl.y)),
-            width: String(Math.round(lbl.w)),
-            height: String(Math.round(lbl.h)),
-            rx: "6"
-          })
-        );
-      }
     }
     function buildPopReportBody(item) {
       const body = el("div", {
@@ -11467,14 +11410,12 @@ ${preamble}
         });
       }
     }
-    function addDetections(detections, candidateLabels = [], frameW = 0, frameH = 0) {
+    function addDetections(detections, _candidateLabels = [], frameW = 0, frameH = 0) {
       if (closed) return 0;
       const detList = detections || [];
-      const candList = candidateLabels || [];
       if (frameW && frameH) {
         lastFrameW = frameW;
         lastFrameH = frameH;
-        renderSvgOverlay(frameW, frameH, detList, candList);
       }
       let addedCount = 0;
       let unsupportedSeen = null;
@@ -11501,6 +11442,7 @@ ${preamble}
         if (!support.ok) unsupportedSeen = grader;
       }
       if (addedCount > 0) {
+        if (cameraActive) pulseScanHit();
         renderList();
         notifyItemsChange();
         setHint(`Scanned ${itemsByKey.size} ${itemsByKey.size === 1 ? "slab" : "slabs"}`, "ok");
@@ -11568,8 +11510,7 @@ ${preamble}
             seenKeys: [...itemsByKey.keys()]
           });
           if (!closed && cameraActive) {
-            const added = addDetections(res.detections, res.candidateLabels, vw, vh);
-            if (added > 0 && res.roiHit) pulseReticle();
+            addDetections(res.detections, res.candidateLabels, vw, vh);
           }
         } finally {
           if (releaseBmp) releaseBmp();
@@ -11579,24 +11520,30 @@ ${preamble}
         scanInFlight = false;
       }
     }
-    function pulseReticle() {
-      if (reticlePulseTimer) {
-        clearTimeout(reticlePulseTimer);
-        reticlePulseTimer = null;
+    function pulseScanHit() {
+      if (hitPulseTimer) {
+        clearTimeout(hitPulseTimer);
+        hitPulseTimer = null;
       }
-      reticleBox.setAttribute("data-pulse", "hit");
-      reticlePulseTimer = setTimeout(() => {
-        reticlePulseTimer = null;
-        reticleBox.removeAttribute("data-pulse");
-      }, 400);
+      stage.classList.add("ws-hit");
+      stage.setAttribute("data-hit", "1");
+      reticleBox.setAttribute("data-hit", "1");
+      hitPulseTimer = setTimeout(() => {
+        hitPulseTimer = null;
+        stage.classList.remove("ws-hit");
+        stage.removeAttribute("data-hit");
+        reticleBox.removeAttribute("data-hit");
+      }, 450);
     }
     function stopCamera() {
       cameraActive = false;
-      if (reticlePulseTimer) {
-        clearTimeout(reticlePulseTimer);
-        reticlePulseTimer = null;
+      if (hitPulseTimer) {
+        clearTimeout(hitPulseTimer);
+        hitPulseTimer = null;
       }
-      reticleBox.removeAttribute("data-pulse");
+      stage.classList.remove("ws-hit");
+      stage.removeAttribute("data-hit");
+      reticleBox.removeAttribute("data-hit");
       reticleLayer.hidden = true;
       if (scanTimer) {
         clearInterval(scanTimer);
@@ -11625,7 +11572,6 @@ ${preamble}
         frameCanvas = null;
         frameCtx = null;
       }
-      clearChildren(overlaySvg);
       renderCameraUiState();
     }
     async function startCamera() {
