@@ -9347,12 +9347,13 @@ ${preamble}
   width: 100%;
   max-width: 760px;
   margin: 0 auto;
-  background: var(--ws-card);
+  background: #07090e;
   border: 1px solid var(--ws-border);
   border-radius: 14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  align-items: center;
 }
 .ws-scanner-card[hidden] {
   display: none;
@@ -9360,8 +9361,12 @@ ${preamble}
 .ws-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  max-height: 360px;
+  width: min(100%, calc(70vh * var(--ws-aspect, 1.333333)));
+  width: min(100%, calc(70svh * var(--ws-aspect, 1.333333)));
+  max-width: 100%;
+  aspect-ratio: var(--ws-aspect, 4 / 3);
+  max-height: 70vh;
+  max-height: 70svh;
   min-height: 200px;
   background: #07090e;
   overflow: hidden;
@@ -9369,10 +9374,13 @@ ${preamble}
   align-items: center;
   justify-content: center;
 }
+.ws-stage[data-fallback="1"] {
+  width: 100%;
+}
 .ws-video {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 .ws-video[hidden] {
@@ -10070,9 +10078,6 @@ ${preamble}
   }
   .ws-title {
     font-size: 20px;
-  }
-  .ws-stage {
-    max-height: 270px;
   }
   .ws-defaults {
     grid-template-columns: 1fr;
@@ -10890,6 +10895,7 @@ ${preamble}
     let frameCtx = null;
     let lastFrameW = 0;
     let lastFrameH = 0;
+    let lastAspectRatio = 0;
     let activeLookups = 0;
     const lookupQueue = [];
     const expandedKeys = /* @__PURE__ */ new Set();
@@ -10969,6 +10975,24 @@ ${preamble}
     );
     const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, hintPill, fallbackBox);
     const scannerCard = el("div", { className: "ws-scanner-card" }, stage);
+    const isPortraitViewport = typeof window !== "undefined" && Number(window.innerHeight) > Number(window.innerWidth);
+    const defaultAspectRatio = isPortraitViewport ? 3 / 4 : 4 / 3;
+    function applyStageAspectRatio(ratio, ratioStr) {
+      lastAspectRatio = ratio;
+      stage.style.setProperty("--ws-aspect", ratio.toFixed(6));
+      stage.style.aspectRatio = ratioStr;
+    }
+    function syncVideoAspectRatio() {
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      if (!vw || !vh) return;
+      const ratio = vw / vh;
+      if (lastAspectRatio > 0 && Math.abs(ratio - lastAspectRatio) <= 0.01) return;
+      applyStageAspectRatio(ratio, `${vw} / ${vh}`);
+    }
+    applyStageAspectRatio(defaultAspectRatio, isPortraitViewport ? "3 / 4" : "4 / 3");
+    videoEl.addEventListener("loadedmetadata", syncVideoAspectRatio);
+    videoEl.addEventListener("resize", syncVideoAspectRatio);
     const noticeBar = el("div", { className: "ws-notice", hidden: true, role: "status" });
     const countLabel = el("span", { className: "ws-count" }, "0 slabs scanned");
     const totalLabel = el("span", { className: "ws-total" }, "Total CL Value: —");
@@ -11573,11 +11597,13 @@ ${preamble}
       if (closed) return;
       cameraActive = true;
       renderCameraUiState();
+      stage.removeAttribute("data-fallback");
       videoEl.hidden = false;
       fallbackBox.hidden = true;
       reticleLayer.hidden = true;
       setHint("Starting camera…");
       if (!getUserMediaFn) {
+        stage.setAttribute("data-fallback", "1");
         videoEl.hidden = true;
         fallbackBox.hidden = false;
         reticleLayer.hidden = true;
@@ -11606,12 +11632,14 @@ ${preamble}
           }
         }
         if (closed || !cameraActive) return;
+        syncVideoAspectRatio();
         reticleLayer.hidden = false;
         setHint("Center barcode in frame or pan across slabs");
         if (scanTimer) clearInterval(scanTimer);
         scanTimer = setInterval(tickLiveCamera, 280);
       } catch {
         if (closed || !cameraActive) return;
+        stage.setAttribute("data-fallback", "1");
         videoEl.hidden = true;
         fallbackBox.hidden = false;
         reticleLayer.hidden = true;
@@ -11689,6 +11717,8 @@ ${preamble}
     function close() {
       if (closed) return;
       closed = true;
+      videoEl.removeEventListener("loadedmetadata", syncVideoAspectRatio);
+      videoEl.removeEventListener("resize", syncVideoAspectRatio);
       stopCamera();
       try {
         bridge.terminate();

@@ -119,12 +119,13 @@ export const SCANNER_WORKSPACE_CSS = `
   width: 100%;
   max-width: 760px;
   margin: 0 auto;
-  background: var(--ws-card);
+  background: #07090e;
   border: 1px solid var(--ws-border);
   border-radius: 14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  align-items: center;
 }
 .ws-scanner-card[hidden] {
   display: none;
@@ -132,8 +133,12 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  max-height: 360px;
+  width: min(100%, calc(70vh * var(--ws-aspect, 1.333333)));
+  width: min(100%, calc(70svh * var(--ws-aspect, 1.333333)));
+  max-width: 100%;
+  aspect-ratio: var(--ws-aspect, 4 / 3);
+  max-height: 70vh;
+  max-height: 70svh;
   min-height: 200px;
   background: #07090e;
   overflow: hidden;
@@ -141,10 +146,13 @@ export const SCANNER_WORKSPACE_CSS = `
   align-items: center;
   justify-content: center;
 }
+.ws-stage[data-fallback="1"] {
+  width: 100%;
+}
 .ws-video {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 .ws-video[hidden] {
@@ -842,9 +850,6 @@ export const SCANNER_WORKSPACE_CSS = `
   }
   .ws-title {
     font-size: 20px;
-  }
-  .ws-stage {
-    max-height: 270px;
   }
   .ws-defaults {
     grid-template-columns: 1fr;

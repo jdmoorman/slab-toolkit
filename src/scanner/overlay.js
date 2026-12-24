@@ -254,6 +254,7 @@ export function createScannerWorkspace(options = {}) {
   let frameCtx = null;
   let lastFrameW = 0;
   let lastFrameH = 0;
+  let lastAspectRatio = 0;
   let activeLookups = 0;
   const lookupQueue = [];
   const expandedKeys = new Set();
@@ -343,6 +344,25 @@ export function createScannerWorkspace(options = {}) {
   );
   const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, hintPill, fallbackBox);
   const scannerCard = el('div', { className: 'ws-scanner-card' }, stage);
+
+  const isPortraitViewport = typeof window !== 'undefined' && Number(window.innerHeight) > Number(window.innerWidth);
+  const defaultAspectRatio = isPortraitViewport ? (3 / 4) : (4 / 3);
+  function applyStageAspectRatio(ratio, ratioStr) {
+    lastAspectRatio = ratio;
+    stage.style.setProperty('--ws-aspect', ratio.toFixed(6));
+    stage.style.aspectRatio = ratioStr;
+  }
+  function syncVideoAspectRatio() {
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+    if (!vw || !vh) return;
+    const ratio = vw / vh;
+    if (lastAspectRatio > 0 && Math.abs(ratio - lastAspectRatio) <= 0.01) return;
+    applyStageAspectRatio(ratio, `${vw} / ${vh}`);
+  }
+  applyStageAspectRatio(defaultAspectRatio, isPortraitViewport ? '3 / 4' : '4 / 3');
+  videoEl.addEventListener('loadedmetadata', syncVideoAspectRatio);
+  videoEl.addEventListener('resize', syncVideoAspectRatio);
 
   const noticeBar = el('div', { className: 'ws-notice', hidden: true, role: 'status' });
 
@@ -1010,12 +1030,14 @@ export function createScannerWorkspace(options = {}) {
     if (closed) return;
     cameraActive = true;
     renderCameraUiState();
+    stage.removeAttribute('data-fallback');
     videoEl.hidden = false;
     fallbackBox.hidden = true;
     reticleLayer.hidden = true;
     setHint('Starting camera…');
 
     if (!getUserMediaFn) {
+      stage.setAttribute('data-fallback', '1');
       videoEl.hidden = true;
       fallbackBox.hidden = false;
       reticleLayer.hidden = true;
@@ -1037,12 +1059,14 @@ export function createScannerWorkspace(options = {}) {
         try { await videoEl.play(); } catch { /* autoplay fallback */ }
       }
       if (closed || !cameraActive) return;
+      syncVideoAspectRatio();
       reticleLayer.hidden = false;
       setHint('Center barcode in frame or pan across slabs');
       if (scanTimer) clearInterval(scanTimer);
       scanTimer = setInterval(tickLiveCamera, 280);
     } catch {
       if (closed || !cameraActive) return;
+      stage.setAttribute('data-fallback', '1');
       videoEl.hidden = true;
       fallbackBox.hidden = false;
       reticleLayer.hidden = true;
@@ -1126,6 +1150,8 @@ export function createScannerWorkspace(options = {}) {
   function close() {
     if (closed) return;
     closed = true;
+    videoEl.removeEventListener('loadedmetadata', syncVideoAspectRatio);
+    videoEl.removeEventListener('resize', syncVideoAspectRatio);
     stopCamera();
     try { bridge.terminate(); } catch { /* ignore */ }
     if (host.parentNode) host.remove();

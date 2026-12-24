@@ -411,9 +411,34 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.match(SCANNER_WORKSPACE_CSS, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
       assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*opacity\s+450ms\s+ease-out;/);
       assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*border-color\s+450ms\s+ease-out/);
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-video\s*\{[^}]*object-fit:\s*contain;/);
+      assert.doesNotMatch(SCANNER_WORKSPACE_CSS, /object-fit:\s*cover/);
+      assert.match(SCANNER_WORKSPACE_CSS, /70svh/);
       assert.equal(cameraStarts, 1);
 
       const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
+      const stageEl = ws.shadowRoot.querySelector('.ws-stage');
+      const videoEl = ws.shadowRoot.querySelector('.ws-video');
+      assert.equal(stageEl.style.aspectRatio, '4 / 3');
+      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), (4 / 3).toFixed(6));
+
+      // Portrait iPhone camera metadata updates stage aspect-ratio cleanly once; same-ratio resize does not thrash
+      videoEl.videoWidth = 1080;
+      videoEl.videoHeight = 1920;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.aspectRatio, '1080 / 1920');
+      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '0.562500');
+
+      videoEl.videoWidth = 1920;
+      videoEl.videoHeight = 1080;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080');
+
+      videoEl.videoWidth = 1280;
+      videoEl.videoHeight = 720;
+      videoEl.dispatchEvent({ type: 'resize' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080', 'equal-ratio resize should not thrash stage aspectRatio');
+
       const stopBtns = ws.shadowRoot.querySelectorAll('.ws-btn-stop');
       const stopBtn = stopBtns[0];
       const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
@@ -581,6 +606,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     });
 
     try {
+      assert.equal(ws.shadowRoot.querySelector('.ws-stage').getAttribute('data-fallback'), '1');
       assert.equal(ws.shadowRoot.querySelector('.ws-reticle-layer').hidden, true);
       assert.equal(ws.shadowRoot.querySelector('.ws-video').hidden, true);
       assert.equal(ws.shadowRoot.querySelector('.ws-fallback').hidden, false);
