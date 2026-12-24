@@ -254,7 +254,7 @@ export function ensureLoupeHoverTracker() {
   };
   window.addEventListener('pointermove', (e) => {
     if (loupeDragging || e.pointerType === 'touch') return;
-    if (e.target && typeof e.target.closest === 'function' && e.target.closest('#psa-cf-lb-hud, #psa-cf-psa-bar, #psa-cf-mkt-pop, #psa-cf-panel')) {
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('#psa-cf-lb-hud, #psa-cf-psa-bar, #psa-cf-mkt-pop, #psa-cf-panel, .psa-cf-cl-lb-head')) {
       clearAllHovers();
       hideCenteringLoupe('hover');
       return;

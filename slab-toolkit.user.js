@@ -1113,6 +1113,38 @@
 #psa-cf-loupe .psa-cf-loupe-badge{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);white-space:nowrap;
   padding:2px 6px;border-radius:999px;background:rgba(15,18,22,.86);color:#fff;border:1px solid rgba(255,255,255,.2);
   font:700 11px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-variant-numeric:tabular-nums}
+#psa-cf-cl-lb{position:fixed;inset:0;z-index:2147483644;display:flex;flex-direction:column;background:rgba(9,12,16,.92);
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#f0f6fc;
+  font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;box-sizing:border-box}
+#psa-cf-cl-lb[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;
+  background:rgba(15,18,22,.9);border-bottom:1px solid rgba(255,255,255,.14);flex-shrink:0;z-index:2}
+#psa-cf-cl-lb .psa-cf-cl-lb-title-wrap{min-width:0;display:flex;flex-direction:column;gap:2px}
+#psa-cf-cl-lb .psa-cf-cl-lb-title{font-size:14.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#psa-cf-cl-lb .psa-cf-cl-lb-sub{font-size:12px;color:#9da7b3;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#psa-cf-cl-lb .psa-cf-cl-lb-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:9px;
+  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);flex-shrink:0}
+#psa-cf-cl-lb .psa-cf-cl-lb-tab{border:0;background:transparent;color:#c9d1d9;font:600 12.5px/1.2 inherit;
+  padding:5px 12px;border-radius:6px;cursor:pointer;transition:background .12s ease,color .12s ease}
+#psa-cf-cl-lb .psa-cf-cl-lb-tab[aria-selected="true"]{background:#34be8b;color:#081611;font-weight:700}
+#psa-cf-cl-lb .psa-cf-cl-lb-tab:hover:not([aria-selected="true"]){background:rgba(255,255,255,.1);color:#fff}
+#psa-cf-cl-lb .psa-cf-cl-lb-close{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;
+  border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#f0f6fc;font-size:18px;line-height:1;cursor:pointer;flex-shrink:0}
+#psa-cf-cl-lb .psa-cf-cl-lb-close:hover{background:rgba(255,255,255,.18)}
+#psa-cf-cl-lb .psa-cf-cl-lb-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
+  padding:14px 16px 78px;box-sizing:border-box;overflow:hidden}
+#psa-cf-cl-lb .psa-cf-cl-lb-img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;
+  user-select:none;-webkit-user-select:none;border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,.55)}
+#psa-cf-cl-lb .psa-cf-cl-lb-img[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;
+  border-radius:10px;background:rgba(15,18,22,.88);border:1px solid rgba(255,255,255,.16);color:#e6edf3;
+  font-size:13.5px;font-weight:600;text-align:center;max-width:calc(100% - 32px)}
+#psa-cf-cl-lb .psa-cf-cl-lb-status[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-note{font-size:11.5px;color:#fcd34d;font-weight:600;white-space:nowrap}
+@media (max-width: 640px){
+  #psa-cf-cl-lb .psa-cf-cl-lb-head{padding:8px 10px;gap:8px;flex-wrap:wrap}
+  #psa-cf-cl-lb .psa-cf-cl-lb-stage{padding:10px 8px 92px}
+}
 #psa-cf-mkt-pop{position:fixed;z-index:2147483647;width:min(368px,calc(100vw - 24px));max-height:min(80vh,540px);overflow-y:auto;box-sizing:border-box;
   background:#fff;color:#1f2328;border-radius:12px;border:1px solid #d0d7de;box-shadow:0 10px 30px rgba(0,0,0,.28);padding:12px 14px;
   font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
@@ -6903,7 +6935,7 @@ meta {
     };
     window.addEventListener("pointermove", (e) => {
       if (loupeDragging || e.pointerType === "touch") return;
-      if (e.target && typeof e.target.closest === "function" && e.target.closest("#psa-cf-lb-hud, #psa-cf-psa-bar, #psa-cf-mkt-pop, #psa-cf-panel")) {
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("#psa-cf-lb-hud, #psa-cf-psa-bar, #psa-cf-mkt-pop, #psa-cf-panel, .psa-cf-cl-lb-head")) {
         clearAllHovers();
         hideCenteringLoupe("hover");
         return;
@@ -7408,7 +7440,7 @@ meta {
       }
       return best;
     };
-    const getPaintedImgRect = (img) => {
+    const getPaintedImgRect2 = (img) => {
       const r = img.getBoundingClientRect();
       if (!r.width || !r.height) return null;
       const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
@@ -7451,7 +7483,7 @@ meta {
       const container = getModalContainer(lbImg) || document.body;
       container.classList.add("psa-cf-lb-active");
       if (!guidesEnabled) {
-        const loupeEntry = { svg: null, state, imgEl: lbImg, getRect: () => getPaintedImgRect(lbImg), isLightbox: true };
+        const loupeEntry = { svg: null, state, imgEl: lbImg, getRect: () => getPaintedImgRect2(lbImg), isLightbox: true };
         loupeTargets.add(loupeEntry);
         ensureLoupeHoverTracker();
         activeLightbox = {
@@ -7487,7 +7519,7 @@ meta {
       const sync = populateDraggableSvgLines(svg, state, {
         inline: false,
         imgEl: lbImg,
-        getRect: () => getPaintedImgRect(lbImg),
+        getRect: () => getPaintedImgRect2(lbImg),
         onDragStart: () => {
           lbJustDraggedAt = Date.now();
         },
@@ -7564,7 +7596,7 @@ meta {
           cleanupLightbox();
           return;
         }
-        const rect = getPaintedImgRect(lbImg);
+        const rect = getPaintedImgRect2(lbImg);
         if (!rect || rect.width < 100 || rect.height < 120) {
           svg.style.visibility = "hidden";
         } else {
@@ -7711,7 +7743,7 @@ meta {
             imgEl.removeAttribute("srcset");
             imgEl.src = fetched.url;
           }
-          const loupeEntry = { svg: null, state, imgEl, getRect: () => getPaintedImgRect(imgEl), isLightbox: false };
+          const loupeEntry = { svg: null, state, imgEl, getRect: () => getPaintedImgRect2(imgEl), isLightbox: false };
           loupeTargets.add(loupeEntry);
           ensureLoupeHoverTracker();
           state.inlineSync = { destroy: () => {
@@ -7762,7 +7794,7 @@ meta {
       state.inlineSync = populateDraggableSvgLines(svg, state, {
         inline: true,
         imgEl,
-        getRect: () => getPaintedImgRect(imgEl),
+        getRect: () => getPaintedImgRect2(imgEl),
         onDragStart: () => {
           state.justDraggedAt = Date.now();
         },
@@ -7773,7 +7805,7 @@ meta {
       host.appendChild(svg);
       const syncInlinePos = () => {
         if (state.cancelled || !imgEl.isConnected || !host.isConnected || !svg.isConnected) return;
-        const ir = getPaintedImgRect(imgEl);
+        const ir = getPaintedImgRect2(imgEl);
         if (!ir) return;
         const hr = host.getBoundingClientRect();
         svg.style.left = `${ir.left - hr.left - host.clientLeft}px`;
@@ -11105,6 +11137,23 @@ ${preamble}
   width: var(--ws-img-w);
   flex-shrink: 0;
 }
+.ws-thumb-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 5px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.ws-thumb-btn:hover,
+.ws-thumb-btn:focus-visible {
+  transform: scale(1.03);
+  box-shadow: 0 0 0 2px var(--ws-accent);
+  outline: none;
+}
 .ws-thumb-frame {
   position: relative;
   width: 100%;
@@ -11213,6 +11262,79 @@ ${preamble}
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ws-warn-fg);
+}
+.ws-centering-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-surface);
+  color: var(--ws-fg);
+  font: 700 12px/1.3 inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 0.12s ease, border-color 0.12s ease;
+}
+.ws-centering-pill:hover {
+  filter: brightness(1.06);
+}
+.ws-centering-pill[data-grade-cls="is-g10"] {
+  background: rgba(52, 190, 139, 0.16);
+  border-color: rgba(52, 190, 139, 0.55);
+  color: #34be8b;
+}
+.ws-centering-pill[data-grade-cls="is-g9"] {
+  background: rgba(51, 152, 219, 0.16);
+  border-color: rgba(51, 152, 219, 0.55);
+  color: #58a6ff;
+}
+.ws-centering-pill[data-grade-cls="is-g8"] {
+  background: rgba(232, 187, 36, 0.16);
+  border-color: rgba(232, 187, 36, 0.55);
+  color: #e8bb24;
+}
+.ws-centering-pill[data-grade-cls="is-g7"] {
+  background: rgba(255, 153, 87, 0.16);
+  border-color: rgba(255, 153, 87, 0.55);
+  color: #ff9957;
+}
+.ws-centering-pill[data-grade-cls="is-poor"] {
+  background: rgba(235, 74, 74, 0.16);
+  border-color: rgba(235, 74, 74, 0.55);
+  color: #f87171;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g10"] {
+  background: #dafbe1;
+  border-color: #4ac26b;
+  color: #116329;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g9"] {
+  background: #ddf4ff;
+  border-color: #54aeff;
+  color: #0550ae;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g8"] {
+  background: #fff8c5;
+  border-color: #d4a72c;
+  color: #7d4e00;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g7"] {
+  background: #fff1e5;
+  border-color: #fb8f44;
+  color: #953800;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-poor"] {
+  background: #ffebe9;
+  border-color: #ff8182;
+  color: #a40e26;
+}
+.ws-centering-pill.is-pending,
+.ws-centering-pill.is-retry {
+  font-weight: 600;
+  color: var(--ws-muted);
 }
 .ws-chips-row {
   display: flex;
@@ -11519,6 +11641,20 @@ ${preamble}
   var inflightProfiles = /* @__PURE__ */ new Map();
   var estimateCache = /* @__PURE__ */ new Map();
   var inflightEstimates = /* @__PURE__ */ new Map();
+  var collectionCardCache = /* @__PURE__ */ new Map();
+  var inflightCollectionCards = /* @__PURE__ */ new Map();
+  function isPsaCertScanUrl(url) {
+    if (typeof url !== "string") return false;
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    return /^https?:\/\/[^/\s]*cloudfront\.net\/cert\//i.test(trimmed);
+  }
+  function toHttpUrl(val) {
+    if (typeof val !== "string") return null;
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : null;
+  }
   function openExistingIdb(idb2, dbName) {
     if (!idb2 || typeof idb2.open !== "function") return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -11964,6 +12100,36 @@ ${preamble}
     if (useCache) inflightEstimates.set(key, req);
     return req;
   }
+  async function fetchCollectionCardCached(grader, cert, opts = {}) {
+    const cleanGrader = String(grader || "").trim().toLowerCase();
+    const cleanCert = String(cert || "").trim();
+    if (!cleanGrader || !cleanCert) return null;
+    const key = `${cleanGrader}|${cleanCert}`;
+    const now = typeof opts.now === "function" ? opts.now() : Date.now();
+    const useCache = opts.useCache !== false;
+    if (useCache) {
+      const cached = collectionCardCache.get(key);
+      if (cached && now - cached.cachedAt < PROFILE_CACHE_TTL_MS) {
+        return cached.data;
+      }
+      const inflight2 = inflightCollectionCards.get(key);
+      if (inflight2) return inflight2;
+    }
+    const req = callCardLadderFunction(
+      "httpbuildcollectioncard",
+      { cert: cleanCert, grader: cleanGrader },
+      opts
+    ).then((data) => {
+      if (useCache && data && typeof data === "object") {
+        collectionCardCache.set(key, { data, cachedAt: typeof opts.now === "function" ? opts.now() : Date.now() });
+      }
+      return data;
+    }).finally(() => {
+      inflightCollectionCards.delete(key);
+    });
+    if (useCache) inflightCollectionCards.set(key, req);
+    return req;
+  }
   async function lookupCardLadderSlab(grader, cert, opts = {}) {
     const cleanGrader = String(grader || "").trim().toUpperCase();
     const cleanCert = String(cert == null ? "" : cert).trim();
@@ -11993,18 +12159,23 @@ ${preamble}
       const popType = qualifierType ? "qualifier" : autographGrade ? "autograph" : "base";
       let profile = certRes.profile && typeof certRes.profile === "object" ? certRes.profile : null;
       let estimate = null;
-      const [profileSettled, estimateSettled] = await Promise.allSettled([
+      let collectionCard = null;
+      const [profileSettled, estimateSettled, collectionSettled] = await Promise.allSettled([
         profileId ? fetchProfileCached(profileId, callOpts) : Promise.resolve(null),
         estimateProfileId && rawGrade ? fetchEstimateCached(
           { profileId: estimateProfileId, grader: clGrader, grade: rawGrade, qualifierType, autographGrade },
           callOpts
-        ) : Promise.resolve(null)
+        ) : Promise.resolve(null),
+        clGrader === "psa" ? fetchCollectionCardCached(clGrader, cleanCert, callOpts) : Promise.resolve(null)
       ]);
       if (profileSettled.status === "fulfilled" && profileSettled.value && typeof profileSettled.value === "object") {
         profile = profileSettled.value;
       }
       if (estimateSettled.status === "fulfilled" && estimateSettled.value && typeof estimateSettled.value === "object") {
         estimate = estimateSettled.value;
+      }
+      if (collectionSettled.status === "fulfilled" && collectionSettled.value && typeof collectionSettled.value === "object") {
+        collectionCard = collectionSettled.value;
       }
       const gradersArr = profile && Array.isArray(profile.graders) ? profile.graders : [];
       const graderSection = gradersArr.find((g) => g && String(g.grader || "").toLowerCase() === clGrader) || null;
@@ -12039,6 +12210,10 @@ ${preamble}
       const clValue = matchedGrade && matchedGrade.clValue != null ? matchedGrade.clValue : estValue;
       const lastSold = matchedGrade && matchedGrade.lastSold != null ? matchedGrade.lastSold : estLastPrice;
       const lastSoldDate = estLastDate || matchedGrade && matchedGrade.lastSoldDate || null;
+      const certFrontImageUrl = toHttpUrl(collectionCard && (collectionCard.imageUrl || collectionCard.image)) || toHttpUrl(certRes && (certRes.imageUrl || certRes.image)) || null;
+      const certBackImageUrl = toHttpUrl(collectionCard && (collectionCard.imageBackUrl || collectionCard.imageBack)) || toHttpUrl(certRes && (certRes.imageBackUrl || certRes.imageBack)) || null;
+      const profileImageUrl = resolveProfileImage(profile, clGrader, rawGrade, popType);
+      const imageUrl = isPsaCertScanUrl(certFrontImageUrl) ? certFrontImageUrl : profileImageUrl || certFrontImageUrl || null;
       return {
         ok: true,
         grader: cleanGrader,
@@ -12064,7 +12239,9 @@ ${preamble}
         totalPopulation,
         totalGems,
         gemRate,
-        imageUrl: resolveProfileImage(profile, clGrader, rawGrade, popType),
+        imageUrl,
+        certFrontImageUrl,
+        certBackImageUrl,
         profileId,
         keyGrades: selectKeyGrades(allGrades, rawGrade, 3),
         allGrades
@@ -12079,6 +12256,526 @@ ${preamble}
         cert: cleanCert
       };
     }
+  }
+
+  // src/psa/centering-inspector.js
+  var activeInspector = null;
+  function createBlobUrl(buf) {
+    if (!buf || typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      return null;
+    }
+    try {
+      return URL.createObjectURL(new Blob([buf]));
+    } catch {
+      return null;
+    }
+  }
+  function revokeBlobUrl(url) {
+    if (!url || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+    }
+  }
+  function getPaintedImgRect(img) {
+    if (!img || typeof img.getBoundingClientRect !== "function") return null;
+    const r = img.getBoundingClientRect();
+    if (!r || !r.width || !r.height) return null;
+    const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    const fit = typeof getComputedStyle === "function" ? getComputedStyle(img).objectFit : "";
+    if (!nw || !nh || !fit || fit === "fill" || fit === "none") {
+      return box(r.left, r.top, r.width, r.height);
+    }
+    if (fit === "scale-down" && nw <= r.width && nh <= r.height) {
+      return box(r.left + (r.width - nw) / 2, r.top + (r.height - nh) / 2, nw, nh);
+    }
+    if (fit === "contain" || fit === "scale-down") {
+      const imgAR = nw / nh;
+      const boxAR = r.width / r.height;
+      let w = r.width;
+      let h = r.height;
+      if (imgAR > boxAR) h = w / imgAR;
+      else w = h * imgAR;
+      return box(r.left + (r.width - w) / 2, r.top + (r.height - h) / 2, w, h);
+    }
+    return box(r.left, r.top, r.width, r.height);
+  }
+  async function analyzePsaCenteringUrl(url, sideKey = "front", opts = {}) {
+    const cleanUrl = typeof url === "string" ? url.trim() : "";
+    const allowAny = Boolean(opts.allowAnyUrl || opts.decodeImage);
+    if (!cleanUrl || !allowAny && !isPsaCertScanUrl(cleanUrl)) {
+      return { ok: false, reason: "no_cert_scan" };
+    }
+    const fetchImage = opts.fetchImage || fetchImageBufferTryLarge;
+    const decodeImage = opts.decodeImage || decodeBlobToCanvas;
+    const targetH = opts.targetH || 1600;
+    let fetched;
+    try {
+      fetched = await fetchImage(cleanUrl);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "fetch_failed",
+        error: err && err.message || String(err)
+      };
+    }
+    if (!fetched || !fetched.buf) {
+      return { ok: false, reason: "fetch_failed" };
+    }
+    let decoded;
+    try {
+      decoded = await decodeImage(fetched.buf, targetH);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "decode_failed",
+        error: err && err.message || String(err)
+      };
+    }
+    if (!decoded || !decoded.width || !decoded.height || !decoded.data) {
+      return { ok: false, reason: "decode_failed" };
+    }
+    const resolvedSide = sideKey === "auto" ? CenteringEngine.detectSlabSide(decoded) : sideKey === "back" ? "back" : "front";
+    const imgInput = { width: decoded.width, height: decoded.height, data: decoded.data };
+    const res = resolvedSide === "back" ? CenteringEngine.analyzeBack(imgInput) : CenteringEngine.analyzeFront(imgInput);
+    const slab = res && res.slab || CenteringEngine.detectSlabBox(imgInput);
+    const initialLines = buildInitialLines(res, decoded.width, decoded.height, resolvedSide);
+    const lines = cloneCenteringLines(initialLines);
+    const metrics = computeCenteringMetrics(lines, slab, resolvedSide);
+    const note = !res || !res.ok ? "Auto-detect was uncertain — drag lines to adjust." : res.confidence < 0.45 ? "Lower-confidence fit — drag lines to refine if needed." : null;
+    const out = {
+      ok: true,
+      sideKey: resolvedSide,
+      url: fetched.url || cleanUrl,
+      hiRes: Boolean(fetched.hiRes),
+      width: decoded.width,
+      height: decoded.height,
+      naturalWidth: decoded.natW || decoded.width,
+      naturalHeight: decoded.natH || decoded.height,
+      slab,
+      res: {
+        ok: Boolean(res && res.ok),
+        confidence: res && typeof res.confidence === "number" ? res.confidence : 0,
+        reason: res && res.reason || null,
+        borderType: res && res.borderType || null,
+        mode: res && res.mode || null
+      },
+      initialLines,
+      lines,
+      metrics,
+      adjusted: false,
+      note
+    };
+    if (opts.returnBlobUrl) {
+      out.blobUrl = createBlobUrl(fetched.buf);
+    }
+    return out;
+  }
+  function formatCompactRatio(pair) {
+    if (!Array.isArray(pair) || pair.length < 2) return "—";
+    const a = Math.max(0, Math.min(100, Math.round(Number(pair[0]))));
+    if (!Number.isFinite(a)) return "—";
+    return `${a}/${100 - a}`;
+  }
+  function openCenteringLightbox(opts = {}) {
+    if (activeInspector) {
+      try {
+        activeInspector.close();
+      } catch {
+      }
+      activeInspector = null;
+    }
+    injectCss();
+    const title = String(opts.title || "").trim() || "PSA Slab";
+    const cert = String(opts.cert || "").trim();
+    const gradeLabel = String(opts.gradeLabel || "").trim();
+    const frontUrl = typeof opts.frontUrl === "string" && opts.frontUrl.trim() ? opts.frontUrl.trim() : null;
+    const backUrl = typeof opts.backUrl === "string" && opts.backUrl.trim() ? opts.backUrl.trim() : null;
+    const analyzeUrl = opts.analyzeUrl || analyzePsaCenteringUrl;
+    const fetchImage = opts.fetchImage || fetchImageBufferTryLarge;
+    const onMetricsChange = typeof opts.onMetricsChange === "function" ? opts.onMetricsChange : null;
+    const onClose = typeof opts.onClose === "function" ? opts.onClose : null;
+    const sideData = {
+      front: opts.frontData ? { ...opts.frontData } : null,
+      back: opts.backData ? { ...opts.backData } : null
+    };
+    const sideBlobUrls = { front: null, back: null };
+    const showOverlayBySide = { front: true, back: true };
+    let currentSide = opts.initialSide === "back" && backUrl ? "back" : "front";
+    let closed = false;
+    let reqSeq = 0;
+    let activeOverlay = null;
+    let activeState = null;
+    const titleEl = el("div", { className: "psa-cf-cl-lb-title" }, title);
+    const subParts = [];
+    if (gradeLabel) subParts.push(`PSA ${gradeLabel}`);
+    if (cert) subParts.push(`#${cert}`);
+    const subEl = el("div", { className: "psa-cf-cl-lb-sub" }, subParts.join(" · "));
+    const titleWrap = el("div", { className: "psa-cf-cl-lb-title-wrap" }, titleEl, subEl);
+    const frontTabBtn = el("button", {
+      type: "button",
+      className: "psa-cf-cl-lb-tab",
+      role: "tab",
+      "aria-selected": currentSide === "front" ? "true" : "false",
+      dataset: { side: "front" }
+    }, "Front");
+    const backTabBtn = backUrl ? el("button", {
+      type: "button",
+      className: "psa-cf-cl-lb-tab",
+      role: "tab",
+      "aria-selected": currentSide === "back" ? "true" : "false",
+      dataset: { side: "back" }
+    }, "Back") : null;
+    const tabsWrap = backTabBtn ? el("div", { className: "psa-cf-cl-lb-tabs", role: "tablist", "aria-label": "Card side" }, frontTabBtn, backTabBtn) : null;
+    const closeBtn = el("button", {
+      type: "button",
+      className: "psa-cf-cl-lb-close",
+      "aria-label": "Close centering inspector",
+      title: "Close (Esc)"
+    }, "×");
+    const head = el("div", { className: "psa-cf-cl-lb-head" }, titleWrap, tabsWrap, closeBtn);
+    const imgEl = el("img", {
+      className: "psa-cf-cl-lb-img",
+      alt: `${title} (${currentSide})`,
+      hidden: true,
+      draggable: false
+    });
+    const statusEl = el("div", { className: "psa-cf-cl-lb-status" }, "Loading full-res scan…");
+    const stage = el("div", { className: "psa-cf-cl-lb-stage" }, imgEl, statusEl);
+    const hudSideEl = el("span", { className: "psa-cf-lb-side" }, "Front");
+    const hudGradeEl = el("span", { className: "psa-cf-psa-grade" }, "—");
+    const hudLrEl = el("span", { className: "psa-cf-lb-metric" }, "L/R —");
+    const hudTbEl = el("span", { className: "psa-cf-lb-metric" }, "T/B —");
+    const hudNoteEl = el("span", { className: "psa-cf-cl-lb-note", hidden: true });
+    const toggleBtn = el("button", { type: "button", className: "psa-cf-lb-btn" }, "Hide Guides");
+    const resetBtn = el("button", { type: "button", className: "psa-cf-lb-btn", disabled: true }, "Reset");
+    const hud = el(
+      "div",
+      { id: "psa-cf-lb-hud", className: "psa-cf-cl-lb-hud" },
+      hudSideEl,
+      hudGradeEl,
+      hudLrEl,
+      hudTbEl,
+      hudNoteEl,
+      el("div", { className: "psa-cf-lb-actions" }, toggleBtn, resetBtn)
+    );
+    const modal = el(
+      "div",
+      {
+        id: "psa-cf-cl-lb",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": `${title} Centering Inspector`
+      },
+      head,
+      stage,
+      hud
+    );
+    function cleanupActiveOverlay() {
+      if (!activeOverlay) return;
+      if (activeOverlay.rafId && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(activeOverlay.rafId);
+      }
+      if (activeOverlay.ro) {
+        try {
+          activeOverlay.ro.disconnect();
+        } catch {
+        }
+      }
+      if (activeOverlay.onResize) {
+        window.removeEventListener("resize", activeOverlay.onResize);
+      }
+      if (activeOverlay.onLoad) {
+        imgEl.removeEventListener("load", activeOverlay.onLoad);
+      }
+      if (activeOverlay.sync && typeof activeOverlay.sync.destroy === "function") {
+        activeOverlay.sync.destroy();
+      }
+      if (activeOverlay.svg && activeOverlay.svg.parentNode) {
+        activeOverlay.svg.remove();
+      }
+      hideCenteringLoupe();
+      activeOverlay = null;
+      activeState = null;
+    }
+    function updateTabSelection() {
+      frontTabBtn.setAttribute("aria-selected", currentSide === "front" ? "true" : "false");
+      if (backTabBtn) {
+        backTabBtn.setAttribute("aria-selected", currentSide === "back" ? "true" : "false");
+      }
+      hudSideEl.textContent = currentSide === "back" ? "Back" : "Front";
+    }
+    function refreshHud(notifyParent = false) {
+      const st = activeState;
+      hudSideEl.textContent = currentSide === "back" ? "Back" : "Front";
+      if (!st || !st.curLines || !st.slab) {
+        hudGradeEl.textContent = "—";
+        hudGradeEl.className = "psa-cf-psa-grade";
+        hudLrEl.textContent = "L/R —";
+        hudTbEl.textContent = "T/B —";
+        hudNoteEl.hidden = true;
+        toggleBtn.disabled = true;
+        toggleBtn.textContent = "Hide Guides";
+        resetBtn.disabled = true;
+        return;
+      }
+      const metrics = computeCenteringMetrics(st.curLines, st.slab, st.sideKey);
+      hudGradeEl.textContent = metrics.gradeLabel;
+      hudGradeEl.className = `psa-cf-psa-grade ${metrics.gradeCls}`;
+      hudLrEl.textContent = `L/R ${metrics.lr[0].toFixed(1)} / ${metrics.lr[1].toFixed(1)}`;
+      hudTbEl.textContent = `T/B ${metrics.tb[0].toFixed(1)} / ${metrics.tb[1].toFixed(1)}`;
+      if (st.note && !st.adjusted) {
+        hudNoteEl.textContent = st.note;
+        hudNoteEl.hidden = false;
+      } else {
+        hudNoteEl.hidden = true;
+      }
+      toggleBtn.disabled = false;
+      toggleBtn.textContent = st.showOverlay ? "Hide Guides" : "Show Guides";
+      resetBtn.disabled = !st.adjusted;
+      if (activeOverlay && activeOverlay.svg) {
+        activeOverlay.svg.style.display = st.showOverlay ? "" : "none";
+        if (activeOverlay.sync) activeOverlay.sync.syncAll();
+      }
+      if (!st.showOverlay) hideCenteringLoupe();
+      const curData = sideData[st.sideKey];
+      if (curData) {
+        curData.lines = cloneCenteringLines(st.curLines);
+        curData.metrics = metrics;
+        curData.adjusted = Boolean(st.adjusted);
+      }
+      if (notifyParent && onMetricsChange) {
+        onMetricsChange({
+          sideKey: st.sideKey,
+          data: curData,
+          lines: cloneCenteringLines(st.curLines),
+          metrics,
+          adjusted: Boolean(st.adjusted)
+        });
+      }
+    }
+    function mountInteractiveOverlay(data, srcForLoupe) {
+      cleanupActiveOverlay();
+      if (closed || !data || !data.slab || !data.width || !data.height) return;
+      const autoLines = cloneCenteringLines(data.initialLines || data.lines);
+      const curLines = cloneCenteringLines(data.lines || data.initialLines);
+      const state = {
+        imgEl,
+        src: srcForLoupe,
+        sideKey: data.sideKey || currentSide,
+        showOverlay: showOverlayBySide[currentSide] !== false,
+        adjusted: Boolean(data.adjusted),
+        note: data.note || null,
+        width: data.width,
+        height: data.height,
+        slab: data.slab,
+        autoLines,
+        curLines,
+        ready: true,
+        notify: () => refreshHud(true)
+      };
+      activeState = state;
+      const svg = svgEl("svg", {
+        class: "psa-cf-lb-svg",
+        viewBox: `0 0 ${state.width} ${state.height}`,
+        preserveAspectRatio: "none"
+      });
+      modal.appendChild(svg);
+      const sync = populateDraggableSvgLines(svg, state, {
+        inline: false,
+        imgEl,
+        getRect: () => getPaintedImgRect(imgEl),
+        mountRoot: document.body
+      });
+      const syncRect = () => {
+        if (closed || !activeOverlay || activeOverlay.svg !== svg) return;
+        const rect = getPaintedImgRect(imgEl);
+        if (!rect || rect.width < 40 || rect.height < 40) {
+          svg.style.visibility = "hidden";
+          return;
+        }
+        svg.style.visibility = "";
+        svg.style.left = `${rect.left}px`;
+        svg.style.top = `${rect.top}px`;
+        svg.style.width = `${rect.width}px`;
+        svg.style.height = `${rect.height}px`;
+      };
+      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(syncRect) : null;
+      if (ro) {
+        ro.observe(imgEl);
+        ro.observe(stage);
+      }
+      const onLoad = () => {
+        syncRect();
+        if (sync) sync.syncAll();
+      };
+      const onResize = () => syncRect();
+      imgEl.addEventListener("load", onLoad);
+      window.addEventListener("resize", onResize, { passive: true });
+      let rafId = 0;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          syncRect();
+          if (sync) sync.syncAll();
+        });
+      }
+      activeOverlay = { svg, sync, state, rafId, ro, onLoad, onResize };
+      syncRect();
+      refreshHud(false);
+    }
+    async function loadSide(side) {
+      const targetSide = side === "back" && backUrl ? "back" : "front";
+      const targetUrl = targetSide === "back" ? backUrl : frontUrl;
+      currentSide = targetSide;
+      updateTabSelection();
+      cleanupActiveOverlay();
+      refreshHud(false);
+      if (!targetUrl) {
+        imgEl.hidden = true;
+        statusEl.textContent = `No full-res ${targetSide} scan available for this cert.`;
+        statusEl.hidden = false;
+        return;
+      }
+      const myReq = ++reqSeq;
+      const existingData = sideData[targetSide];
+      imgEl.hidden = true;
+      imgEl.alt = `${title} (${targetSide})`;
+      statusEl.textContent = existingData ? `Loading full-res ${targetSide} scan…` : `Analyzing ${targetSide} centering…`;
+      statusEl.hidden = false;
+      try {
+        let data = existingData;
+        let displaySrc = sideBlobUrls[targetSide];
+        if (!data) {
+          const res = await analyzeUrl(targetUrl, targetSide, { returnBlobUrl: true, fetchImage });
+          if (closed || myReq !== reqSeq) {
+            if (res && res.blobUrl) revokeBlobUrl(res.blobUrl);
+            return;
+          }
+          if (!res || !res.ok) {
+            statusEl.textContent = `Could not analyze ${targetSide} scan.`;
+            statusEl.hidden = false;
+            return;
+          }
+          const { blobUrl, ...summary } = res;
+          sideData[targetSide] = summary;
+          data = summary;
+          if (blobUrl) {
+            if (sideBlobUrls[targetSide]) revokeBlobUrl(sideBlobUrls[targetSide]);
+            sideBlobUrls[targetSide] = blobUrl;
+            displaySrc = blobUrl;
+          }
+          if (onMetricsChange) {
+            onMetricsChange({
+              sideKey: targetSide,
+              data: summary,
+              lines: cloneCenteringLines(summary.lines),
+              metrics: summary.metrics,
+              adjusted: Boolean(summary.adjusted)
+            });
+          }
+        } else if (!displaySrc) {
+          try {
+            const fetched = await fetchImage(data.url || targetUrl);
+            if (closed || myReq !== reqSeq) return;
+            if (fetched && fetched.buf) {
+              const blobUrl = createBlobUrl(fetched.buf);
+              if (blobUrl) {
+                sideBlobUrls[targetSide] = blobUrl;
+                displaySrc = blobUrl;
+              }
+            }
+          } catch {
+          }
+        }
+        if (closed || myReq !== reqSeq) return;
+        const finalSrc = displaySrc || data && data.url || targetUrl;
+        imgEl.src = finalSrc;
+        imgEl.hidden = false;
+        statusEl.hidden = true;
+        mountInteractiveOverlay(data, finalSrc);
+      } catch {
+        if (closed || myReq !== reqSeq) return;
+        statusEl.textContent = `Could not load ${targetSide} scan.`;
+        statusEl.hidden = false;
+      }
+    }
+    function switchSide(side) {
+      if (closed) return Promise.resolve();
+      if (side === "back" && !backUrl) return Promise.resolve();
+      if (side === currentSide && activeState) return Promise.resolve();
+      return loadSide(side);
+    }
+    frontTabBtn.addEventListener("click", () => switchSide("front"));
+    if (backTabBtn) {
+      backTabBtn.addEventListener("click", () => switchSide("back"));
+    }
+    toggleBtn.addEventListener("click", (e) => {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      if (!activeState) return;
+      activeState.showOverlay = !activeState.showOverlay;
+      showOverlayBySide[currentSide] = activeState.showOverlay;
+      refreshHud(false);
+    });
+    resetBtn.addEventListener("click", (e) => {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      if (!activeState) return;
+      resetCenteringLines(activeState);
+      refreshHud(true);
+    });
+    const onBackdropClick = (e) => {
+      if (e && (e.target === modal || e.target === stage)) {
+        close();
+      }
+    };
+    modal.addEventListener("click", onBackdropClick);
+    closeBtn.addEventListener("click", () => close());
+    const onKeyDown = (e) => {
+      if (e && e.key === "Escape") {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        if (typeof e.stopPropagation === "function") e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    function close() {
+      if (closed) return;
+      closed = true;
+      reqSeq++;
+      window.removeEventListener("keydown", onKeyDown, true);
+      modal.removeEventListener("click", onBackdropClick);
+      cleanupActiveOverlay();
+      if (sideBlobUrls.front) {
+        revokeBlobUrl(sideBlobUrls.front);
+        sideBlobUrls.front = null;
+      }
+      if (sideBlobUrls.back) {
+        revokeBlobUrl(sideBlobUrls.back);
+        sideBlobUrls.back = null;
+      }
+      if (modal.parentNode) modal.remove();
+      if (activeInspector === handle) activeInspector = null;
+      if (onClose) onClose();
+    }
+    (document.body || document.documentElement).appendChild(modal);
+    const handle = {
+      modal,
+      close,
+      switchSide,
+      getState: () => ({
+        closed,
+        side: currentSide,
+        showOverlay: activeState ? activeState.showOverlay : showOverlayBySide[currentSide],
+        adjusted: activeState ? Boolean(activeState.adjusted) : false,
+        front: sideData.front,
+        back: sideData.back,
+        metrics: activeState && activeState.curLines && activeState.slab ? computeCenteringMetrics(activeState.curLines, activeState.slab, activeState.sideKey) : null
+      })
+    };
+    activeInspector = handle;
+    loadSide(currentSide);
+    return handle;
   }
 
   // src/scanner/overlay.js
@@ -12295,6 +12992,8 @@ ${preamble}
     const onClose = typeof options.onClose === "function" ? options.onClose : null;
     const onItemsChange = typeof options.onItemsChange === "function" ? options.onItemsChange : null;
     const lookupSlabFn = options.lookupSlab || lookupCardLadderSlab;
+    const analyzeCenteringFn = options.analyzeCentering || analyzePsaCenteringUrl;
+    const openCenteringLightboxFn = options.openCenteringLightbox || openCenteringLightbox;
     const bridge = options.bridge || createMultiSlabWorkerBridge();
     const getUserMediaFn = options.getUserMedia !== void 0 ? options.getUserMedia : typeof navigator !== "undefined" && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function" ? (c) => navigator.mediaDevices.getUserMedia(c) : null;
     let closed = false;
@@ -12327,6 +13026,10 @@ ${preamble}
     let activeVideoTrack = null;
     let activeLookups = 0;
     const lookupQueue = [];
+    let activeCentering = 0;
+    let activeLightboxHandle = null;
+    let activeLightboxKey = null;
+    const centeringQueue = [];
     const expandedKeys = /* @__PURE__ */ new Set();
     let scannerSettings = loadScannerSettings();
     function loadScannerSettings() {
@@ -12862,6 +13565,7 @@ ${preamble}
       for (const item of items) {
         const d = item.details && item.details.ok ? item.details : null;
         const expanded = expandedKeys.has(item.key);
+        const inspectable = canInspectCentering(item);
         const thumbFrame = el("div", { className: "ws-thumb-frame" });
         const makePlaceholder = () => el("div", { className: "ws-thumb-ph" }, makeScanBarcodeIcon(20));
         if (d && d.imageUrl) {
@@ -12879,7 +13583,21 @@ ${preamble}
         } else {
           thumbFrame.append(makePlaceholder());
         }
-        const thumbWrap = el("div", { className: "ws-thumb-wrap" }, thumbFrame);
+        let thumbInner = thumbFrame;
+        if (inspectable) {
+          const thumbBtn = el("button", {
+            type: "button",
+            className: "ws-thumb-btn",
+            title: "Inspect full-res PSA centering",
+            "aria-label": `Inspect full-res centering for ${d.label || `${item.grader} #${item.cert}`}`
+          }, thumbFrame);
+          thumbBtn.addEventListener("click", (ev) => {
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+            openItemCenteringInspector(item, "front");
+          });
+          thumbInner = thumbBtn;
+        }
+        const thumbWrap = el("div", { className: "ws-thumb-wrap" }, thumbInner);
         const mainChildren = [];
         if (d && d.cardSet) {
           mainChildren.push(el("div", { className: "ws-card-set" }, d.cardSet));
@@ -12903,6 +13621,43 @@ ${preamble}
           ),
           el("span", { className: "ws-cert" }, `#${item.cert}`)
         ];
+        if (inspectable) {
+          const ctr = item.centering;
+          const frontM = ctr && ctr.front && ctr.front.metrics ? ctr.front.metrics : null;
+          let ctrBtn = null;
+          if (ctr && ctr.status === "ready" && frontM) {
+            const lrTxt = formatCompactRatio(frontM.lr);
+            const tbTxt = formatCompactRatio(frontM.tb);
+            ctrBtn = el("button", {
+              type: "button",
+              className: "ws-centering-pill",
+              dataset: { gradeCls: frontM.gradeCls || "", status: "ready" },
+              title: "Tap to open full-res centering guides",
+              "aria-label": `Front centering ${frontM.gradeLabel}, L/R ${lrTxt}, T/B ${tbTxt}. Open full-res inspector.`
+            }, `Centering: ${frontM.gradeLabel} · ${lrTxt} · ${tbTxt}`);
+          } else if (ctr && ctr.status === "pending") {
+            ctrBtn = el("button", {
+              type: "button",
+              className: "ws-centering-pill is-pending",
+              dataset: { status: "pending" },
+              title: "Tap to open full-res centering inspector"
+            }, "Centering…");
+          } else if (ctr && ctr.status === "error") {
+            ctrBtn = el("button", {
+              type: "button",
+              className: "ws-centering-pill is-retry",
+              dataset: { status: "error" },
+              title: "Open full-res scan to inspect centering manually"
+            }, "Inspect Centering");
+          }
+          if (ctrBtn) {
+            ctrBtn.addEventListener("click", (ev) => {
+              if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+              openItemCenteringInspector(item, "front");
+            });
+            metaChildren.push(ctrBtn);
+          }
+        }
         if (!item.importable) {
           metaChildren.push(el("span", { className: "ws-tag-note" }, "Not on Card Ladder"));
         } else if (item.status === "error") {
@@ -12988,6 +13743,7 @@ ${preamble}
         }, makeCloseIcon(15));
         rmBtn.addEventListener("click", (ev) => {
           if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+          if (activeLightboxKey === item.key) closeActiveLightbox();
           itemsByKey.delete(item.key);
           expandedKeys.delete(item.key);
           renderList();
@@ -13032,6 +13788,129 @@ ${preamble}
         listWrap.append(row);
       }
     }
+    function closeActiveLightbox() {
+      if (activeLightboxHandle && typeof activeLightboxHandle.close === "function") {
+        try {
+          activeLightboxHandle.close();
+        } catch {
+        }
+      }
+      activeLightboxHandle = null;
+      activeLightboxKey = null;
+    }
+    function canInspectCentering(item) {
+      if (!item || String(item.grader || "").toUpperCase() !== "PSA") return false;
+      const d = item.details && item.details.ok ? item.details : null;
+      return Boolean(d && isPsaCertScanUrl(d.certFrontImageUrl));
+    }
+    function enqueueCenteringForItem(item) {
+      if (!item) return;
+      if (!canInspectCentering(item)) {
+        item.centering = { status: "none", front: null, back: null };
+        return;
+      }
+      if (item.centering && item.centering.status === "ready" && item.centering.front) return;
+      item.centering = {
+        status: "pending",
+        front: item.centering && item.centering.front || null,
+        back: item.centering && item.centering.back || null
+      };
+      if (!centeringQueue.includes(item.key)) {
+        centeringQueue.push(item.key);
+      }
+      pumpCenteringQueue();
+    }
+    function pumpCenteringQueue() {
+      if (closed || activeCentering >= 1 || centeringQueue.length === 0) return;
+      const key = centeringQueue.shift();
+      const item = itemsByKey.get(key);
+      if (!item || !canInspectCentering(item) || item.centering && item.centering.status === "ready" && item.centering.front) {
+        pumpCenteringQueue();
+        return;
+      }
+      const frontUrl = item.details.certFrontImageUrl;
+      activeCentering++;
+      Promise.resolve().then(() => analyzeCenteringFn(frontUrl, "front")).then((res) => {
+        const cur = itemsByKey.get(key);
+        if (!cur || closed) return;
+        if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
+        if (res && res.ok) {
+          cur.centering = {
+            status: "ready",
+            front: res,
+            back: cur.centering && cur.centering.back || null
+          };
+        } else {
+          cur.centering = {
+            status: "error",
+            front: cur.centering && cur.centering.front || null,
+            back: cur.centering && cur.centering.back || null
+          };
+        }
+        renderList();
+        notifyItemsChange();
+      }).catch(() => {
+        const cur = itemsByKey.get(key);
+        if (!cur || closed) return;
+        if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
+        cur.centering = {
+          status: "error",
+          front: cur.centering && cur.centering.front || null,
+          back: cur.centering && cur.centering.back || null
+        };
+        renderList();
+      }).finally(() => {
+        activeCentering--;
+        if (!closed && centeringQueue.length > 0) {
+          setTimeout(pumpCenteringQueue, 16);
+        }
+      });
+    }
+    function openItemCenteringInspector(item, initialSide = "front") {
+      if (closed || !canInspectCentering(item)) return null;
+      const d = item.details;
+      const key = item.key;
+      closeActiveLightbox();
+      const handle = openCenteringLightboxFn({
+        title: d.cardName || d.label || `${item.grader} #${item.cert}`,
+        cert: item.cert,
+        grader: item.grader,
+        gradeLabel: d.gradeLabel || d.grade || "",
+        frontUrl: d.certFrontImageUrl,
+        backUrl: isPsaCertScanUrl(d.certBackImageUrl) ? d.certBackImageUrl : null,
+        frontData: item.centering && item.centering.front ? item.centering.front : null,
+        backData: item.centering && item.centering.back ? item.centering.back : null,
+        initialSide,
+        analyzeUrl: analyzeCenteringFn,
+        onMetricsChange: ({ sideKey, data, lines, metrics, adjusted }) => {
+          const cur = itemsByKey.get(key);
+          if (!cur) return;
+          if (!cur.centering) cur.centering = { status: "ready", front: null, back: null };
+          const prevSide = cur.centering[sideKey] || {};
+          cur.centering[sideKey] = {
+            ...prevSide,
+            ...data || {},
+            lines,
+            metrics,
+            adjusted: Boolean(adjusted)
+          };
+          if (sideKey === "front") {
+            cur.centering.status = "ready";
+          }
+          if (!closed) renderList();
+          notifyItemsChange();
+        },
+        onClose: () => {
+          if (activeLightboxHandle === handle) {
+            activeLightboxHandle = null;
+            activeLightboxKey = null;
+          }
+        }
+      });
+      activeLightboxHandle = handle;
+      activeLightboxKey = key;
+      return handle;
+    }
     function pumpLookupQueue() {
       while (!closed && activeLookups < LOOKUP_CONCURRENCY && lookupQueue.length > 0) {
         const key = lookupQueue.shift();
@@ -13044,6 +13923,7 @@ ${preamble}
           if (res && res.ok) {
             cur.status = "loaded";
             cur.details = res;
+            enqueueCenteringForItem(cur);
           } else {
             cur.status = "error";
             cur.details = res || { ok: false, reason: "lookup_failed" };
@@ -13531,6 +14411,8 @@ ${preamble}
     resumeCameraBtn.addEventListener("click", () => startCamera());
     closeWorkspaceBtn.addEventListener("click", () => close());
     clearBtn.addEventListener("click", () => {
+      closeActiveLightbox();
+      centeringQueue.length = 0;
       itemsByKey.clear();
       expandedKeys.clear();
       showNotice("");
@@ -13588,6 +14470,8 @@ ${preamble}
     function close() {
       if (closed) return;
       closed = true;
+      closeActiveLightbox();
+      centeringQueue.length = 0;
       videoEl.removeEventListener("loadedmetadata", syncVideoAspectRatio);
       videoEl.removeEventListener("resize", syncVideoAspectRatio);
       stage.removeEventListener("touchstart", onStageTouchStart);
@@ -13607,10 +14491,13 @@ ${preamble}
     for (const item of itemsByKey.values()) {
       if (item.importable && item.status === "loading") {
         lookupQueue.push(item.key);
+      } else if (canInspectCentering(item) && (!item.centering || item.centering.status !== "ready")) {
+        enqueueCenteringForItem(item);
       }
     }
     renderList();
     if (lookupQueue.length) pumpLookupQueue();
+    if (centeringQueue.length) pumpCenteringQueue();
     if (cameraActive) startCamera();
     else renderCameraUiState();
     return {

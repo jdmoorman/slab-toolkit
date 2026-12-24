@@ -24,12 +24,34 @@ const profileCache = new Map();
 const inflightProfiles = new Map();
 const estimateCache = new Map();
 const inflightEstimates = new Map();
+const collectionCardCache = new Map();
+const inflightCollectionCards = new Map();
 
 export function clearProfileCache() {
   profileCache.clear();
   inflightProfiles.clear();
   estimateCache.clear();
   inflightEstimates.clear();
+  collectionCardCache.clear();
+  inflightCollectionCards.clear();
+}
+
+/**
+ * Safety guard: returns true only for genuine per-cert PSA CloudFront slab scans
+ * (`https://d1htnxwo4o0jhw.cloudfront.net/cert/...`), never generic Card Ladder stock images.
+ */
+export function isPsaCertScanUrl(url) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  return /^https?:\/\/[^/\s]*cloudfront\.net\/cert\//i.test(trimmed);
+}
+
+function toHttpUrl(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -536,10 +558,46 @@ async function fetchEstimateCached(params, opts = {}) {
   return req;
 }
 
+async function fetchCollectionCardCached(grader, cert, opts = {}) {
+  const cleanGrader = String(grader || '').trim().toLowerCase();
+  const cleanCert = String(cert || '').trim();
+  if (!cleanGrader || !cleanCert) return null;
+  const key = `${cleanGrader}|${cleanCert}`;
+  const now = typeof opts.now === 'function' ? opts.now() : Date.now();
+  const useCache = opts.useCache !== false;
+  if (useCache) {
+    const cached = collectionCardCache.get(key);
+    if (cached && now - cached.cachedAt < PROFILE_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    const inflight = inflightCollectionCards.get(key);
+    if (inflight) return inflight;
+  }
+
+  const req = callCardLadderFunction(
+    'httpbuildcollectioncard',
+    { cert: cleanCert, grader: cleanGrader },
+    opts,
+  )
+    .then((data) => {
+      if (useCache && data && typeof data === 'object') {
+        collectionCardCache.set(key, { data, cachedAt: typeof opts.now === 'function' ? opts.now() : Date.now() });
+      }
+      return data;
+    })
+    .finally(() => {
+      inflightCollectionCards.delete(key);
+    });
+
+  if (useCache) inflightCollectionCards.set(key, req);
+  return req;
+}
+
 /**
  * Look up live Card Ladder card details + full Pop Report + last sale date for a scanned slab:
  *   `httpcertlookup({ cert, grader, includeProfile: true })`
  *     -> parallel `httpprofile({ profileId })` + `httpcardestimate({ profileId, grader, grade })`
+ *        (+ `httpbuildcollectioncard({ cert, grader })` for PSA per-cert full-res front/back scans)
  *
  * Always resolves (never rejects) with `{ ok, ... }` so scanning & CSV import are never blocked.
  */
@@ -577,8 +635,9 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
 
     let profile = certRes.profile && typeof certRes.profile === 'object' ? certRes.profile : null;
     let estimate = null;
+    let collectionCard = null;
 
-    const [profileSettled, estimateSettled] = await Promise.allSettled([
+    const [profileSettled, estimateSettled, collectionSettled] = await Promise.allSettled([
       profileId ? fetchProfileCached(profileId, callOpts) : Promise.resolve(null),
       estimateProfileId && rawGrade
         ? fetchEstimateCached(
@@ -586,12 +645,18 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
           callOpts,
         )
         : Promise.resolve(null),
+      clGrader === 'psa'
+        ? fetchCollectionCardCached(clGrader, cleanCert, callOpts)
+        : Promise.resolve(null),
     ]);
     if (profileSettled.status === 'fulfilled' && profileSettled.value && typeof profileSettled.value === 'object') {
       profile = profileSettled.value;
     }
     if (estimateSettled.status === 'fulfilled' && estimateSettled.value && typeof estimateSettled.value === 'object') {
       estimate = estimateSettled.value;
+    }
+    if (collectionSettled.status === 'fulfilled' && collectionSettled.value && typeof collectionSettled.value === 'object') {
+      collectionCard = collectionSettled.value;
     }
 
     const gradersArr = profile && Array.isArray(profile.graders) ? profile.graders : [];
@@ -648,6 +713,17 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
     const lastSold = (matchedGrade && matchedGrade.lastSold != null) ? matchedGrade.lastSold : estLastPrice;
     const lastSoldDate = estLastDate || (matchedGrade && matchedGrade.lastSoldDate) || null;
 
+    const certFrontImageUrl = toHttpUrl(collectionCard && (collectionCard.imageUrl || collectionCard.image))
+      || toHttpUrl(certRes && (certRes.imageUrl || certRes.image))
+      || null;
+    const certBackImageUrl = toHttpUrl(collectionCard && (collectionCard.imageBackUrl || collectionCard.imageBack))
+      || toHttpUrl(certRes && (certRes.imageBackUrl || certRes.imageBack))
+      || null;
+    const profileImageUrl = resolveProfileImage(profile, clGrader, rawGrade, popType);
+    const imageUrl = isPsaCertScanUrl(certFrontImageUrl)
+      ? certFrontImageUrl
+      : (profileImageUrl || certFrontImageUrl || null);
+
     return {
       ok: true,
       grader: cleanGrader,
@@ -673,7 +749,9 @@ export async function lookupCardLadderSlab(grader, cert, opts = {}) {
       totalPopulation,
       totalGems,
       gemRate,
-      imageUrl: resolveProfileImage(profile, clGrader, rawGrade, popType),
+      imageUrl,
+      certFrontImageUrl,
+      certBackImageUrl,
       profileId,
       keyGrades: selectKeyGrades(allGrades, rawGrade, 3),
       allGrades,

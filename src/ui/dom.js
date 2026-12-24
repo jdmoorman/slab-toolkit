@@ -139,6 +139,38 @@ export const CSS = `
 #psa-cf-loupe .psa-cf-loupe-badge{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);white-space:nowrap;
   padding:2px 6px;border-radius:999px;background:rgba(15,18,22,.86);color:#fff;border:1px solid rgba(255,255,255,.2);
   font:700 11px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-variant-numeric:tabular-nums}
+#psa-cf-cl-lb{position:fixed;inset:0;z-index:2147483644;display:flex;flex-direction:column;background:rgba(9,12,16,.92);
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#f0f6fc;
+  font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;box-sizing:border-box}
+#psa-cf-cl-lb[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;
+  background:rgba(15,18,22,.9);border-bottom:1px solid rgba(255,255,255,.14);flex-shrink:0;z-index:2}
+#psa-cf-cl-lb .psa-cf-cl-lb-title-wrap{min-width:0;display:flex;flex-direction:column;gap:2px}
+#psa-cf-cl-lb .psa-cf-cl-lb-title{font-size:14.5px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#psa-cf-cl-lb .psa-cf-cl-lb-sub{font-size:12px;color:#9da7b3;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#psa-cf-cl-lb .psa-cf-cl-lb-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:9px;
+  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);flex-shrink:0}
+#psa-cf-cl-lb .psa-cf-cl-lb-tab{border:0;background:transparent;color:#c9d1d9;font:600 12.5px/1.2 inherit;
+  padding:5px 12px;border-radius:6px;cursor:pointer;transition:background .12s ease,color .12s ease}
+#psa-cf-cl-lb .psa-cf-cl-lb-tab[aria-selected="true"]{background:#34be8b;color:#081611;font-weight:700}
+#psa-cf-cl-lb .psa-cf-cl-lb-tab:hover:not([aria-selected="true"]){background:rgba(255,255,255,.1);color:#fff}
+#psa-cf-cl-lb .psa-cf-cl-lb-close{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;
+  border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#f0f6fc;font-size:18px;line-height:1;cursor:pointer;flex-shrink:0}
+#psa-cf-cl-lb .psa-cf-cl-lb-close:hover{background:rgba(255,255,255,.18)}
+#psa-cf-cl-lb .psa-cf-cl-lb-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
+  padding:14px 16px 78px;box-sizing:border-box;overflow:hidden}
+#psa-cf-cl-lb .psa-cf-cl-lb-img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;
+  user-select:none;-webkit-user-select:none;border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,.55)}
+#psa-cf-cl-lb .psa-cf-cl-lb-img[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;
+  border-radius:10px;background:rgba(15,18,22,.88);border:1px solid rgba(255,255,255,.16);color:#e6edf3;
+  font-size:13.5px;font-weight:600;text-align:center;max-width:calc(100% - 32px)}
+#psa-cf-cl-lb .psa-cf-cl-lb-status[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-note{font-size:11.5px;color:#fcd34d;font-weight:600;white-space:nowrap}
+@media (max-width: 640px){
+  #psa-cf-cl-lb .psa-cf-cl-lb-head{padding:8px 10px;gap:8px;flex-wrap:wrap}
+  #psa-cf-cl-lb .psa-cf-cl-lb-stage{padding:10px 8px 92px}
+}
 #psa-cf-mkt-pop{position:fixed;z-index:2147483647;width:min(368px,calc(100vw - 24px));max-height:min(80vh,540px);overflow-y:auto;box-sizing:border-box;
   background:#fff;color:#1f2328;border-radius:12px;border:1px solid #d0d7de;box-shadow:0 10px 30px rgba(0,0,0,.28);padding:12px 14px;
   font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}

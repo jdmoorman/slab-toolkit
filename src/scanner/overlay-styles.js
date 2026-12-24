@@ -591,6 +591,23 @@ export const SCANNER_WORKSPACE_CSS = `
   width: var(--ws-img-w);
   flex-shrink: 0;
 }
+.ws-thumb-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 5px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.ws-thumb-btn:hover,
+.ws-thumb-btn:focus-visible {
+  transform: scale(1.03);
+  box-shadow: 0 0 0 2px var(--ws-accent);
+  outline: none;
+}
 .ws-thumb-frame {
   position: relative;
   width: 100%;
@@ -699,6 +716,79 @@ export const SCANNER_WORKSPACE_CSS = `
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ws-warn-fg);
+}
+.ws-centering-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-surface);
+  color: var(--ws-fg);
+  font: 700 12px/1.3 inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 0.12s ease, border-color 0.12s ease;
+}
+.ws-centering-pill:hover {
+  filter: brightness(1.06);
+}
+.ws-centering-pill[data-grade-cls="is-g10"] {
+  background: rgba(52, 190, 139, 0.16);
+  border-color: rgba(52, 190, 139, 0.55);
+  color: #34be8b;
+}
+.ws-centering-pill[data-grade-cls="is-g9"] {
+  background: rgba(51, 152, 219, 0.16);
+  border-color: rgba(51, 152, 219, 0.55);
+  color: #58a6ff;
+}
+.ws-centering-pill[data-grade-cls="is-g8"] {
+  background: rgba(232, 187, 36, 0.16);
+  border-color: rgba(232, 187, 36, 0.55);
+  color: #e8bb24;
+}
+.ws-centering-pill[data-grade-cls="is-g7"] {
+  background: rgba(255, 153, 87, 0.16);
+  border-color: rgba(255, 153, 87, 0.55);
+  color: #ff9957;
+}
+.ws-centering-pill[data-grade-cls="is-poor"] {
+  background: rgba(235, 74, 74, 0.16);
+  border-color: rgba(235, 74, 74, 0.55);
+  color: #f87171;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g10"] {
+  background: #dafbe1;
+  border-color: #4ac26b;
+  color: #116329;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g9"] {
+  background: #ddf4ff;
+  border-color: #54aeff;
+  color: #0550ae;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g8"] {
+  background: #fff8c5;
+  border-color: #d4a72c;
+  color: #7d4e00;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-g7"] {
+  background: #fff1e5;
+  border-color: #fb8f44;
+  color: #953800;
+}
+:host([data-theme="light"]) .ws-centering-pill[data-grade-cls="is-poor"] {
+  background: #ffebe9;
+  border-color: #ff8182;
+  color: #a40e26;
+}
+.ws-centering-pill.is-pending,
+.ws-centering-pill.is-retry {
+  font-weight: 600;
+  color: var(--ws-muted);
 }
 .ws-chips-row {
   display: flex;

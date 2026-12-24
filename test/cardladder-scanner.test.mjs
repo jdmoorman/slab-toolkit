@@ -8,6 +8,7 @@ import {
   CL_AUTH_IDB_NAME,
   CL_AUTH_IDB_STORE,
   clearProfileCache,
+  isPsaCertScanUrl,
   lookupCardLadderSlab,
   normalizeSaleDate,
   readCardLadderTokens,
@@ -15,6 +16,11 @@ import {
   readFirebaseAuthToken,
   selectKeyGrades,
 } from '../src/cardladder/api.js';
+import {
+  analyzePsaCenteringUrl,
+  formatCompactRatio,
+  openCenteringLightbox,
+} from '../src/psa/centering-inspector.js';
 import {
   WORKSPACE_HOST_ID,
   createScannerWorkspace,
@@ -1352,3 +1358,390 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to
     );
   });
 });
+
+describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row score badge & full-res lightbox', () => {
+  let env;
+  beforeEach(() => clearProfileCache());
+  afterEach(() => {
+    if (env) {
+      env.restore();
+      env = null;
+    }
+  });
+
+  it('isPsaCertScanUrl accepts only genuine PSA CloudFront cert scan URLs and rejects stock Card Ladder images', () => {
+    assert.equal(isPsaCertScanUrl('https://d1htnxwo4o0jhw.cloudfront.net/cert/225321547/B2qwfJ54-EChxhNY9TNlJQ.jpg'), true);
+    assert.equal(isPsaCertScanUrl('https://d1htnxwo4o0jhw.cloudfront.net/cert/225321547/small/B2qwfJ54.jpg'), true);
+    assert.equal(isPsaCertScanUrl('https://cdn.cardladder.com/cards/zard.jpg'), false);
+    assert.equal(isPsaCertScanUrl('https://storage.googleapis.com/cardladder/cards/123.jpg'), false);
+    assert.equal(isPsaCertScanUrl('javascript:alert(1)'), false);
+    assert.equal(isPsaCertScanUrl(''), false);
+    assert.equal(isPsaCertScanUrl(null), false);
+    assert.equal(formatCompactRatio([51.2, 48.8]), '51/49');
+    assert.equal(formatCompactRatio([50.4, 49.6]), '50/50');
+  });
+
+  it('lookupCardLadderSlab fetches httpbuildcollectioncard for PSA, surfaces cert front/back scans, and degrades cleanly on error', async () => {
+    const frontScan = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/225321547/B2qwfJ54-EChxhNY9TNlJQ.jpg';
+    const backScan = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/225321547/BACK-hash123.jpg';
+    const calledFns = [];
+
+    const mockFetch = async (url, init) => {
+      const fnName = String(url).split('/').pop();
+      const body = JSON.parse(init.body);
+      calledFns.push({ fnName, data: body.data });
+
+      if (fnName === 'httpcertlookup') {
+        if (body.data.grader === 'cgc') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              result: {
+                profileId: 'prof_cgc',
+                grader: 'cgc',
+                grade: 'g9.5',
+                label: '1999 Pokemon Venusaur',
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            result: {
+              profileId: 'prof_charizard',
+              grader: 'psa',
+              grade: 'g9',
+              label: '1999 Pokemon Base Set Charizard #4',
+            },
+          }),
+        };
+      }
+      if (fnName === 'httpprofile') {
+        return { ok: true, status: 200, json: async () => ({ result: makeSampleProfileResponse(body.data.profileId) }) };
+      }
+      if (fnName === 'httpcardestimate') {
+        return { ok: true, status: 200, json: async () => ({ result: { estimatedValue: 1850, lastSalePrice: 1790, lastSaleDate: '2026-12-18' } }) };
+      }
+      if (fnName === 'httpbuildcollectioncard') {
+        if (body.data.cert === '99999999') {
+          return { ok: false, status: 500, json: async () => ({ error: { message: 'boom' } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            result: {
+              imageUrl: frontScan,
+              imageBackUrl: backScan,
+            },
+          }),
+        };
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    // 1. PSA slab gets per-cert front/back scan URLs and prefers certFrontImageUrl over stock profile image
+    const psa = await lookupCardLadderSlab('PSA', '123456789', {
+      fetch: mockFetch,
+      tokens: { authToken: 'a', appCheckToken: 'b' },
+    });
+    assert.equal(psa.ok, true);
+    assert.equal(psa.certFrontImageUrl, frontScan);
+    assert.equal(psa.certBackImageUrl, backScan);
+    assert.equal(psa.imageUrl, frontScan, 'should prefer genuine PSA cert scan URL for thumbnail');
+    assert.ok(calledFns.some((c) => c.fnName === 'httpbuildcollectioncard' && c.data.cert === '123456789'));
+
+    // 2. PSA slab degrades gracefully when httpbuildcollectioncard fails -> still returns stock profile image
+    const psaFallback = await lookupCardLadderSlab('PSA', '99999999', {
+      fetch: mockFetch,
+      tokens: { authToken: 'a', appCheckToken: 'b' },
+    });
+    assert.equal(psaFallback.ok, true);
+    assert.equal(psaFallback.certFrontImageUrl, null);
+    assert.equal(psaFallback.certBackImageUrl, null);
+    assert.equal(psaFallback.imageUrl, 'https://img.cardladder.com/psa9-charizard.jpg');
+
+    // 3. Non-PSA slab (CGC) does NOT call httpbuildcollectioncard
+    calledFns.length = 0;
+    const cgc = await lookupCardLadderSlab('CGC', '4012345678', {
+      fetch: mockFetch,
+      tokens: { authToken: 'a', appCheckToken: 'b' },
+    });
+    assert.equal(cgc.ok, true);
+    assert.equal(calledFns.some((c) => c.fnName === 'httpbuildcollectioncard'), false);
+  });
+
+  it('runs concurrency-1 background front centering for PSA cert scans, skips non-PSA/stock-only, opens lightbox without toggling expand, and syncs live edits', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+
+    const frontA = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/frontA.jpg';
+    const backA = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/backA.jpg';
+    const frontB = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/222/frontB.jpg';
+
+    const lookupSlab = async (grader, cert) => {
+      if (grader === 'PSA' && cert === '11111111') {
+        return {
+          ok: true, grader: 'PSA', clGrader: 'psa', cert, label: 'Card A', cardName: 'Card A', grade: 'g10', gradeLabel: '10',
+          clValue: 500, imageUrl: frontA, certFrontImageUrl: frontA, certBackImageUrl: backA, keyGrades: [], allGrades: [],
+        };
+      }
+      if (grader === 'PSA' && cert === '22222222') {
+        return {
+          ok: true, grader: 'PSA', clGrader: 'psa', cert, label: 'Card B', cardName: 'Card B', grade: 'g9', gradeLabel: '9',
+          clValue: 250, imageUrl: frontB, certFrontImageUrl: frontB, certBackImageUrl: null, keyGrades: [], allGrades: [],
+        };
+      }
+      if (grader === 'PSA' && cert === '33333333') {
+        return {
+          ok: true, grader: 'PSA', clGrader: 'psa', cert, label: 'Stock Only PSA', cardName: 'Stock Only PSA', grade: 'g8', gradeLabel: '8',
+          clValue: 100, imageUrl: 'https://cdn.cardladder.com/cards/stock.jpg', certFrontImageUrl: 'https://cdn.cardladder.com/cards/stock.jpg', certBackImageUrl: null, keyGrades: [], allGrades: [],
+        };
+      }
+      return {
+        ok: true, grader: 'CGC', clGrader: 'cgc', cert, label: 'CGC Card', cardName: 'CGC Card', grade: 'g9.5', gradeLabel: '9.5',
+        clValue: 300, imageUrl: frontA, certFrontImageUrl: frontA, certBackImageUrl: null, keyGrades: [], allGrades: [],
+      };
+    };
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const analyzedUrls = [];
+    const makeSummary = (sideKey, lr, tb, gradeLabel, gradeCls) => ({
+      ok: true,
+      sideKey,
+      width: 960,
+      height: 1600,
+      naturalWidth: 1440,
+      naturalHeight: 2400,
+      slab: { x0: 40, x1: 920, y0: 40, y1: 1560, w: 880, h: 1520 },
+      initialLines: {
+        L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } },
+        R: { out: { a: 820, b: 0 }, in: { a: 782, b: 0 } },
+        T: { out: { a: 450, b: 0 }, in: { a: 492, b: 0 } },
+        B: { out: { a: 1440, b: 0 }, in: { a: 1401, b: 0 } },
+      },
+      lines: {
+        L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } },
+        R: { out: { a: 820, b: 0 }, in: { a: 782, b: 0 } },
+        T: { out: { a: 450, b: 0 }, in: { a: 492, b: 0 } },
+        B: { out: { a: 1440, b: 0 }, in: { a: 1401, b: 0 } },
+      },
+      metrics: { lr, tb, worst: Math.max(...lr, ...tb), gradeLabel, gradeCls },
+      adjusted: false,
+    });
+
+    const analyzeCentering = async (url, sideKey) => {
+      inFlight++;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      analyzedUrls.push(`${sideKey}:${url}`);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight--;
+      return url === frontA
+        ? makeSummary('front', [51.2, 48.8], [52.1, 47.9], 'PSA 10', 'is-g10')
+        : makeSummary('front', [57.8, 42.2], [53.0, 47.0], 'PSA 9', 'is-g9');
+    };
+
+    const openedLightboxes = [];
+    const openLightboxSpy = (opts) => {
+      const rec = { opts, closed: false };
+      openedLightboxes.push(rec);
+      return { close: () => { rec.closed = true; } };
+    };
+
+    const ws = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      analyzeCentering,
+      openCenteringLightbox: openLightboxSpy,
+    });
+
+    try {
+      ws.addDetections([
+        { grader: 'PSA', cert: '11111111' },
+        { grader: 'PSA', cert: '22222222' },
+        { grader: 'PSA', cert: '33333333' },
+        { grader: 'CGC', cert: '4012345678' },
+      ]);
+      await new Promise((r) => setTimeout(r, 110));
+
+      assert.equal(maxInFlight, 1, 'centering queue must enforce concurrency = 1');
+      assert.deepEqual(analyzedUrls, [`front:${frontA}`, `front:${frontB}`], 'should only analyze PSA slabs with genuine CloudFront cert scans');
+
+      const findRow = (key) => ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === key);
+      const rowA = findRow('PSA:11111111');
+      const rowB = findRow('PSA:22222222');
+      const rowStock = findRow('PSA:33333333');
+      const rowCgc = findRow('CGC:4012345678');
+
+      const pillA = rowA.querySelector('.ws-centering-pill');
+      assert.ok(pillA, 'PSA card A should display centering score pill');
+      assert.equal(pillA.textContent, 'Centering: PSA 10 · 51/49 · 52/48');
+      assert.equal(pillA.dataset.gradeCls, 'is-g10');
+
+      const pillB = rowB.querySelector('.ws-centering-pill');
+      assert.ok(pillB);
+      assert.equal(pillB.textContent, 'Centering: PSA 9 · 58/42 · 53/47');
+      assert.equal(pillB.dataset.gradeCls, 'is-g9');
+
+      assert.equal(rowStock.querySelector('.ws-centering-pill'), null, 'stock-only PSA card must not show centering pill');
+      assert.equal(rowStock.querySelector('.ws-thumb-btn'), null, 'stock-only PSA card must not have clickable centering thumbnail');
+      assert.equal(rowCgc.querySelector('.ws-centering-pill'), null, 'non-PSA card must not show centering pill');
+
+      // Clicking centering pill opens lightbox WITHOUT toggling row expand drawer
+      pillA.click();
+      assert.equal(openedLightboxes.length, 1);
+      assert.equal(openedLightboxes[0].opts.frontUrl, frontA);
+      assert.equal(openedLightboxes[0].opts.backUrl, backA);
+      assert.equal(rowA.dataset.expanded, 'false', 'clicking centering pill must not expand Pop Report drawer');
+
+      // Clicking thumbnail also opens lightbox WITHOUT toggling row expand drawer
+      rowA.querySelector('.ws-thumb-btn').click();
+      assert.equal(openedLightboxes.length, 2);
+      assert.equal(openedLightboxes[0].closed, true, 'opening second lightbox closes previous');
+      assert.equal(rowA.dataset.expanded, 'false', 'clicking thumbnail must not expand Pop Report drawer');
+
+      // Live manual drag callback from lightbox updates row badge immediately
+      openedLightboxes[1].opts.onMetricsChange({
+        sideKey: 'front',
+        data: openedLightboxes[1].opts.frontData,
+        lines: openedLightboxes[1].opts.frontData.lines,
+        metrics: { lr: [58.4, 41.6], tb: [52.1, 47.9], worst: 58.4, gradeLabel: 'PSA 9', gradeCls: 'is-g9' },
+        adjusted: true,
+      });
+      const updatedPillA = findRow('PSA:11111111').querySelector('.ws-centering-pill');
+      assert.equal(updatedPillA.textContent, 'Centering: PSA 9 · 58/42 · 52/48');
+      assert.equal(updatedPillA.dataset.gradeCls, 'is-g9');
+    } finally {
+      ws.close();
+    }
+    assert.equal(openedLightboxes[1].closed, true, 'workspace close must close active centering lightbox');
+  });
+
+  it('analyzePsaCenteringUrl guards against stock URLs and openCenteringLightbox handles Front/Back lazy analysis, Reset, Escape close, and blob URL cleanup', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+
+    // Stock URL rejected cleanly
+    const rejected = await analyzePsaCenteringUrl('https://cdn.cardladder.com/cards/zard.jpg', 'front');
+    assert.deepEqual(rejected, { ok: false, reason: 'no_cert_scan' });
+
+    // Track URL.createObjectURL / revokeObjectURL lifecycle
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const createdBlobs = [];
+    const revokedBlobs = [];
+    let blobSeq = 0;
+    URL.createObjectURL = () => {
+      const u = `blob:mock-${++blobSeq}`;
+      createdBlobs.push(u);
+      return u;
+    };
+    URL.revokeObjectURL = (u) => { revokedBlobs.push(u); };
+
+    try {
+      const frontUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/555/front.jpg';
+      const backUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/555/back.jpg';
+      const slab = { x0: 40, x1: 920, y0: 40, y1: 1560, w: 880, h: 1520 };
+      const mkLines = (inL) => ({
+        L: { out: { a: 140, b: 0 }, in: { a: inL, b: 0 } },
+        R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } },
+        T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } },
+        B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } },
+      });
+
+      const analyzeCalls = [];
+      const metricEvents = [];
+      const frontData = {
+        ok: true,
+        sideKey: 'front',
+        url: frontUrl,
+        width: 960,
+        height: 1600,
+        slab,
+        initialLines: mkLines(180), // 50/50
+        lines: mkLines(196),        // manually dragged off-center
+        metrics: { lr: [58.3, 41.7], tb: [50.0, 50.0], worst: 58.3, gradeLabel: 'PSA 9', gradeCls: 'is-g9' },
+        adjusted: true,
+      };
+
+      const lb = openCenteringLightbox({
+        title: '1999 Charizard #4',
+        cert: '123456789',
+        gradeLabel: '9',
+        frontUrl,
+        backUrl,
+        frontData,
+        fetchImage: async (u) => ({ buf: new Uint8Array([1, 2, 3, 4]).buffer, url: u, hiRes: true }),
+        analyzeUrl: async (u, sideKey, opts) => {
+          analyzeCalls.push(`${sideKey}:${u}`);
+          const blobUrl = opts && opts.returnBlobUrl ? URL.createObjectURL(new Blob([new Uint8Array([5, 6])])) : null;
+          return {
+            ok: true,
+            sideKey,
+            url: u,
+            width: 960,
+            height: 1600,
+            slab,
+            initialLines: mkLines(180),
+            lines: mkLines(180),
+            metrics: { lr: [50.0, 50.0], tb: [50.0, 50.0], worst: 50.0, gradeLabel: 'PSA 10', gradeCls: 'is-g10' },
+            adjusted: false,
+            ...(blobUrl ? { blobUrl } : {}),
+          };
+        },
+        onMetricsChange: (ev) => metricEvents.push(ev),
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(env.document.getElementById('psa-cf-cl-lb'), 'lightbox mounted in light DOM');
+      assert.equal(analyzeCalls.length, 0, 'existing frontData must not re-run analyzer');
+      assert.equal(createdBlobs.length, 1, 'front blob URL created');
+      assert.equal(lb.modal.querySelector('.psa-cf-cl-lb-img').src, 'blob:mock-1');
+      assert.ok(lb.modal.querySelector('.psa-cf-lb-svg'), 'draggable SVG guides mounted');
+      assert.equal(lb.modal.querySelector('#psa-cf-lb-hud .psa-cf-psa-grade').textContent, 'PSA 9');
+
+      // Toggle Hide Guides / Show Guides
+      const [toggleBtn, resetBtn] = lb.modal.querySelectorAll('#psa-cf-lb-hud .psa-cf-lb-btn');
+      assert.equal(toggleBtn.textContent, 'Hide Guides');
+      toggleBtn.click();
+      assert.equal(toggleBtn.textContent, 'Show Guides');
+      assert.equal(lb.getState().showOverlay, false);
+      toggleBtn.click();
+      assert.equal(lb.getState().showOverlay, true);
+
+      // Reset restores auto 50/50 lines and fires onMetricsChange with PSA 10
+      assert.equal(resetBtn.disabled, false);
+      resetBtn.click();
+      assert.equal(resetBtn.disabled, true);
+      assert.equal(lb.modal.querySelector('#psa-cf-lb-hud .psa-cf-psa-grade').textContent, 'PSA 10');
+      assert.equal(metricEvents.length, 1);
+      assert.equal(metricEvents[0].sideKey, 'front');
+      assert.equal(metricEvents[0].adjusted, false);
+
+      // Switch to Back tab -> lazily analyzes Back scan once
+      const backTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'back');
+      assert.ok(backTab);
+      backTab.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(analyzeCalls, [`back:${backUrl}`]);
+      assert.equal(lb.getState().side, 'back');
+      assert.equal(createdBlobs.length, 2, 'back blob URL created');
+      assert.equal(lb.modal.querySelector('.psa-cf-cl-lb-img').src, 'blob:mock-2');
+
+      // Press Escape -> closes modal, removes from DOM, and revokes ALL created blob URLs
+      env.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      assert.equal(lb.getState().closed, true);
+      assert.equal(env.document.getElementById('psa-cf-cl-lb'), null);
+      assert.deepEqual(revokedBlobs.sort(), [...createdBlobs].sort(), 'all created blob URLs must be revoked on close');
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+});
+

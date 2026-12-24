@@ -16,7 +16,12 @@ import {
 } from './graders.js';
 import { LIVE_TARGET_ROI, createMultiSlabWorkerBridge, getLiveTargetRoi, measureHorizSharpness } from './multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from './overlay-styles.js';
-import { lookupCardLadderSlab } from '../cardladder/api.js';
+import { isPsaCertScanUrl, lookupCardLadderSlab } from '../cardladder/api.js';
+import {
+  analyzePsaCenteringUrl,
+  formatCompactRatio,
+  openCenteringLightbox as openPsaCenteringLightbox,
+} from '../psa/centering-inspector.js';
 
 export const WORKSPACE_HOST_ID = 'psa-cf-cl-scanner-workspace';
 
@@ -266,6 +271,8 @@ export function createScannerWorkspace(options = {}) {
   const onClose = typeof options.onClose === 'function' ? options.onClose : null;
   const onItemsChange = typeof options.onItemsChange === 'function' ? options.onItemsChange : null;
   const lookupSlabFn = options.lookupSlab || lookupCardLadderSlab;
+  const analyzeCenteringFn = options.analyzeCentering || analyzePsaCenteringUrl;
+  const openCenteringLightboxFn = options.openCenteringLightbox || openPsaCenteringLightbox;
   const bridge = options.bridge || createMultiSlabWorkerBridge();
   const getUserMediaFn = options.getUserMedia !== undefined
     ? options.getUserMedia
@@ -303,6 +310,10 @@ export function createScannerWorkspace(options = {}) {
   let activeVideoTrack = null;
   let activeLookups = 0;
   const lookupQueue = [];
+  let activeCentering = 0;
+  let activeLightboxHandle = null;
+  let activeLightboxKey = null;
+  const centeringQueue = [];
   const expandedKeys = new Set();
 
   let scannerSettings = loadScannerSettings();
@@ -894,6 +905,7 @@ export function createScannerWorkspace(options = {}) {
     for (const item of items) {
       const d = item.details && item.details.ok ? item.details : null;
       const expanded = expandedKeys.has(item.key);
+      const inspectable = canInspectCentering(item);
 
       // Tall vertical graded-slab thumbnail matching Card Ladder's `.card-image .image-container` (padding-bottom: 170%)
       const thumbFrame = el('div', { className: 'ws-thumb-frame' });
@@ -913,7 +925,21 @@ export function createScannerWorkspace(options = {}) {
       } else {
         thumbFrame.append(makePlaceholder());
       }
-      const thumbWrap = el('div', { className: 'ws-thumb-wrap' }, thumbFrame);
+      let thumbInner = thumbFrame;
+      if (inspectable) {
+        const thumbBtn = el('button', {
+          type: 'button',
+          className: 'ws-thumb-btn',
+          title: 'Inspect full-res PSA centering',
+          'aria-label': `Inspect full-res centering for ${d.label || `${item.grader} #${item.cert}`}`,
+        }, thumbFrame);
+        thumbBtn.addEventListener('click', (ev) => {
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          openItemCenteringInspector(item, 'front');
+        });
+        thumbInner = thumbBtn;
+      }
+      const thumbWrap = el('div', { className: 'ws-thumb-wrap' }, thumbInner);
 
       // Card Info (mirrors Card Ladder `.card-item-info`: `.card-set`, bold `.card-name`, `.chips`)
       const mainChildren = [];
@@ -930,7 +956,7 @@ export function createScannerWorkspace(options = {}) {
       }, titleText);
       mainChildren.push(titleEl);
 
-      // Outlined grade chip (mirrors `.grade-variation-chip`: e.g. `PSA 9` in grade color) + cert #
+      // Outlined grade chip (mirrors `.grade-variation-chip`: e.g. `PSA 9` in grade color) + cert # + centering pill
       const gradeText = d && d.gradeLabel ? `${item.grader} ${d.gradeLabel}` : item.grader;
       const tier = d && (d.grade || d.gradeLabel) ? gradeColorTier(d.grade, d.gradeLabel) : 'other';
       const metaChildren = [
@@ -944,6 +970,43 @@ export function createScannerWorkspace(options = {}) {
         ),
         el('span', { className: 'ws-cert' }, `#${item.cert}`),
       ];
+      if (inspectable) {
+        const ctr = item.centering;
+        const frontM = ctr && ctr.front && ctr.front.metrics ? ctr.front.metrics : null;
+        let ctrBtn = null;
+        if (ctr && ctr.status === 'ready' && frontM) {
+          const lrTxt = formatCompactRatio(frontM.lr);
+          const tbTxt = formatCompactRatio(frontM.tb);
+          ctrBtn = el('button', {
+            type: 'button',
+            className: 'ws-centering-pill',
+            dataset: { gradeCls: frontM.gradeCls || '', status: 'ready' },
+            title: 'Tap to open full-res centering guides',
+            'aria-label': `Front centering ${frontM.gradeLabel}, L/R ${lrTxt}, T/B ${tbTxt}. Open full-res inspector.`,
+          }, `Centering: ${frontM.gradeLabel} · ${lrTxt} · ${tbTxt}`);
+        } else if (ctr && ctr.status === 'pending') {
+          ctrBtn = el('button', {
+            type: 'button',
+            className: 'ws-centering-pill is-pending',
+            dataset: { status: 'pending' },
+            title: 'Tap to open full-res centering inspector',
+          }, 'Centering…');
+        } else if (ctr && ctr.status === 'error') {
+          ctrBtn = el('button', {
+            type: 'button',
+            className: 'ws-centering-pill is-retry',
+            dataset: { status: 'error' },
+            title: 'Open full-res scan to inspect centering manually',
+          }, 'Inspect Centering');
+        }
+        if (ctrBtn) {
+          ctrBtn.addEventListener('click', (ev) => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            openItemCenteringInspector(item, 'front');
+          });
+          metaChildren.push(ctrBtn);
+        }
+      }
       if (!item.importable) {
         metaChildren.push(el('span', { className: 'ws-tag-note' }, 'Not on Card Ladder'));
       } else if (item.status === 'error') {
@@ -1044,6 +1107,7 @@ export function createScannerWorkspace(options = {}) {
       }, makeCloseIcon(15));
       rmBtn.addEventListener('click', (ev) => {
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        if (activeLightboxKey === item.key) closeActiveLightbox();
         itemsByKey.delete(item.key);
         expandedKeys.delete(item.key);
         renderList();
@@ -1093,6 +1157,136 @@ export function createScannerWorkspace(options = {}) {
     }
   }
 
+  function closeActiveLightbox() {
+    if (activeLightboxHandle && typeof activeLightboxHandle.close === 'function') {
+      try { activeLightboxHandle.close(); } catch { /* ignore */ }
+    }
+    activeLightboxHandle = null;
+    activeLightboxKey = null;
+  }
+
+  function canInspectCentering(item) {
+    if (!item || String(item.grader || '').toUpperCase() !== 'PSA') return false;
+    const d = item.details && item.details.ok ? item.details : null;
+    return Boolean(d && isPsaCertScanUrl(d.certFrontImageUrl));
+  }
+
+  function enqueueCenteringForItem(item) {
+    if (!item) return;
+    if (!canInspectCentering(item)) {
+      item.centering = { status: 'none', front: null, back: null };
+      return;
+    }
+    if (item.centering && item.centering.status === 'ready' && item.centering.front) return;
+    item.centering = {
+      status: 'pending',
+      front: (item.centering && item.centering.front) || null,
+      back: (item.centering && item.centering.back) || null,
+    };
+    if (!centeringQueue.includes(item.key)) {
+      centeringQueue.push(item.key);
+    }
+    pumpCenteringQueue();
+  }
+
+  function pumpCenteringQueue() {
+    if (closed || activeCentering >= 1 || centeringQueue.length === 0) return;
+    const key = centeringQueue.shift();
+    const item = itemsByKey.get(key);
+    if (!item || !canInspectCentering(item) || (item.centering && item.centering.status === 'ready' && item.centering.front)) {
+      pumpCenteringQueue();
+      return;
+    }
+    const frontUrl = item.details.certFrontImageUrl;
+    activeCentering++;
+    Promise.resolve()
+      .then(() => analyzeCenteringFn(frontUrl, 'front'))
+      .then((res) => {
+        const cur = itemsByKey.get(key);
+        if (!cur || closed) return;
+        // Do not overwrite user-adjusted front metrics if they opened the lightbox first
+        if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
+        if (res && res.ok) {
+          cur.centering = {
+            status: 'ready',
+            front: res,
+            back: (cur.centering && cur.centering.back) || null,
+          };
+        } else {
+          cur.centering = {
+            status: 'error',
+            front: (cur.centering && cur.centering.front) || null,
+            back: (cur.centering && cur.centering.back) || null,
+          };
+        }
+        renderList();
+        notifyItemsChange();
+      })
+      .catch(() => {
+        const cur = itemsByKey.get(key);
+        if (!cur || closed) return;
+        if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
+        cur.centering = {
+          status: 'error',
+          front: (cur.centering && cur.centering.front) || null,
+          back: (cur.centering && cur.centering.back) || null,
+        };
+        renderList();
+      })
+      .finally(() => {
+        activeCentering--;
+        if (!closed && centeringQueue.length > 0) {
+          setTimeout(pumpCenteringQueue, 16);
+        }
+      });
+  }
+
+  function openItemCenteringInspector(item, initialSide = 'front') {
+    if (closed || !canInspectCentering(item)) return null;
+    const d = item.details;
+    const key = item.key;
+    closeActiveLightbox();
+    const handle = openCenteringLightboxFn({
+      title: d.cardName || d.label || `${item.grader} #${item.cert}`,
+      cert: item.cert,
+      grader: item.grader,
+      gradeLabel: d.gradeLabel || d.grade || '',
+      frontUrl: d.certFrontImageUrl,
+      backUrl: isPsaCertScanUrl(d.certBackImageUrl) ? d.certBackImageUrl : null,
+      frontData: item.centering && item.centering.front ? item.centering.front : null,
+      backData: item.centering && item.centering.back ? item.centering.back : null,
+      initialSide,
+      analyzeUrl: analyzeCenteringFn,
+      onMetricsChange: ({ sideKey, data, lines, metrics, adjusted }) => {
+        const cur = itemsByKey.get(key);
+        if (!cur) return;
+        if (!cur.centering) cur.centering = { status: 'ready', front: null, back: null };
+        const prevSide = cur.centering[sideKey] || {};
+        cur.centering[sideKey] = {
+          ...prevSide,
+          ...(data || {}),
+          lines,
+          metrics,
+          adjusted: Boolean(adjusted),
+        };
+        if (sideKey === 'front') {
+          cur.centering.status = 'ready';
+        }
+        if (!closed) renderList();
+        notifyItemsChange();
+      },
+      onClose: () => {
+        if (activeLightboxHandle === handle) {
+          activeLightboxHandle = null;
+          activeLightboxKey = null;
+        }
+      },
+    });
+    activeLightboxHandle = handle;
+    activeLightboxKey = key;
+    return handle;
+  }
+
   function pumpLookupQueue() {
     while (!closed && activeLookups < LOOKUP_CONCURRENCY && lookupQueue.length > 0) {
       const key = lookupQueue.shift();
@@ -1107,6 +1301,7 @@ export function createScannerWorkspace(options = {}) {
           if (res && res.ok) {
             cur.status = 'loaded';
             cur.details = res;
+            enqueueCenteringForItem(cur);
           } else {
             cur.status = 'error';
             cur.details = res || { ok: false, reason: 'lookup_failed' };
@@ -1600,6 +1795,8 @@ export function createScannerWorkspace(options = {}) {
   closeWorkspaceBtn.addEventListener('click', () => close());
 
   clearBtn.addEventListener('click', () => {
+    closeActiveLightbox();
+    centeringQueue.length = 0;
     itemsByKey.clear();
     expandedKeys.clear();
     showNotice('');
@@ -1660,6 +1857,8 @@ export function createScannerWorkspace(options = {}) {
   function close() {
     if (closed) return;
     closed = true;
+    closeActiveLightbox();
+    centeringQueue.length = 0;
     videoEl.removeEventListener('loadedmetadata', syncVideoAspectRatio);
     videoEl.removeEventListener('resize', syncVideoAspectRatio);
     stage.removeEventListener('touchstart', onStageTouchStart);
@@ -1674,15 +1873,18 @@ export function createScannerWorkspace(options = {}) {
     if (onClose) onClose({ items: getOrderedItems(), investment: investmentInput.value.trim(), notes: notesInput.value.trim() });
   }
 
-  // Enqueue any initial items that haven't been looked up yet
+  // Enqueue any initial items that haven't been looked up or centered yet
   for (const item of itemsByKey.values()) {
     if (item.importable && item.status === 'loading') {
       lookupQueue.push(item.key);
+    } else if (canInspectCentering(item) && (!item.centering || item.centering.status !== 'ready')) {
+      enqueueCenteringForItem(item);
     }
   }
 
   renderList();
   if (lookupQueue.length) pumpLookupQueue();
+  if (centeringQueue.length) pumpCenteringQueue();
   if (cameraActive) startCamera();
   else renderCameraUiState();
 
