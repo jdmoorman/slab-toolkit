@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Slab Toolkit
 // @namespace    https://github.com/jdmoorman/slab-toolkit
-// @version      0.11.2
+// @version      0.12.0
 // @description  Reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.
 // @author       jdmoorman
 // @license      MIT

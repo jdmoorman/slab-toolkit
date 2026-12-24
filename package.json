@@ -1,6 +1,6 @@
 {
   "name": "slab-toolkit",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "description": "Userscript that reads graded cert numbers on eBay, shows market insights, and overlays draggable front/back centering guides on PSA cert pages.",
