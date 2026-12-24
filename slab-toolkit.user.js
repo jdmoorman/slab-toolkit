@@ -10742,11 +10742,11 @@ ${preamble}
       ["rect", { x: "6", y: "6", width: "12", height: "12", rx: "2" }]
     ], 15);
   }
-  function makeUploadIcon() {
+  function makeSaveIcon() {
     return makeIcon([
-      ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
-      ["polyline", { points: "17 8 12 3 7 8" }],
-      ["line", { x1: "12", x2: "12", y1: "3", y2: "15" }]
+      ["path", { d: "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" }],
+      ["path", { d: "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" }],
+      ["path", { d: "M7 3v4a1 1 0 0 0 1 1h7" }]
     ], 15);
   }
   function makeDownloadIcon() {
@@ -10984,7 +10984,7 @@ ${preamble}
       type: "button",
       className: "ws-btn ws-btn-primary ws-btn-save",
       disabled: true
-    }, makeUploadIcon(), "Save to Collection");
+    }, makeSaveIcon(), "Save to Collection");
     const exportBtn = el("button", {
       type: "button",
       className: "ws-btn ws-btn-export",
@@ -11244,7 +11244,7 @@ ${preamble}
       saveBtn.disabled = saving || importable.length === 0;
       clearChildren(saveBtn);
       saveBtn.append(
-        makeUploadIcon(),
+        makeSaveIcon(),
         document.createTextNode(
           saving ? "Saving…" : importable.length ? `Save ${importable.length} to Collection` : "Save to Collection"
         )
