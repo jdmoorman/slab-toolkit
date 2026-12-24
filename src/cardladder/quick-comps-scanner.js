@@ -117,9 +117,10 @@ export function mountQuickCompsScanner(opts = {}) {
     window.removeEventListener('pagehide', onPageHide);
   }
 
-  if (typeof MutationObserver === 'function' && document.body) {
+  const observeRoot = document.body || document.documentElement;
+  if (typeof MutationObserver === 'function' && observeRoot) {
     mo = new MutationObserver(() => sync());
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(observeRoot, { childList: true, subtree: true });
   }
   window.addEventListener('popstate', onRoute);
   window.addEventListener('hashchange', onRoute);

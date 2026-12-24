@@ -21,6 +21,7 @@ const CL_SCAN_BUTTON_CSS = `
 .psa-cf-cl-scan-pill:not(:last-child){margin-right:20px}
 .psa-cf-cl-scan-icon{width:38px;height:38px;padding:0;border-radius:7px}
 .psa-cf-cl-scan-icon:not(:last-child){margin-right:10px}
+@media (max-width:599px){.psa-cf-cl-scan-pill{height:32px;padding:0 8px;font-size:12px;gap:4px}.psa-cf-cl-scan-pill:not(:last-child){margin-right:12px}}
 `;
 
 export function injectCardLadderScanCss(doc = document) {
@@ -207,9 +208,10 @@ export function mountCollectionScanner(opts = {}) {
     window.removeEventListener('pagehide', onPageHide);
   }
 
-  if (typeof MutationObserver === 'function' && document.body) {
+  const observeRoot = document.body || document.documentElement;
+  if (typeof MutationObserver === 'function' && observeRoot) {
     mo = new MutationObserver(() => sync());
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(observeRoot, { childList: true, subtree: true });
   }
   window.addEventListener('popstate', onRoute);
   window.addEventListener('hashchange', onRoute);
