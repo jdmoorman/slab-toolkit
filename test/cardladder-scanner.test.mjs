@@ -385,12 +385,14 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(cameraStarts, 1);
 
     const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
-    const stopBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-stop');
-    const doneBtn = ws.shadowRoot.querySelector('.ws-controls .ws-btn-stop');
+    const stopBtns = ws.shadowRoot.querySelectorAll('.ws-btn-stop');
+    const stopBtn = stopBtns[0];
     const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
+    assert.equal(stopBtns.length, 1, 'should render only a single Stop Camera button');
+    assert.equal(ws.shadowRoot.querySelector('.ws-controls'), null, 'Photo/Video/Done controls bar should be removed');
+    assert.equal(ws.shadowRoot.querySelectorAll('input[type="file"]').length, 0, 'no file inputs should be rendered');
     assert.equal(scannerCard.hidden, false);
     assert.equal(stopBtn.hidden, false);
-    assert.equal(doneBtn.hidden, false);
     assert.equal(resumeBtn.hidden, true);
 
     // Target reticle matches LIVE_TARGET_ROI and is visible while camera is active
@@ -461,17 +463,16 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(psaRow.querySelector('.ws-row-body').hidden, false);
     assert.equal(psaRow.querySelectorAll('.ws-pop-table tbody tr').length, 3);
 
-    // Done Scanning -> stops tracks, hides Stop Camera, Done Scanning, viewfinder & reticle, shows Resume Scanning
-    doneBtn.click();
+    // Stop Camera -> stops tracks, hides Stop Camera, viewfinder & reticle, shows Resume Scanning
+    stopBtn.click();
     assert.equal(trackStopped, 1);
     assert.equal(ws.getState().cameraActive, false);
     assert.equal(scannerCard.hidden, true);
     assert.equal(stopBtn.hidden, true);
-    assert.equal(doneBtn.hidden, true);
     assert.equal(resumeBtn.hidden, false);
     assert.equal(reticleLayer.hidden, true);
 
-    // Resume Scanning -> re-expands viewfinder, shows Stop Camera, Done Scanning & reticle, hides Resume
+    // Resume Scanning -> re-expands viewfinder, shows Stop Camera & reticle, hides Resume Scanning
     resumeBtn.click();
     await Promise.resolve();
     await Promise.resolve();
@@ -479,26 +480,8 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(ws.getState().cameraActive, true);
     assert.equal(scannerCard.hidden, false);
     assert.equal(stopBtn.hidden, false);
-    assert.equal(doneBtn.hidden, false);
     assert.equal(resumeBtn.hidden, true);
     assert.equal(reticleLayer.hidden, false);
-
-    // Header Stop Camera -> also hides Stop Camera, Done Scanning, viewfinder & reticle, shows Resume Scanning
-    stopBtn.click();
-    assert.equal(trackStopped, 2);
-    assert.equal(ws.getState().cameraActive, false);
-    assert.equal(scannerCard.hidden, true);
-    assert.equal(stopBtn.hidden, true);
-    assert.equal(doneBtn.hidden, true);
-    assert.equal(resumeBtn.hidden, false);
-    assert.equal(reticleLayer.hidden, true);
-
-    // Resume again so close() verifies active stream cleanup
-    resumeBtn.click();
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(cameraStarts, 3);
-    assert.equal(ws.getState().cameraActive, true);
 
     // Remove BGS row via × button (without expanding/affecting other rows)
     const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
@@ -523,56 +506,36 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
 
     ws.close();
     assert.equal(ws.getState().closed, true);
-    assert.equal(trackStopped, 3);
+    assert.equal(trackStopped, 2);
     assert.equal(bridge.terminated, 1);
   });
 
-  it('handles Photo and Video Sweep file inputs cleanly even when camera is unavailable', async () => {
+  it('shows camera-unavailable fallback cleanly without rendering Photo/Video Sweep controls', async () => {
     env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
     const { content } = buildCardLadderShell(env.document);
-    const origCreateBitmap = globalThis.createImageBitmap;
-    globalThis.createImageBitmap = async () => ({ width: 400, height: 300, close() {} });
-
-    const scanOpts = [];
-    const bridge = makeFakeBridge(async (_src, opts) => {
-      scanOpts.push(opts);
-      return scanOpts.length === 1
-        ? { detections: [{ grader: 'PSA', cert: '87654321' }], candidateLabels: [] }
-        : { detections: [{ grader: 'CGC', cert: '4012345678' }], candidateLabels: [] };
-    });
+    const bridge = makeFakeBridge();
 
     const ws = createScannerWorkspace({
       mountContainer: content,
       bridge,
       getUserMedia: null,
       lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
-      extractVideo: async () => ({
-        ok: true,
-        width: 400,
-        height: 300,
-        frames: [{ winIdx: 0, timeSec: 0.5, hSharp: 60, src: { width: 400, height: 300 } }],
-      }),
     });
 
     try {
       assert.equal(ws.shadowRoot.querySelector('.ws-reticle-layer').hidden, true);
-      await ws.handlePhotoFile(new MockFile(['img'], 'slab.jpg', { type: 'image/jpeg' }));
-      await ws.handleVideoFile(new MockFile(['vid'], 'sweep.mov', { type: 'video/quicktime' }));
+      assert.equal(ws.shadowRoot.querySelector('.ws-video').hidden, true);
+      assert.equal(ws.shadowRoot.querySelector('.ws-fallback').hidden, false);
+      assert.equal(ws.shadowRoot.querySelectorAll('input[type="file"]').length, 0);
+      assert.equal(ws.shadowRoot.querySelectorAll('.ws-btn-stop').length, 1);
 
-      // Photo Upload & Video Sweep always scan full-frame (never pass targetRoi)
-      assert.equal(scanOpts.length, 2);
-      assert.equal(scanOpts[0].targetRoi, undefined);
-      assert.equal(scanOpts[1].targetRoi, undefined);
-
-      // Newest first: CGC from video, then PSA from photo
-      assert.deepEqual(
-        ws.getState().items.map((s) => `${s.grader}:${s.cert}`),
-        ['CGC:4012345678', 'PSA:87654321'],
-      );
+      // Stopping camera collapses the fallback card cleanly and shows Resume Scanning
+      ws.shadowRoot.querySelector('.ws-btn-stop').click();
+      assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, true);
+      assert.equal(ws.shadowRoot.querySelector('.ws-btn-stop').hidden, true);
+      assert.equal(ws.shadowRoot.querySelector('.ws-header .ws-btn-primary').hidden, false);
     } finally {
       ws.close();
-      if (origCreateBitmap === undefined) delete globalThis.createImageBitmap;
-      else globalThis.createImageBitmap = origCreateBitmap;
     }
   });
 });

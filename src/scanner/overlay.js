@@ -2,8 +2,8 @@
  * Card Ladder in-page Shadow DOM Slab Scanner Workspace.
  *
  * Mounts centered inside `<section id="content">` (keeping Card Ladder's sidebar & header
- * live), streams 4K->1080p rear camera / Photo / Video Sweep scans, enriches each slab live
- * via `httpcertlookup` -> `httpprofile`, and lets the user stop the camera to review rows,
+ * live), streams 4K->1080p rear camera scans, enriches each slab live via
+ * `httpcertlookup` -> `httpprofile`, and lets the user stop the camera to review rows,
  * inspect per-grade Pop Reports, export CSV, or save directly to their Collection.
  */
 import { el, svgEl } from '../ui/dom.js';
@@ -15,7 +15,6 @@ import {
   isValidCardLadderCert,
 } from './graders.js';
 import { LIVE_TARGET_ROI, createMultiSlabWorkerBridge, measureHorizSharpness } from './multi-slab.js';
-import { extractLuckyVideoFrames } from './video.js';
 import { SCANNER_WORKSPACE_CSS } from './overlay-styles.js';
 import { lookupCardLadderSlab } from '../cardladder/api.js';
 
@@ -71,13 +70,6 @@ function makeStopIcon() {
   return makeIcon([
     ['rect', { x: '6', y: '6', width: '12', height: '12', rx: '2' }],
   ], 15);
-}
-
-function makeVideoIcon() {
-  return makeIcon([
-    ['path', { d: 'm16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5' }],
-    ['rect', { x: '2', y: '6', width: '14', height: '12', rx: '2' }],
-  ], 16);
 }
 
 function makeUploadIcon() {
@@ -159,36 +151,6 @@ export function gradeColorTier(grade, gradeLabel = '') {
   return 'other';
 }
 
-async function decodeImageFile(file) {
-  if (typeof createImageBitmap === 'function') {
-    const bmp = await createImageBitmap(file);
-    return {
-      src: bmp,
-      w: bmp.width,
-      h: bmp.height,
-      release: () => { try { bmp.close(); } catch { /* ignore */ } },
-    };
-  }
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise((resolve, reject) => {
-      const node = new Image();
-      node.onload = () => resolve(node);
-      node.onerror = () => reject(new Error('Could not decode image'));
-      node.src = url;
-    });
-    return {
-      src: img,
-      w: img.naturalWidth || img.width,
-      h: img.naturalHeight || img.height,
-      release: () => { img.src = ''; URL.revokeObjectURL(url); },
-    };
-  } catch (err) {
-    URL.revokeObjectURL(url);
-    throw err;
-  }
-}
-
 async function acquireCameraStream(getUserMediaFn) {
   let lastErr = null;
   for (const constraints of CAMERA_CONSTRAINTS_LADDER) {
@@ -250,7 +212,6 @@ export function createScannerWorkspace(options = {}) {
   const onItemsChange = typeof options.onItemsChange === 'function' ? options.onItemsChange : null;
   const lookupSlabFn = options.lookupSlab || lookupCardLadderSlab;
   const bridge = options.bridge || createMultiSlabWorkerBridge();
-  const extractVideoFn = options.extractVideo || extractLuckyVideoFrames;
   const getUserMediaFn = options.getUserMedia !== undefined
     ? options.getUserMedia
     : (typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'
@@ -260,7 +221,6 @@ export function createScannerWorkspace(options = {}) {
   let closed = false;
   let cameraActive = options.autoStartCamera !== false;
   let saving = false;
-  let busyFile = false;
   let stream = null;
   let scanTimer = null;
   let scanInFlight = false;
@@ -357,44 +317,10 @@ export function createScannerWorkspace(options = {}) {
     { className: 'ws-fallback', hidden: true },
     makeCameraIcon(),
     el('div', { className: 'ws-fallback-title' }, 'Live camera unavailable'),
-    el('div', { className: 'ws-fallback-sub' }, 'Use Photo or Video Sweep below to scan slabs.'),
+    el('div', { className: 'ws-fallback-sub' }, 'Check browser camera permissions to scan slabs with your live camera.'),
   );
-  const progressLabel = el('div', { className: 'ws-progress-label' }, '');
-  const progressFill = el('div', { className: 'ws-progress-fill' });
-  const progressBox = el(
-    'div',
-    { className: 'ws-progress', hidden: true },
-    progressLabel,
-    el('div', { className: 'ws-progress-track' }, progressFill),
-  );
-  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox, progressBox);
-
-  const photoInput = el('input', {
-    type: 'file',
-    accept: 'image/*',
-    capture: 'environment',
-    className: 'ws-file-input',
-    'aria-label': 'Take photo or upload slab image',
-  });
-  const photoBtn = el('button', { type: 'button', className: 'ws-btn' }, makeCameraIcon(), 'Photo');
-  photoBtn.addEventListener('click', () => photoInput.click());
-
-  const videoInput = el('input', {
-    type: 'file',
-    accept: 'video/*',
-    className: 'ws-file-input',
-    'aria-label': 'Upload slab video sweep',
-  });
-  const videoBtn = el('button', { type: 'button', className: 'ws-btn' }, makeVideoIcon(), 'Video Sweep');
-  videoBtn.addEventListener('click', () => videoInput.click());
-
-  const controlsStopBtn = el('button', {
-    type: 'button',
-    className: 'ws-btn ws-btn-stop',
-  }, makeStopIcon(), 'Done Scanning');
-
-  const controls = el('div', { className: 'ws-controls' }, photoBtn, photoInput, videoBtn, videoInput, controlsStopBtn);
-  const scannerCard = el('div', { className: 'ws-scanner-card' }, stage, controls);
+  const stage = el('div', { className: 'ws-stage' }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox);
+  const scannerCard = el('div', { className: 'ws-scanner-card' }, stage);
 
   const noticeBar = el('div', { className: 'ws-notice', hidden: true, role: 'status' });
 
@@ -495,12 +421,6 @@ export function createScannerWorkspace(options = {}) {
     noticeBar.hidden = false;
   }
 
-  function setProgress(visible, label = '', pct = 0) {
-    progressBox.hidden = !visible;
-    progressLabel.textContent = label;
-    progressFill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
-  }
-
   function notifyItemsChange() {
     if (onItemsChange) onItemsChange(getOrderedItems());
   }
@@ -513,7 +433,6 @@ export function createScannerWorkspace(options = {}) {
   function renderCameraUiState() {
     scannerCard.hidden = !cameraActive;
     stopCameraBtn.hidden = !cameraActive;
-    controlsStopBtn.hidden = !cameraActive;
     resumeCameraBtn.hidden = cameraActive;
     statusPill.textContent = cameraActive
       ? 'Camera Live'
@@ -717,7 +636,7 @@ export function createScannerWorkspace(options = {}) {
         el(
           'div',
           { className: 'ws-empty' },
-          'Point your camera at graded slabs, snap a photo, or upload a video sweep. Each card appears here with live Card Ladder values and Pop Report grades.',
+          'Point your camera at graded slabs. Each card appears here with live Card Ladder values and Pop Report grades.',
         ),
       );
       return;
@@ -996,100 +915,8 @@ export function createScannerWorkspace(options = {}) {
     return addedCount;
   }
 
-  async function handlePhotoFile(file) {
-    if (!file || closed || busyFile) return;
-    busyFile = true;
-    showNotice('');
-    setProgress(true, 'Scanning photo…', 35);
-    let photo = null;
-    try {
-      photo = await decodeImageFile(file);
-      const res = await bridge.scan(photo.src, {
-        allowed: allowedGraders,
-        thorough: true,
-        scanLabels: true,
-        detectLabels: true,
-      });
-      if (closed) return;
-      const added = addDetections(res.detections, res.candidateLabels, photo.w, photo.h);
-      if (closed) return;
-      if (!res.detections.length) {
-        showNotice('No readable slab barcodes found in that photo. Try a sharper angle or closer crop.', 'warn');
-      } else if (added === 0) {
-        setHint('All slabs in photo already in list', 'ok');
-      }
-    } catch (err) {
-      if (!closed) showNotice(`Photo scan failed: ${(err && err.message) || String(err)}`, 'error');
-    } finally {
-      if (photo) photo.release();
-      busyFile = false;
-      if (!closed) setProgress(false);
-      photoInput.value = '';
-    }
-  }
-
-  async function handleVideoFile(file) {
-    if (!file || closed || busyFile) return;
-    busyFile = true;
-    showNotice('');
-    setProgress(true, 'Selecting sharpest frames from video…', 8);
-    try {
-      const extracted = await extractVideoFn(file, {
-        isCancelled: () => closed,
-        onProgress: (p) => {
-          if (closed) return;
-          const frac = p.total > 0 ? p.current / p.total : (p.durationSec > 0 ? p.timeSec / p.durationSec : 0.25);
-          setProgress(true, `Analyzing video (${p.selectedCount} sharp frames)…`, 8 + frac * 42);
-        },
-      });
-      if (closed) return;
-      if (!extracted || !extracted.ok || !extracted.frames || !extracted.frames.length) {
-        showNotice('Could not extract usable frames from that video.', 'warn');
-        return;
-      }
-
-      let totalFound = 0;
-      for (let i = 0; i < extracted.frames.length; i++) {
-        if (closed) return;
-        const f = extracted.frames[i];
-        setProgress(
-          true,
-          `Scanning sharp frame ${i + 1} / ${extracted.frames.length}…`,
-          50 + ((i + 1) / extracted.frames.length) * 50,
-        );
-        let frameObj = null;
-        try {
-          frameObj = f.src
-            ? { src: f.src, w: f.src.width || extracted.width, h: f.src.height || extracted.height, release: () => {} }
-            : await decodeImageFile(f.blob);
-          const res = await bridge.scan(frameObj.src, {
-            allowed: allowedGraders,
-            thorough: false,
-            scanLabels: (f.hSharp || 0) >= 30,
-            detectLabels: true,
-          });
-          if (closed) return;
-          totalFound += res.detections.length;
-          addDetections(res.detections, res.candidateLabels, frameObj.w, frameObj.h);
-          if (closed) return;
-        } finally {
-          if (frameObj) frameObj.release();
-        }
-      }
-      if (!closed && totalFound === 0) {
-        showNotice('No readable slab barcodes found in that video sweep. Pan slower and hold steady over labels.', 'warn');
-      }
-    } catch (err) {
-      if (!closed) showNotice(`Video sweep failed: ${(err && err.message) || String(err)}`, 'error');
-    } finally {
-      busyFile = false;
-      if (!closed) setProgress(false);
-      videoInput.value = '';
-    }
-  }
-
   async function tickLiveCamera() {
-    if (closed || !cameraActive || !stream || scanInFlight || busyFile) return;
+    if (closed || !cameraActive || !stream || scanInFlight) return;
     const vw = videoEl.videoWidth;
     const vh = videoEl.videoHeight;
     if (!vw || !vh) return;
@@ -1207,7 +1034,7 @@ export function createScannerWorkspace(options = {}) {
       videoEl.hidden = true;
       fallbackBox.hidden = false;
       reticleLayer.hidden = true;
-      setHint('Use Photo or Video Sweep below', 'warn');
+      setHint('Camera unavailable', 'warn');
       return;
     }
     try {
@@ -1234,7 +1061,7 @@ export function createScannerWorkspace(options = {}) {
       videoEl.hidden = true;
       fallbackBox.hidden = false;
       reticleLayer.hidden = true;
-      setHint('Camera unavailable — use Photo or Video below', 'warn');
+      setHint('Camera unavailable', 'warn');
     }
   }
 
@@ -1249,17 +1076,7 @@ export function createScannerWorkspace(options = {}) {
     };
   }
 
-  photoInput.addEventListener('change', () => {
-    const file = photoInput.files && photoInput.files[0];
-    if (file) handlePhotoFile(file);
-  });
-  videoInput.addEventListener('change', () => {
-    const file = videoInput.files && videoInput.files[0];
-    if (file) handleVideoFile(file);
-  });
-
   stopCameraBtn.addEventListener('click', () => stopCamera());
-  controlsStopBtn.addEventListener('click', () => stopCamera());
   resumeCameraBtn.addEventListener('click', () => startCamera());
   closeWorkspaceBtn.addEventListener('click', () => close());
 
@@ -1350,8 +1167,6 @@ export function createScannerWorkspace(options = {}) {
     startCamera,
     resumeScanning: startCamera,
     addDetections,
-    handlePhotoFile,
-    handleVideoFile,
     setTheme,
     showNotice,
     getState: () => ({

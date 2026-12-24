@@ -9229,730 +9229,6 @@ ${preamble}
     };
   }
 
-  // src/scanner/video.js
-  function fourcc(u8, off) {
-    return String.fromCharCode(u8[off], u8[off + 1], u8[off + 2], u8[off + 3]);
-  }
-  function hex2(n) {
-    return (n & 255).toString(16).padStart(2, "0").toUpperCase();
-  }
-  function bitReverse32(v) {
-    let r = 0;
-    for (let i = 0; i < 32; i++) {
-      r = r << 1 | v >>> i & 1;
-    }
-    return r >>> 0;
-  }
-  function readBoxes(dv, u8, start2, end) {
-    const out = [];
-    let pos = start2;
-    while (pos + 8 <= end) {
-      let size = dv.getUint32(pos, false);
-      const type = fourcc(u8, pos + 4);
-      let hdr = 8;
-      if (size === 1) {
-        if (pos + 16 > end) break;
-        const hi = dv.getUint32(pos + 8, false);
-        const lo = dv.getUint32(pos + 12, false);
-        size = hi * 4294967296 + lo;
-        hdr = 16;
-      } else if (size === 0) {
-        size = end - pos;
-      }
-      if (size < hdr || pos + size > end) break;
-      out.push({ type, start: pos, dataStart: pos + hdr, end: pos + size });
-      pos += size;
-    }
-    return out;
-  }
-  function findBox(boxes, type) {
-    return boxes.find((b) => b.type === type) || null;
-  }
-  function buildHevcCodec(format, hvcc) {
-    if (!hvcc || hvcc.length < 13) return `${format}.1.6.L120.90`;
-    const b1 = hvcc[1];
-    const space = ["", "A", "B", "C"][b1 >> 6 & 3];
-    const tier = b1 & 32 ? "H" : "L";
-    const profileIdc = b1 & 31;
-    const compatRaw = (hvcc[2] << 24 | hvcc[3] << 16 | hvcc[4] << 8 | hvcc[5]) >>> 0;
-    const compatRev = bitReverse32(compatRaw).toString(16).toUpperCase();
-    const levelIdc = hvcc[12];
-    const constraints = [];
-    for (let i = 6; i < 12; i++) constraints.push(hvcc[i]);
-    while (constraints.length > 1 && constraints[constraints.length - 1] === 0) constraints.pop();
-    const constrStr = constraints.map((c) => c.toString(16).toUpperCase()).join(".");
-    return `${format}.${space}${profileIdc}.${compatRev}.${tier}${levelIdc}.${constrStr}`;
-  }
-  function buildAvcCodec(format, avcc) {
-    if (!avcc || avcc.length < 4) return `${format}.640028`;
-    return `${format}.${hex2(avcc[1])}${hex2(avcc[2])}${hex2(avcc[3])}`;
-  }
-  function parseTkhdRotation(dv, box) {
-    if (!dv || !box || box.dataStart + 4 > box.end) return 0;
-    const version = dv.getUint8(box.dataStart);
-    const matrixOff = box.dataStart + 4 + (version === 1 ? 32 : 20) + 16;
-    if (matrixOff + 36 > box.end) return 0;
-    const a = dv.getInt32(matrixOff, false) / 65536;
-    const b = dv.getInt32(matrixOff + 4, false) / 65536;
-    if (a === 0 && b === 0) return 0;
-    const deg = Math.round(Math.atan2(b, a) * 180 / Math.PI);
-    return (deg % 360 + 360) % 360;
-  }
-  function demuxMp4(input) {
-    if (!input) return null;
-    let u8;
-    let dv;
-    if (input instanceof ArrayBuffer) {
-      if (input.byteLength < 8) return null;
-      u8 = new Uint8Array(input);
-      dv = new DataView(input);
-    } else if (ArrayBuffer.isView(input) && input.byteLength >= 8) {
-      u8 = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-      dv = new DataView(input.buffer, input.byteOffset, input.byteLength);
-    } else {
-      return null;
-    }
-    const top = readBoxes(dv, u8, 0, u8.length);
-    const moov = findBox(top, "moov");
-    if (!moov) return null;
-    const moovChildren = readBoxes(dv, u8, moov.dataStart, moov.end);
-    for (const trak of moovChildren) {
-      if (trak.type !== "trak") continue;
-      const trakChildren = readBoxes(dv, u8, trak.dataStart, trak.end);
-      const tkhd = findBox(trakChildren, "tkhd");
-      const mdia = findBox(trakChildren, "mdia");
-      if (!mdia) continue;
-      const mdiaChildren = readBoxes(dv, u8, mdia.dataStart, mdia.end);
-      const hdlr = findBox(mdiaChildren, "hdlr");
-      if (!hdlr || hdlr.dataStart + 12 > hdlr.end) continue;
-      if (fourcc(u8, hdlr.dataStart + 8) !== "vide") continue;
-      const mdhd = findBox(mdiaChildren, "mdhd");
-      const minf = findBox(mdiaChildren, "minf");
-      if (!mdhd || !minf || mdhd.dataStart + 1 > mdhd.end) continue;
-      const mdhdVer = dv.getUint8(mdhd.dataStart);
-      const minMdhdBytes = mdhdVer === 1 ? 32 : 20;
-      if (mdhd.dataStart + minMdhdBytes > mdhd.end) continue;
-      const timescale = dv.getUint32(mdhd.dataStart + 4 + (mdhdVer === 1 ? 16 : 8), false) || 3e4;
-      const mdhdDur = mdhdVer === 1 ? dv.getUint32(mdhd.dataStart + 24, false) * 4294967296 + dv.getUint32(mdhd.dataStart + 28, false) : dv.getUint32(mdhd.dataStart + 16, false);
-      const minfChildren = readBoxes(dv, u8, minf.dataStart, minf.end);
-      const stbl = findBox(minfChildren, "stbl");
-      if (!stbl) continue;
-      const stblChildren = readBoxes(dv, u8, stbl.dataStart, stbl.end);
-      const stsd = findBox(stblChildren, "stsd");
-      const stts = findBox(stblChildren, "stts");
-      const ctts = findBox(stblChildren, "ctts");
-      const stss = findBox(stblChildren, "stss");
-      const stsc = findBox(stblChildren, "stsc");
-      const stsz = findBox(stblChildren, "stsz");
-      const stco = findBox(stblChildren, "stco");
-      const co64 = findBox(stblChildren, "co64");
-      if (!stsd || !stts || !stsc || !stsz || !stco && !co64) continue;
-      const entryOff = stsd.dataStart + 8;
-      if (entryOff + 86 > stsd.end) continue;
-      const entrySize = dv.getUint32(entryOff, false);
-      const format = fourcc(u8, entryOff + 4);
-      const codedWidth = dv.getUint16(entryOff + 8 + 24, false);
-      const codedHeight = dv.getUint16(entryOff + 8 + 26, false);
-      const entryEnd = Math.min(stsd.end, entryOff + entrySize);
-      const entryChildren = readBoxes(dv, u8, entryOff + 86, entryEnd);
-      let codec = null;
-      let description = null;
-      if (format === "hvc1" || format === "hev1") {
-        const hvccBox = findBox(entryChildren, "hvcC");
-        if (!hvccBox) continue;
-        description = u8.slice(hvccBox.dataStart, hvccBox.end);
-        codec = buildHevcCodec(format, description);
-      } else if (format === "avc1" || format === "avc3") {
-        const avccBox = findBox(entryChildren, "avcC");
-        if (!avccBox) continue;
-        description = u8.slice(avccBox.dataStart, avccBox.end);
-        codec = buildAvcCodec(format, description);
-      } else {
-        continue;
-      }
-      if (stsz.dataStart + 12 > stsz.end) continue;
-      const uniformSize = dv.getUint32(stsz.dataStart + 4, false);
-      const sampleCount = dv.getUint32(stsz.dataStart + 8, false);
-      if (!sampleCount || sampleCount > 5e4) continue;
-      const sizes = new Uint32Array(sampleCount);
-      if (uniformSize > 0) {
-        sizes.fill(uniformSize);
-      } else {
-        if (stsz.dataStart + 12 + sampleCount * 4 > stsz.end) continue;
-        for (let i = 0; i < sampleCount; i++) {
-          sizes[i] = dv.getUint32(stsz.dataStart + 12 + i * 4, false);
-        }
-      }
-      const chunkOffsets = [];
-      if (stco) {
-        if (stco.dataStart + 8 > stco.end) continue;
-        const n = dv.getUint32(stco.dataStart + 4, false);
-        if (stco.dataStart + 8 + n * 4 > stco.end) continue;
-        for (let i = 0; i < n; i++) chunkOffsets.push(dv.getUint32(stco.dataStart + 8 + i * 4, false));
-      } else if (co64) {
-        if (co64.dataStart + 8 > co64.end) continue;
-        const n = dv.getUint32(co64.dataStart + 4, false);
-        if (co64.dataStart + 8 + n * 8 > co64.end) continue;
-        for (let i = 0; i < n; i++) {
-          const hi = dv.getUint32(co64.dataStart + 8 + i * 8, false);
-          const lo = dv.getUint32(co64.dataStart + 12 + i * 8, false);
-          chunkOffsets.push(hi * 4294967296 + lo);
-        }
-      }
-      if (stsc.dataStart + 8 > stsc.end) continue;
-      const stscCount = dv.getUint32(stsc.dataStart + 4, false);
-      if (!stscCount || stsc.dataStart + 8 + stscCount * 12 > stsc.end) continue;
-      const stscEntries = [];
-      for (let i = 0; i < stscCount; i++) {
-        stscEntries.push({
-          firstChunk: dv.getUint32(stsc.dataStart + 8 + i * 12, false),
-          samplesPerChunk: dv.getUint32(stsc.dataStart + 12 + i * 12, false)
-        });
-      }
-      const offsets = new Float64Array(sampleCount);
-      let sIdx = 0;
-      for (let c = 0; c < chunkOffsets.length && sIdx < sampleCount; c++) {
-        const chunkNum = c + 1;
-        let spc = stscEntries[0].samplesPerChunk;
-        for (let e = 0; e < stscEntries.length; e++) {
-          if (stscEntries[e].firstChunk <= chunkNum) spc = stscEntries[e].samplesPerChunk;
-          else break;
-        }
-        let off = chunkOffsets[c];
-        for (let k = 0; k < spc && sIdx < sampleCount; k++) {
-          offsets[sIdx] = off;
-          off += sizes[sIdx];
-          sIdx++;
-        }
-      }
-      if (stts.dataStart + 8 > stts.end) continue;
-      const sttsCount = dv.getUint32(stts.dataStart + 4, false);
-      if (stts.dataStart + 8 + sttsCount * 8 > stts.end) continue;
-      const dts = new Float64Array(sampleCount);
-      const durs = new Uint32Array(sampleCount);
-      let curDts = 0;
-      let idx = 0;
-      for (let i = 0; i < sttsCount && idx < sampleCount; i++) {
-        const cnt = dv.getUint32(stts.dataStart + 8 + i * 8, false);
-        const delta = dv.getUint32(stts.dataStart + 12 + i * 8, false);
-        for (let k = 0; k < cnt && idx < sampleCount; k++) {
-          dts[idx] = curDts;
-          durs[idx] = delta;
-          curDts += delta;
-          idx++;
-        }
-      }
-      const pts = new Float64Array(sampleCount);
-      pts.set(dts);
-      if (ctts && ctts.dataStart + 8 <= ctts.end) {
-        const cttsCount = dv.getUint32(ctts.dataStart + 4, false);
-        if (ctts.dataStart + 8 + cttsCount * 8 <= ctts.end) {
-          let ci = 0;
-          for (let i = 0; i < cttsCount && ci < sampleCount; i++) {
-            const cnt = dv.getUint32(ctts.dataStart + 8 + i * 8, false);
-            const off = dv.getInt32(ctts.dataStart + 12 + i * 8, false);
-            for (let k = 0; k < cnt && ci < sampleCount; k++) {
-              pts[ci] = dts[ci] + off;
-              ci++;
-            }
-          }
-        }
-      }
-      let minPts = pts[0] || 0;
-      for (let i = 1; i < sampleCount; i++) if (pts[i] < minPts) minPts = pts[i];
-      const keySet = /* @__PURE__ */ new Set();
-      if (stss && stss.dataStart + 8 <= stss.end) {
-        const n = dv.getUint32(stss.dataStart + 4, false);
-        const safeN = Math.min(n, Math.floor((stss.end - (stss.dataStart + 8)) / 4));
-        for (let i = 0; i < safeN; i++) keySet.add(dv.getUint32(stss.dataStart + 8 + i * 4, false) - 1);
-      } else {
-        for (let i = 0; i < sampleCount; i++) keySet.add(i);
-      }
-      const samples = new Array(sampleCount);
-      for (let i = 0; i < sampleCount; i++) {
-        samples[i] = {
-          offset: offsets[i],
-          size: sizes[i],
-          isKey: keySet.has(i),
-          timestampUs: Math.round((pts[i] - minPts) / timescale * 1e6),
-          durationUs: Math.round(durs[i] / timescale * 1e6)
-        };
-      }
-      const rotation = tkhd ? parseTkhdRotation(dv, tkhd) : 0;
-      const swap = rotation === 90 || rotation === 270;
-      const width = swap ? codedHeight : codedWidth;
-      const height = swap ? codedWidth : codedHeight;
-      const durationSec = mdhdDur > 0 ? mdhdDur / timescale : curDts / timescale;
-      return {
-        codec,
-        description,
-        codedWidth,
-        codedHeight,
-        width,
-        height,
-        rotation,
-        durationSec,
-        samples,
-        u8
-      };
-    }
-    return null;
-  }
-  function drawRotatedFrame(ctx, frame, dstW, dstH, rotation) {
-    if (!rotation) {
-      ctx.drawImage(frame, 0, 0, dstW, dstH);
-      return;
-    }
-    ctx.save();
-    if (rotation === 90) {
-      ctx.translate(dstW, 0);
-      ctx.rotate(Math.PI * 0.5);
-      ctx.drawImage(frame, 0, 0, dstH, dstW);
-    } else if (rotation === 180) {
-      ctx.translate(dstW, dstH);
-      ctx.rotate(Math.PI);
-      ctx.drawImage(frame, 0, 0, dstW, dstH);
-    } else if (rotation === 270) {
-      ctx.translate(0, dstH);
-      ctx.rotate(-Math.PI * 0.5);
-      ctx.drawImage(frame, 0, 0, dstH, dstW);
-    } else {
-      ctx.drawImage(frame, 0, 0, dstW, dstH);
-    }
-    ctx.restore();
-  }
-  async function decodeVideoWithWebCodecs(file, { onMeta, onFrame, isCancelled } = {}) {
-    const VideoDecoderCtor = globalThis.VideoDecoder;
-    const EncodedVideoChunkCtor = globalThis.EncodedVideoChunk;
-    if (typeof VideoDecoderCtor !== "function" || typeof EncodedVideoChunkCtor !== "function") {
-      return { ok: false, reason: "WebCodecs unavailable" };
-    }
-    let buffer;
-    try {
-      buffer = await file.arrayBuffer();
-    } catch (e) {
-      return { ok: false, reason: `read failed: ${e.message}` };
-    }
-    const track = demuxMp4(buffer);
-    if (!track || !track.samples.length) {
-      return { ok: false, reason: "Not a supported MP4/MOV track" };
-    }
-    const baseConfig = {
-      codec: track.codec,
-      codedWidth: track.codedWidth,
-      codedHeight: track.codedHeight,
-      description: track.description
-    };
-    let supportedConfig = null;
-    for (const hw of ["prefer-hardware", "no-preference"]) {
-      try {
-        const res = await VideoDecoderCtor.isConfigSupported({ ...baseConfig, hardwareAcceleration: hw });
-        if (res && res.supported) {
-          supportedConfig = res.config;
-          break;
-        }
-      } catch {
-      }
-    }
-    if (!supportedConfig) {
-      return { ok: false, reason: `Codec ${track.codec} not supported by VideoDecoder` };
-    }
-    if (onMeta) {
-      onMeta({
-        width: track.width,
-        height: track.height,
-        durationSec: track.durationSec,
-        totalSamples: track.samples.length,
-        codec: track.codec
-      });
-    }
-    let decodeErr = null;
-    let decodedCount = 0;
-    const totalSamples = track.samples.length;
-    const decoder = new VideoDecoderCtor({
-      output(frame) {
-        try {
-          if (isCancelled && isCancelled()) {
-            frame.close();
-            return;
-          }
-          const tSec = Math.max(0, (frame.timestamp || 0) / 1e6);
-          const idx = decodedCount++;
-          const drawFn = (ctx, w, h) => drawRotatedFrame(ctx, frame, w, h, track.rotation);
-          if (onFrame) onFrame(tSec, drawFn, idx, totalSamples);
-        } catch (err) {
-          decodeErr = decodeErr || err;
-        } finally {
-          try {
-            frame.close();
-          } catch {
-          }
-        }
-      },
-      error(err) {
-        decodeErr = decodeErr || err;
-      }
-    });
-    try {
-      decoder.configure(supportedConfig);
-      for (let i = 0; i < totalSamples; i++) {
-        if (decodeErr || isCancelled && isCancelled()) break;
-        const s = track.samples[i];
-        if (s.offset + s.size > track.u8.length) continue;
-        if (i === 0 && !s.isKey) continue;
-        while (decoder.decodeQueueSize >= 8 && !decodeErr && !(isCancelled && isCancelled())) {
-          await sleep(1);
-        }
-        if (decodeErr || isCancelled && isCancelled()) break;
-        const data = track.u8.subarray(s.offset, s.offset + s.size);
-        decoder.decode(new EncodedVideoChunkCtor({
-          type: s.isKey ? "key" : "delta",
-          timestamp: s.timestampUs,
-          duration: s.durationUs,
-          data
-        }));
-        if ((i & 15) === 15) await sleep(0);
-      }
-      if (!decodeErr && !(isCancelled && isCancelled())) {
-        await decoder.flush();
-      }
-    } catch (e) {
-      decodeErr = decodeErr || e;
-    } finally {
-      try {
-        decoder.close();
-      } catch {
-      }
-    }
-    if (decodeErr || decodedCount < 4) {
-      return { ok: false, reason: decodeErr ? decodeErr.message : "Too few frames decoded" };
-    }
-    return {
-      ok: true,
-      decodedCount,
-      width: track.width,
-      height: track.height,
-      durationSec: track.durationSec,
-      codec: track.codec
-    };
-  }
-  function computeLuckyWindowPlan(durationSec, opts = {}) {
-    const dur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 1;
-    const minWindows = opts.minWindows || 8;
-    const maxWindows = opts.maxWindows || 44;
-    const targetWindowSec = opts.targetWindowSec || 0.42;
-    const winCount = Math.max(minWindows, Math.min(maxWindows, Math.round(dur / targetWindowSec)));
-    const winSec = dur / winCount;
-    return { winCount, winSec, durationSec: dur };
-  }
-  function createLuckyFrameSelector(durationSec, opts = {}) {
-    const plan = computeLuckyWindowPlan(durationSec, opts);
-    const upgradeRatio = opts.upgradeRatio || 1.05;
-    const windows = /* @__PURE__ */ new Map();
-    function consider(timeSec, hSharp, extra = {}) {
-      const t = Math.max(0, Number(timeSec) || 0);
-      const wIdx = Math.max(0, Math.min(plan.winCount - 1, Math.floor(t / plan.winSec)));
-      const prev = windows.get(wIdx);
-      if (prev && hSharp <= prev.hSharp * upgradeRatio) {
-        return { upgraded: false, winIdx: wIdx, replaced: null, entry: prev };
-      }
-      if (prev) prev.cancelled = true;
-      const entry = { winIdx: wIdx, timeSec: t, hSharp, cancelled: false, ...extra };
-      windows.set(wIdx, entry);
-      return { upgraded: true, winIdx: wIdx, replaced: prev || null, entry };
-    }
-    function selectCrispWindows({ minKeep = 10, sharpFloor = 35, requireBlob = false } = {}) {
-      const allWins = [...windows.values()].filter((w) => !w.cancelled && (!requireBlob || Boolean(w.blob)));
-      if (!allWins.length) return [];
-      const sharpRank = [...allWins].sort((a, b) => b.hSharp - a.hSharp);
-      const anchor = sharpRank[Math.min(sharpRank.length - 1, Math.max(0, minKeep - 1))];
-      const minKeepSharp = anchor ? Math.min(sharpFloor, anchor.hSharp) : 0;
-      return allWins.filter((w) => w.hSharp >= minKeepSharp).sort((a, b) => a.timeSec - b.timeSec);
-    }
-    return {
-      plan,
-      windows,
-      consider,
-      selectCrispWindows,
-      size: () => windows.size,
-      clear: () => {
-        for (const w of windows.values()) w.cancelled = true;
-        windows.clear();
-      }
-    };
-  }
-  function seekVideo(video, timeSec, timeoutMs = 8e3) {
-    return new Promise((resolve, reject) => {
-      const target = Math.max(0, Math.min(Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.02) : timeSec, timeSec));
-      let done = false;
-      const finish = (err) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        video.removeEventListener("seeked", onSeeked);
-        video.removeEventListener("error", onError);
-        if (err) reject(err);
-        else resolve();
-      };
-      const onSeeked = () => finish(null);
-      const onError = () => finish(new Error("Video seek failed"));
-      const timer = setTimeout(() => finish(null), timeoutMs);
-      video.addEventListener("seeked", onSeeked, { once: true });
-      video.addEventListener("error", onError, { once: true });
-      try {
-        video.currentTime = target;
-      } catch (e) {
-        finish(e);
-      }
-    });
-  }
-  async function extractLuckyVideoFrames(file, opts = {}) {
-    const isCancelled = opts.isCancelled || (() => false);
-    const onMeta = opts.onMeta || null;
-    const onProgress = opts.onProgress || null;
-    const jpegQuality = opts.jpegQuality || 0.95;
-    let blobUrl = null;
-    let video = null;
-    let sharpCanvas = null;
-    let sharpCtx = null;
-    let sharpW = 0;
-    let sharpH = 0;
-    let origW = 0;
-    let origH = 0;
-    let dur = 0;
-    let selector = null;
-    const pendingEncodes = [];
-    const initPipeline = (w, h, durationSec) => {
-      origW = w;
-      origH = h;
-      dur = durationSec;
-      selector = createLuckyFrameSelector(dur, opts);
-      sharpW = Math.max(240, Math.round(origW * 0.5));
-      sharpH = Math.min(240, origH);
-      sharpCanvas = document.createElement("canvas");
-      sharpCanvas.width = sharpW;
-      sharpCanvas.height = sharpH;
-      sharpCtx = sharpCanvas.getContext("2d", { willReadFrequently: true });
-      if (onMeta) onMeta({ width: origW, height: origH, durationSec: dur, winCount: selector.plan.winCount });
-    };
-    const probeHorizSharpness = (drawFn) => {
-      drawFn(sharpCtx, sharpW, sharpH);
-      return measureHorizSharpness(sharpCtx.getImageData(0, 0, sharpW, sharpH)).global;
-    };
-    const considerWindowFrame = (tSec, drawFn, hSharp) => {
-      const res = selector.consider(tSec, hSharp, { blob: null });
-      if (!res.upgraded) return false;
-      if (res.replaced) res.replaced.blob = null;
-      const entry = res.entry;
-      const snap = document.createElement("canvas");
-      snap.width = origW;
-      snap.height = origH;
-      drawFn(snap.getContext("2d"), origW, origH);
-      const p = new Promise((resolve) => {
-        snap.toBlob((blob) => {
-          if (blob && !entry.cancelled) entry.blob = blob;
-          snap.width = 0;
-          snap.height = 0;
-          resolve();
-        }, "image/jpeg", jpegQuality);
-      });
-      pendingEncodes.push(p);
-      return true;
-    };
-    try {
-      let backend = "";
-      if (typeof globalThis.VideoDecoder === "function") {
-        let lastPreviewIdx = -10;
-        const wcRes = await decodeVideoWithWebCodecs(file, {
-          onMeta: ({ width, height, durationSec }) => initPipeline(width, height, durationSec),
-          onFrame: (tSec, drawFn, idx, totalSamples) => {
-            const hSharp = probeHorizSharpness(drawFn);
-            const upgraded = considerWindowFrame(tSec, drawFn, hSharp);
-            if (onProgress && (upgraded || idx - lastPreviewIdx >= 15)) {
-              lastPreviewIdx = idx;
-              onProgress({
-                phase: "webcodecs",
-                current: idx + 1,
-                total: totalSamples,
-                timeSec: tSec,
-                durationSec: dur,
-                selectedCount: selector.size(),
-                drawPreview: drawFn
-              });
-            }
-          },
-          isCancelled
-        });
-        if (wcRes && wcRes.ok) {
-          backend = `WebCodecs (${wcRes.decodedCount} frames)`;
-        } else {
-          if (selector) selector.clear();
-          pendingEncodes.length = 0;
-        }
-      }
-      if (isCancelled()) return { ok: false, cancelled: true, frames: [] };
-      if (!backend) {
-        blobUrl = URL.createObjectURL(file);
-        video = document.createElement("video");
-        video.muted = true;
-        video.playsInline = true;
-        video.preload = "auto";
-        video.style.width = "2px";
-        video.style.height = "2px";
-        if (opts.stageElement) opts.stageElement.append(video);
-        video.src = blobUrl;
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("Video load timed out")), 2e4);
-          video.onloadedmetadata = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          video.onerror = () => {
-            clearTimeout(timer);
-            reject(new Error("Browser could not decode this video format"));
-          };
-        });
-        await seekVideo(video, 0.05);
-        if (!video.videoWidth || !video.videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) {
-          throw new Error("Invalid video dimensions or duration");
-        }
-        initPipeline(video.videoWidth, video.videoHeight, video.duration);
-        const drawVideo = (ctx, w, h) => ctx.drawImage(video, 0, 0, w, h);
-        let usedSequential = false;
-        if (typeof video.requestVideoFrameCallback === "function") {
-          try {
-            considerWindowFrame(0.05, drawVideo, probeHorizSharpness(drawVideo));
-            try {
-              video.playbackRate = 2.5;
-            } catch {
-              try {
-                video.playbackRate = 2;
-              } catch {
-              }
-            }
-            await video.play();
-            const seqOk = await new Promise((resolve) => {
-              let scored = 1;
-              let finished = false;
-              const done = (ok) => {
-                if (finished) return;
-                finished = true;
-                clearTimeout(stallTimer);
-                clearTimeout(guardTimer);
-                try {
-                  video.pause();
-                } catch {
-                }
-                resolve(ok);
-              };
-              video.addEventListener("ended", () => done(scored >= 4), { once: true });
-              let stallTimer = setTimeout(() => done(false), 1500);
-              const guardTimer = setTimeout(() => done(scored >= 4), Math.max(15e3, dur * 1200));
-              const onFrame = (_now, meta) => {
-                if (finished || isCancelled()) {
-                  done(false);
-                  return;
-                }
-                clearTimeout(stallTimer);
-                stallTimer = setTimeout(() => done(scored >= 4), 2500);
-                try {
-                  const t = meta.mediaTime;
-                  scored++;
-                  const hSharp = probeHorizSharpness(drawVideo);
-                  const upgraded = considerWindowFrame(t, drawVideo, hSharp);
-                  if (onProgress && (upgraded || (scored & 7) === 0)) {
-                    onProgress({
-                      phase: "streaming",
-                      current: scored,
-                      total: 0,
-                      timeSec: t,
-                      durationSec: dur,
-                      selectedCount: selector.size(),
-                      drawPreview: drawVideo
-                    });
-                  }
-                  if (video.ended || t >= dur - 0.04) done(scored >= 4);
-                  else video.requestVideoFrameCallback(onFrame);
-                } catch {
-                  done(false);
-                }
-              };
-              video.requestVideoFrameCallback(onFrame);
-            });
-            usedSequential = seqOk;
-            if (seqOk) backend = "Streaming";
-          } catch {
-            usedSequential = false;
-          }
-        }
-        if (!usedSequential && !isCancelled()) {
-          const targetFrames = Math.max(10, Math.min(40, Math.round(dur * 2.2)));
-          for (let i = 0; i < targetFrames; i++) {
-            if (isCancelled()) return { ok: false, cancelled: true, frames: [] };
-            const t = targetFrames === 1 ? 0.05 : 0.05 + (dur - 0.1) * i / (targetFrames - 1);
-            await seekVideo(video, t);
-            const hSharp = probeHorizSharpness(drawVideo);
-            considerWindowFrame(t, drawVideo, hSharp);
-            if (onProgress) {
-              onProgress({
-                phase: "seek",
-                current: i + 1,
-                total: targetFrames,
-                timeSec: t,
-                durationSec: dur,
-                selectedCount: selector.size(),
-                drawPreview: drawVideo
-              });
-            }
-            await sleep(0);
-          }
-          backend = "Seek fallback";
-        }
-      }
-      await Promise.all(pendingEncodes);
-      if (isCancelled()) return { ok: false, cancelled: true, frames: [] };
-      const frames = selector ? selector.selectCrispWindows({
-        minKeep: opts.minKeep || 10,
-        sharpFloor: opts.sharpFloor || 35,
-        requireBlob: true
-      }) : [];
-      return {
-        ok: true,
-        backend,
-        width: origW,
-        height: origH,
-        durationSec: dur,
-        frames
-      };
-    } finally {
-      if (sharpCanvas) {
-        sharpCanvas.width = 0;
-        sharpCanvas.height = 0;
-      }
-      if (video) {
-        try {
-          video.pause();
-        } catch {
-        }
-        try {
-          video.removeAttribute("src");
-          video.load();
-        } catch {
-        }
-        try {
-          video.remove();
-        } catch {
-        }
-      }
-      if (blobUrl) {
-        try {
-          URL.revokeObjectURL(blobUrl);
-        } catch {
-        }
-      }
-    }
-  }
-
   // src/scanner/overlay-styles.js
   var SCANNER_WORKSPACE_CSS = `
 :host {
@@ -10235,51 +9511,6 @@ ${preamble}
 .ws-fallback-sub {
   font-size: 12.5px;
   line-height: 1.45;
-}
-.ws-progress {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 12px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(11, 14, 20, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-}
-.ws-progress[hidden] {
-  display: none;
-}
-.ws-progress-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #e6edf3;
-  margin-bottom: 5px;
-}
-.ws-progress-track {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-}
-.ws-progress-fill {
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background: var(--ws-accent);
-  transition: width 0.12s ease;
-}
-.ws-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 11px 14px;
-  border-top: 1px solid var(--ws-border);
-  background: var(--ws-card);
-  flex-wrap: wrap;
-}
-.ws-file-input {
-  display: none;
 }
 .ws-notice {
   padding: 9px 14px;
@@ -11401,12 +10632,6 @@ ${preamble}
       ["rect", { x: "6", y: "6", width: "12", height: "12", rx: "2" }]
     ], 15);
   }
-  function makeVideoIcon() {
-    return makeIcon([
-      ["path", { d: "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" }],
-      ["rect", { x: "2", y: "6", width: "14", height: "12", rx: "2" }]
-    ], 16);
-  }
   function makeUploadIcon() {
     return makeIcon([
       ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
@@ -11473,43 +10698,6 @@ ${preamble}
     }
     return "other";
   }
-  async function decodeImageFile(file) {
-    if (typeof createImageBitmap === "function") {
-      const bmp = await createImageBitmap(file);
-      return {
-        src: bmp,
-        w: bmp.width,
-        h: bmp.height,
-        release: () => {
-          try {
-            bmp.close();
-          } catch {
-          }
-        }
-      };
-    }
-    const url = URL.createObjectURL(file);
-    try {
-      const img = await new Promise((resolve, reject) => {
-        const node = new Image();
-        node.onload = () => resolve(node);
-        node.onerror = () => reject(new Error("Could not decode image"));
-        node.src = url;
-      });
-      return {
-        src: img,
-        w: img.naturalWidth || img.width,
-        h: img.naturalHeight || img.height,
-        release: () => {
-          img.src = "";
-          URL.revokeObjectURL(url);
-        }
-      };
-    } catch (err) {
-      URL.revokeObjectURL(url);
-      throw err;
-    }
-  }
   async function acquireCameraStream(getUserMediaFn) {
     let lastErr = null;
     for (const constraints of CAMERA_CONSTRAINTS_LADDER) {
@@ -11565,12 +10753,10 @@ ${preamble}
     const onItemsChange = typeof options.onItemsChange === "function" ? options.onItemsChange : null;
     const lookupSlabFn = options.lookupSlab || lookupCardLadderSlab;
     const bridge = options.bridge || createMultiSlabWorkerBridge();
-    const extractVideoFn = options.extractVideo || extractLuckyVideoFrames;
     const getUserMediaFn = options.getUserMedia !== void 0 ? options.getUserMedia : typeof navigator !== "undefined" && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function" ? (c) => navigator.mediaDevices.getUserMedia(c) : null;
     let closed = false;
     let cameraActive = options.autoStartCamera !== false;
     let saving = false;
-    let busyFile = false;
     let stream = null;
     let scanTimer = null;
     let scanInFlight = false;
@@ -11657,40 +10843,10 @@ ${preamble}
       { className: "ws-fallback", hidden: true },
       makeCameraIcon(),
       el("div", { className: "ws-fallback-title" }, "Live camera unavailable"),
-      el("div", { className: "ws-fallback-sub" }, "Use Photo or Video Sweep below to scan slabs.")
+      el("div", { className: "ws-fallback-sub" }, "Check browser camera permissions to scan slabs with your live camera.")
     );
-    const progressLabel = el("div", { className: "ws-progress-label" }, "");
-    const progressFill = el("div", { className: "ws-progress-fill" });
-    const progressBox = el(
-      "div",
-      { className: "ws-progress", hidden: true },
-      progressLabel,
-      el("div", { className: "ws-progress-track" }, progressFill)
-    );
-    const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox, progressBox);
-    const photoInput = el("input", {
-      type: "file",
-      accept: "image/*",
-      capture: "environment",
-      className: "ws-file-input",
-      "aria-label": "Take photo or upload slab image"
-    });
-    const photoBtn = el("button", { type: "button", className: "ws-btn" }, makeCameraIcon(), "Photo");
-    photoBtn.addEventListener("click", () => photoInput.click());
-    const videoInput = el("input", {
-      type: "file",
-      accept: "video/*",
-      className: "ws-file-input",
-      "aria-label": "Upload slab video sweep"
-    });
-    const videoBtn = el("button", { type: "button", className: "ws-btn" }, makeVideoIcon(), "Video Sweep");
-    videoBtn.addEventListener("click", () => videoInput.click());
-    const controlsStopBtn = el("button", {
-      type: "button",
-      className: "ws-btn ws-btn-stop"
-    }, makeStopIcon(), "Done Scanning");
-    const controls = el("div", { className: "ws-controls" }, photoBtn, photoInput, videoBtn, videoInput, controlsStopBtn);
-    const scannerCard = el("div", { className: "ws-scanner-card" }, stage, controls);
+    const stage = el("div", { className: "ws-stage" }, videoEl, reticleLayer, overlaySvg, hintPill, fallbackBox);
+    const scannerCard = el("div", { className: "ws-scanner-card" }, stage);
     const noticeBar = el("div", { className: "ws-notice", hidden: true, role: "status" });
     const countLabel = el("span", { className: "ws-count" }, "0 slabs scanned");
     const totalLabel = el("span", { className: "ws-total" }, "Total CL Value: —");
@@ -11778,11 +10934,6 @@ ${preamble}
       noticeBar.setAttribute("data-tone", tone);
       noticeBar.hidden = false;
     }
-    function setProgress(visible, label = "", pct = 0) {
-      progressBox.hidden = !visible;
-      progressLabel.textContent = label;
-      progressFill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
-    }
     function notifyItemsChange() {
       if (onItemsChange) onItemsChange(getOrderedItems());
     }
@@ -11792,7 +10943,6 @@ ${preamble}
     function renderCameraUiState() {
       scannerCard.hidden = !cameraActive;
       stopCameraBtn.hidden = !cameraActive;
-      controlsStopBtn.hidden = !cameraActive;
       resumeCameraBtn.hidden = cameraActive;
       statusPill.textContent = cameraActive ? "Camera Live" : itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : "Camera Paused";
       statusPill.setAttribute("data-state", cameraActive ? "live" : "paused");
@@ -11979,7 +11129,7 @@ ${preamble}
           el(
             "div",
             { className: "ws-empty" },
-            "Point your camera at graded slabs, snap a photo, or upload a video sweep. Each card appears here with live Card Ladder values and Pop Report grades."
+            "Point your camera at graded slabs. Each card appears here with live Card Ladder values and Pop Report grades."
           )
         );
         return;
@@ -12216,96 +11366,8 @@ ${preamble}
       }
       return addedCount;
     }
-    async function handlePhotoFile(file) {
-      if (!file || closed || busyFile) return;
-      busyFile = true;
-      showNotice("");
-      setProgress(true, "Scanning photo…", 35);
-      let photo = null;
-      try {
-        photo = await decodeImageFile(file);
-        const res = await bridge.scan(photo.src, {
-          allowed: allowedGraders,
-          thorough: true,
-          scanLabels: true,
-          detectLabels: true
-        });
-        if (closed) return;
-        const added = addDetections(res.detections, res.candidateLabels, photo.w, photo.h);
-        if (closed) return;
-        if (!res.detections.length) {
-          showNotice("No readable slab barcodes found in that photo. Try a sharper angle or closer crop.", "warn");
-        } else if (added === 0) {
-          setHint("All slabs in photo already in list", "ok");
-        }
-      } catch (err) {
-        if (!closed) showNotice(`Photo scan failed: ${err && err.message || String(err)}`, "error");
-      } finally {
-        if (photo) photo.release();
-        busyFile = false;
-        if (!closed) setProgress(false);
-        photoInput.value = "";
-      }
-    }
-    async function handleVideoFile(file) {
-      if (!file || closed || busyFile) return;
-      busyFile = true;
-      showNotice("");
-      setProgress(true, "Selecting sharpest frames from video…", 8);
-      try {
-        const extracted = await extractVideoFn(file, {
-          isCancelled: () => closed,
-          onProgress: (p) => {
-            if (closed) return;
-            const frac = p.total > 0 ? p.current / p.total : p.durationSec > 0 ? p.timeSec / p.durationSec : 0.25;
-            setProgress(true, `Analyzing video (${p.selectedCount} sharp frames)…`, 8 + frac * 42);
-          }
-        });
-        if (closed) return;
-        if (!extracted || !extracted.ok || !extracted.frames || !extracted.frames.length) {
-          showNotice("Could not extract usable frames from that video.", "warn");
-          return;
-        }
-        let totalFound = 0;
-        for (let i = 0; i < extracted.frames.length; i++) {
-          if (closed) return;
-          const f = extracted.frames[i];
-          setProgress(
-            true,
-            `Scanning sharp frame ${i + 1} / ${extracted.frames.length}…`,
-            50 + (i + 1) / extracted.frames.length * 50
-          );
-          let frameObj = null;
-          try {
-            frameObj = f.src ? { src: f.src, w: f.src.width || extracted.width, h: f.src.height || extracted.height, release: () => {
-            } } : await decodeImageFile(f.blob);
-            const res = await bridge.scan(frameObj.src, {
-              allowed: allowedGraders,
-              thorough: false,
-              scanLabels: (f.hSharp || 0) >= 30,
-              detectLabels: true
-            });
-            if (closed) return;
-            totalFound += res.detections.length;
-            addDetections(res.detections, res.candidateLabels, frameObj.w, frameObj.h);
-            if (closed) return;
-          } finally {
-            if (frameObj) frameObj.release();
-          }
-        }
-        if (!closed && totalFound === 0) {
-          showNotice("No readable slab barcodes found in that video sweep. Pan slower and hold steady over labels.", "warn");
-        }
-      } catch (err) {
-        if (!closed) showNotice(`Video sweep failed: ${err && err.message || String(err)}`, "error");
-      } finally {
-        busyFile = false;
-        if (!closed) setProgress(false);
-        videoInput.value = "";
-      }
-    }
     async function tickLiveCamera() {
-      if (closed || !cameraActive || !stream || scanInFlight || busyFile) return;
+      if (closed || !cameraActive || !stream || scanInFlight) return;
       const vw = videoEl.videoWidth;
       const vh = videoEl.videoHeight;
       if (!vw || !vh) return;
@@ -12433,7 +11495,7 @@ ${preamble}
         videoEl.hidden = true;
         fallbackBox.hidden = false;
         reticleLayer.hidden = true;
-        setHint("Use Photo or Video Sweep below", "warn");
+        setHint("Camera unavailable", "warn");
         return;
       }
       try {
@@ -12467,7 +11529,7 @@ ${preamble}
         videoEl.hidden = true;
         fallbackBox.hidden = false;
         reticleLayer.hidden = true;
-        setHint("Camera unavailable — use Photo or Video below", "warn");
+        setHint("Camera unavailable", "warn");
       }
     }
     function buildCurrentCsv() {
@@ -12480,16 +11542,7 @@ ${preamble}
         notes
       };
     }
-    photoInput.addEventListener("change", () => {
-      const file = photoInput.files && photoInput.files[0];
-      if (file) handlePhotoFile(file);
-    });
-    videoInput.addEventListener("change", () => {
-      const file = videoInput.files && videoInput.files[0];
-      if (file) handleVideoFile(file);
-    });
     stopCameraBtn.addEventListener("click", () => stopCamera());
-    controlsStopBtn.addEventListener("click", () => stopCamera());
     resumeCameraBtn.addEventListener("click", () => startCamera());
     closeWorkspaceBtn.addEventListener("click", () => close());
     clearBtn.addEventListener("click", () => {
@@ -12575,8 +11628,6 @@ ${preamble}
       startCamera,
       resumeScanning: startCamera,
       addDetections,
-      handlePhotoFile,
-      handleVideoFile,
       setTheme,
       showNotice,
       getState: () => ({

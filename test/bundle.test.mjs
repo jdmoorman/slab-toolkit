@@ -111,9 +111,7 @@ describe('bundle & static architecture invariants', () => {
       'automateCardLadderCertCsvUpload',
       'buildCardLadderCertCsv',
       'detectCandidateLabels',
-      'demuxMp4',
       'parseScannerBarcode',
-      'extractLuckyVideoFrames',
     ]) {
       assert.equal(
         bundle.includes(expected),
@@ -126,6 +124,8 @@ describe('bundle & static architecture invariants', () => {
       'mountCollectionScanner',
       'FEATURE_CL_COLLECTION_SCANNER',
       'FEATURE_CL_QUICK_COMPS',
+      'demuxMp4',
+      'extractLuckyVideoFrames',
     ]) {
       assert.equal(
         bundle.includes(removed),

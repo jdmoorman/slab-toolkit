@@ -284,51 +284,6 @@ export const SCANNER_WORKSPACE_CSS = `
   font-size: 12.5px;
   line-height: 1.45;
 }
-.ws-progress {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 12px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(11, 14, 20, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-}
-.ws-progress[hidden] {
-  display: none;
-}
-.ws-progress-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #e6edf3;
-  margin-bottom: 5px;
-}
-.ws-progress-track {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-}
-.ws-progress-fill {
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background: var(--ws-accent);
-  transition: width 0.12s ease;
-}
-.ws-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 11px 14px;
-  border-top: 1px solid var(--ws-border);
-  background: var(--ws-card);
-  flex-wrap: wrap;
-}
-.ws-file-input {
-  display: none;
-}
 .ws-notice {
   padding: 9px 14px;
   border-radius: 10px;
