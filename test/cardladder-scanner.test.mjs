@@ -371,8 +371,17 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.ok(env.document.getElementById(WORKSPACE_HOST_ID));
     assert.equal(ws.host.parentNode, content);
     assert.equal(ws.shadowRoot.querySelector('style').textContent, SCANNER_WORKSPACE_CSS);
+    assert.match(SCANNER_WORKSPACE_CSS, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
     assert.equal(cameraStarts, 1);
-    assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, false);
+
+    const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
+    const stopBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-stop');
+    const doneBtn = ws.shadowRoot.querySelector('.ws-controls .ws-btn-stop');
+    const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
+    assert.equal(scannerCard.hidden, false);
+    assert.equal(stopBtn.hidden, false);
+    assert.equal(doneBtn.hidden, false);
+    assert.equal(resumeBtn.hidden, true);
 
     // Target reticle matches LIVE_TARGET_ROI and is visible while camera is active
     const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
@@ -383,6 +392,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(reticleBox.style.top, `${LIVE_TARGET_ROI.y * 100}%`);
     assert.equal(reticleBox.style.width, `${LIVE_TARGET_ROI.w * 100}%`);
     assert.equal(reticleBox.style.height, `${LIVE_TARGET_ROI.h * 100}%`);
+    assert.deepEqual(
+      ws.shadowRoot.querySelectorAll('.ws-reticle-corner').map((c) => c.dataset.pos),
+      ['tl', 'tr', 'bl', 'br'],
+    );
     assert.equal(ws.shadowRoot.querySelector('.ws-reticle-label').textContent, 'Center barcode here');
 
     // Feed detections: PSA (enrichable), duplicate PSA, BGS (lookup fails gracefully), TAG (non-CL)
@@ -422,21 +435,44 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     assert.equal(psaRow.querySelector('.ws-row-body').hidden, false);
     assert.equal(psaRow.querySelectorAll('.ws-pop-table tbody tr').length, 3);
 
-    // Stop Camera -> kills tracks, hides reticle, and collapses viewfinder cleanly
-    ws.shadowRoot.querySelector('.ws-header .ws-btn-stop').click();
+    // Done Scanning -> stops tracks, hides Stop Camera, Done Scanning, viewfinder & reticle, shows Resume Scanning
+    doneBtn.click();
     assert.equal(trackStopped, 1);
     assert.equal(ws.getState().cameraActive, false);
-    assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, true);
+    assert.equal(scannerCard.hidden, true);
+    assert.equal(stopBtn.hidden, true);
+    assert.equal(doneBtn.hidden, true);
+    assert.equal(resumeBtn.hidden, false);
     assert.equal(reticleLayer.hidden, true);
 
-    // Resume Scanning -> re-expands viewfinder, shows reticle & acquires camera again
-    ws.shadowRoot.querySelector('.ws-header .ws-btn-primary').click();
+    // Resume Scanning -> re-expands viewfinder, shows Stop Camera, Done Scanning & reticle, hides Resume
+    resumeBtn.click();
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(cameraStarts, 2);
     assert.equal(ws.getState().cameraActive, true);
-    assert.equal(ws.shadowRoot.querySelector('.ws-scanner-card').hidden, false);
+    assert.equal(scannerCard.hidden, false);
+    assert.equal(stopBtn.hidden, false);
+    assert.equal(doneBtn.hidden, false);
+    assert.equal(resumeBtn.hidden, true);
     assert.equal(reticleLayer.hidden, false);
+
+    // Header Stop Camera -> also hides Stop Camera, Done Scanning, viewfinder & reticle, shows Resume Scanning
+    stopBtn.click();
+    assert.equal(trackStopped, 2);
+    assert.equal(ws.getState().cameraActive, false);
+    assert.equal(scannerCard.hidden, true);
+    assert.equal(stopBtn.hidden, true);
+    assert.equal(doneBtn.hidden, true);
+    assert.equal(resumeBtn.hidden, false);
+    assert.equal(reticleLayer.hidden, true);
+
+    // Resume again so close() verifies active stream cleanup
+    resumeBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(cameraStarts, 3);
+    assert.equal(ws.getState().cameraActive, true);
 
     // Remove BGS row via × button (without expanding/affecting other rows)
     const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
@@ -461,7 +497,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
 
     ws.close();
     assert.equal(ws.getState().closed, true);
-    assert.equal(trackStopped, 2);
+    assert.equal(trackStopped, 3);
     assert.equal(bridge.terminated, 1);
   });
 

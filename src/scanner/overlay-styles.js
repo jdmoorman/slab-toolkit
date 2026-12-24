@@ -53,6 +53,9 @@ export const SCANNER_WORKSPACE_CSS = `
 *, *::before, *::after {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 .ws-root {
   width: 100%;
   max-width: 820px;

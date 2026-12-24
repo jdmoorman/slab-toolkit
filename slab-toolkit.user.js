@@ -10005,6 +10005,9 @@ ${preamble}
 *, *::before, *::after {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 .ws-root {
   width: 100%;
   max-width: 820px;
@@ -11488,10 +11491,10 @@ ${preamble}
     const reticleBox = el(
       "div",
       { className: "ws-reticle-box" },
-      el("span", { className: "ws-reticle-corner tl" }),
-      el("span", { className: "ws-reticle-corner tr" }),
-      el("span", { className: "ws-reticle-corner bl" }),
-      el("span", { className: "ws-reticle-corner br" }),
+      el("span", { className: "ws-reticle-corner", dataset: { pos: "tl" } }),
+      el("span", { className: "ws-reticle-corner", dataset: { pos: "tr" } }),
+      el("span", { className: "ws-reticle-corner", dataset: { pos: "bl" } }),
+      el("span", { className: "ws-reticle-corner", dataset: { pos: "br" } }),
       el("span", { className: "ws-reticle-label" }, "Center barcode here")
     );
     reticleBox.style.left = `${LIVE_TARGET_ROI.x * 100}%`;
@@ -11644,6 +11647,7 @@ ${preamble}
     function renderCameraUiState() {
       scannerCard.hidden = !cameraActive;
       stopCameraBtn.hidden = !cameraActive;
+      controlsStopBtn.hidden = !cameraActive;
       resumeCameraBtn.hidden = cameraActive;
       statusPill.textContent = cameraActive ? "Camera Live" : itemsByKey.size > 0 ? `${itemsByKey.size} Ready to Review` : "Camera Paused";
       statusPill.setAttribute("data-state", cameraActive ? "live" : "paused");
@@ -12388,6 +12392,7 @@ ${preamble}
     renderList();
     if (lookupQueue.length) pumpLookupQueue();
     if (cameraActive) startCamera();
+    else renderCameraUiState();
     return {
       host,
       shadowRoot: shadow,

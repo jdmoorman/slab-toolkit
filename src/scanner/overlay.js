@@ -323,10 +323,10 @@ export function createScannerWorkspace(options = {}) {
   const reticleBox = el(
     'div',
     { className: 'ws-reticle-box' },
-    el('span', { className: 'ws-reticle-corner tl' }),
-    el('span', { className: 'ws-reticle-corner tr' }),
-    el('span', { className: 'ws-reticle-corner bl' }),
-    el('span', { className: 'ws-reticle-corner br' }),
+    el('span', { className: 'ws-reticle-corner', dataset: { pos: 'tl' } }),
+    el('span', { className: 'ws-reticle-corner', dataset: { pos: 'tr' } }),
+    el('span', { className: 'ws-reticle-corner', dataset: { pos: 'bl' } }),
+    el('span', { className: 'ws-reticle-corner', dataset: { pos: 'br' } }),
     el('span', { className: 'ws-reticle-label' }, 'Center barcode here'),
   );
   reticleBox.style.left = `${LIVE_TARGET_ROI.x * 100}%`;
@@ -501,6 +501,7 @@ export function createScannerWorkspace(options = {}) {
   function renderCameraUiState() {
     scannerCard.hidden = !cameraActive;
     stopCameraBtn.hidden = !cameraActive;
+    controlsStopBtn.hidden = !cameraActive;
     resumeCameraBtn.hidden = cameraActive;
     statusPill.textContent = cameraActive
       ? 'Camera Live'
@@ -1294,6 +1295,7 @@ export function createScannerWorkspace(options = {}) {
   renderList();
   if (lookupQueue.length) pumpLookupQueue();
   if (cameraActive) startCamera();
+  else renderCameraUiState();
 
   return {
     host,
