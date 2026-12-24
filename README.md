@@ -18,7 +18,7 @@ The userscript bundle lives at:
 ### iPhone: Safari + Userscripts (free)
 
 1. Install **Userscripts** (by Justin Wasack) from the App Store and open it once to pick a scripts folder (the default is fine).
-2. Enable it under **Settings → Apps → Safari → Extensions → Userscripts** → On, and set **www.ebay.com** (or All Websites) to **Allow**.
+2. Enable it under **Settings → Apps → Safari → Extensions → Userscripts** → On, and set **www.ebay.com**, **www.psacard.com**, and **app.cardladder.com** (or All Websites) to **Allow**.
 3. In Safari, open the script link above, tap the **puzzle-piece / aA** button in the address bar → **Userscripts**, and tap **Install**.
 4. Browse eBay **in Safari** (the native eBay app cannot run userscripts).
 
