@@ -1766,5 +1766,156 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
       URL.revokeObjectURL = origRevoke;
     }
   });
+
+  it('openCenteringLightbox co-transforms img + SVG inside .psa-cf-cl-lb-media, supports 1x-6x pinch-zoom, 1-finger pan, HUD reset, side-switch reset, and cleans up all listeners', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard', innerWidth: 390, innerHeight: 844 });
+
+    const activeWinListeners = new Map();
+    const origAdd = env.window.addEventListener.bind(env.window);
+    const origRemove = env.window.removeEventListener.bind(env.window);
+    env.window.addEventListener = (type, fn, opts) => {
+      const cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+      if (!activeWinListeners.has(type)) activeWinListeners.set(type, []);
+      activeWinListeners.get(type).push({ fn, cap });
+      return origAdd(type, fn, opts);
+    };
+    env.window.removeEventListener = (type, fn, opts) => {
+      const cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+      const list = activeWinListeners.get(type);
+      if (list) {
+        const idx = list.findIndex((e) => e.fn === fn && e.cap === cap);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      return origRemove(type, fn, opts);
+    };
+
+    const frontUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/777/front.jpg';
+    const backUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/777/back.jpg';
+    const slab = { x0: 40, x1: 920, y0: 40, y1: 1560, w: 880, h: 1520 };
+    const lines = {
+      L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } },
+      R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } },
+      T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } },
+      B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } },
+    };
+    const mkSide = (sideKey, url) => ({
+      ok: true,
+      sideKey,
+      url,
+      width: 960,
+      height: 1600,
+      slab,
+      initialLines: lines,
+      lines,
+      metrics: { lr: [50, 50], tb: [50, 50], worst: 50, gradeLabel: 'PSA 10', gradeCls: 'is-g10' },
+      adjusted: false,
+    });
+
+    const lb = openCenteringLightbox({
+      title: 'Pinch Test Card',
+      cert: '77777777',
+      gradeLabel: '10',
+      frontUrl,
+      backUrl,
+      frontData: mkSide('front', frontUrl),
+      backData: mkSide('back', backUrl),
+      fetchImage: async () => null,
+    });
+
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      const stage = lb.modal.querySelector('.psa-cf-cl-lb-stage');
+      const mediaWrap = lb.modal.querySelector('.psa-cf-cl-lb-media');
+      const img = lb.modal.querySelector('.psa-cf-cl-lb-img');
+      const svg = lb.modal.querySelector('.psa-cf-cl-lb-svg');
+      const zoomBtn = lb.modal.querySelector('.psa-cf-cl-lb-zoom-btn');
+      assert.ok(stage && mediaWrap && img && svg && zoomBtn);
+
+      // Co-mounted wrapper: img and svg are direct siblings inside .psa-cf-cl-lb-media
+      assert.equal(img.parentNode, mediaWrap);
+      assert.equal(svg.parentNode, mediaWrap);
+      assert.equal(svg.classList.contains('psa-cf-lb-svg'), true);
+      assert.equal(zoomBtn.hidden, true);
+      assert.equal(lb.getState().zoom, 1);
+
+      stage.setRect({ left: 0, top: 60, width: 390, height: 680 });
+      const makeTouchEv = (type, ...pts) => {
+        let prevented = 0;
+        return {
+          type,
+          target: img,
+          touches: pts,
+          cancelable: true,
+          preventDefault() { prevented++; this.defaultPrevented = true; },
+          get preventedCount() { return prevented; },
+        };
+      };
+
+      // Safari gesturestart/gesturechange are prevented so page never zooms behind modal
+      const gStart = makeTouchEv('gesturestart');
+      stage.dispatchEvent(gStart);
+      assert.equal(gStart.preventedCount, 1);
+      const gChange = makeTouchEv('gesturechange');
+      stage.dispatchEvent(gChange);
+      assert.equal(gChange.preventedCount, 1);
+
+      // 2-finger pinch: 100px -> 250px scales mediaWrap (img + svg together) to 2.5x
+      stage.dispatchEvent(makeTouchEv('touchstart', { clientX: 145, clientY: 400 }, { clientX: 245, clientY: 400 }));
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 70, clientY: 400 }, { clientX: 320, clientY: 400 }));
+      assert.ok(Math.abs(lb.getState().zoom - 2.5) < 0.05, `expected ~2.5x zoom, got ${lb.getState().zoom}`);
+      assert.match(mediaWrap.style.transform, /translate3d\(.*\) scale\(2\.500\)/);
+      assert.equal(mediaWrap.getAttribute('data-zoomed'), '1');
+      assert.equal(zoomBtn.hidden, false);
+      assert.equal(zoomBtn.textContent, '2.5×');
+      assert.equal(svg.parentNode, mediaWrap, 'SVG stays co-transformed inside mediaWrap during pinch');
+
+      // Clamped at MAX_ZOOM (6x)
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: -255, clientY: 400 }, { clientX: 645, clientY: 400 }));
+      assert.equal(lb.getState().zoom, 6);
+      assert.equal(zoomBtn.textContent, '6.0×');
+      stage.dispatchEvent(makeTouchEv('touchend'));
+
+      // 1-finger pan while zoomed > 1x translates tx/ty
+      const beforePan = lb.getState();
+      stage.dispatchEvent(makeTouchEv('touchstart', { clientX: 200, clientY: 400 }));
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 160, clientY: 430 }));
+      stage.dispatchEvent(makeTouchEv('touchend'));
+      const afterPan = lb.getState();
+      assert.equal(afterPan.tx, beforePan.tx - 40, '1-finger pan should update tx by exact delta');
+      assert.equal(afterPan.ty, beforePan.ty + 30, '1-finger pan should update ty by exact delta');
+
+      // Tapping HUD zoom-reset button snaps cleanly back to 1x
+      zoomBtn.click();
+      assert.equal(lb.getState().zoom, 1);
+      assert.equal(lb.getState().tx, 0);
+      assert.equal(lb.getState().ty, 0);
+      assert.equal(mediaWrap.style.transform, '');
+      assert.equal(zoomBtn.hidden, true);
+
+      // Zoom in again, then switch to Back tab -> resets zoom cleanly to 1x
+      stage.dispatchEvent(makeTouchEv('touchstart', { clientX: 145, clientY: 400 }, { clientX: 245, clientY: 400 }));
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 95, clientY: 400 }, { clientX: 295, clientY: 400 }));
+      stage.dispatchEvent(makeTouchEv('touchend'));
+      assert.ok(lb.getState().zoom > 1.9);
+
+      const backTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'back');
+      backTab.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(lb.getState().side, 'back');
+      assert.equal(lb.getState().zoom, 1, 'switching sides must reset zoom to 1x');
+      assert.equal(zoomBtn.hidden, true);
+
+      // Close removes all stage gesture/touch/wheel/pointer listeners & window listeners
+      lb.close();
+      for (const evt of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'gesturestart', 'gesturechange', 'wheel', 'pointerdown']) {
+        assert.equal((stage._listeners.get(evt) || []).length, 0, `${evt} stage listener must be cleaned up on close()`);
+      }
+      for (const evt of ['keydown', 'pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'resize']) {
+        assert.equal((activeWinListeners.get(evt) || []).length, 0, `${evt} window listener must be cleaned up on close()`);
+      }
+    } finally {
+      lb.close();
+    }
+  });
 });
 

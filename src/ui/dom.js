@@ -158,10 +158,21 @@ export const CSS = `
   border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#f0f6fc;font-size:18px;line-height:1;cursor:pointer;flex-shrink:0}
 #psa-cf-cl-lb .psa-cf-cl-lb-close:hover{background:rgba(255,255,255,.18)}
 #psa-cf-cl-lb .psa-cf-cl-lb-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
-  padding:14px 16px 78px;box-sizing:border-box;overflow:hidden}
+  padding:14px 16px 78px;box-sizing:border-box;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#psa-cf-cl-lb .psa-cf-cl-lb-media{position:relative;display:inline-block;line-height:0;max-width:100%;max-height:100%;
+  transform-origin:center center;will-change:transform;touch-action:none}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[data-zoomed="1"]{cursor:grab}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[data-panning="1"]{cursor:grabbing}
 #psa-cf-cl-lb .psa-cf-cl-lb-img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;
   user-select:none;-webkit-user-select:none;border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,.55)}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[data-fitted="1"] > .psa-cf-cl-lb-img{width:100%;height:100%;max-width:none;max-height:none;object-fit:fill}
 #psa-cf-cl-lb .psa-cf-cl-lb-img[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-media > .psa-cf-cl-lb-svg{position:absolute;inset:0;left:0;top:0;width:100%;height:100%;z-index:2}
+#psa-cf-cl-lb .psa-cf-cl-lb-zoom-btn{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;padding:4px 9px;border-radius:999px;
+  border:1px solid rgba(52,190,139,.55);background:rgba(52,190,139,.18);color:#6ee7b7;cursor:pointer;line-height:1.2}
+#psa-cf-cl-lb .psa-cf-cl-lb-zoom-btn:hover{background:rgba(52,190,139,.28)}
+#psa-cf-cl-lb .psa-cf-cl-lb-zoom-btn[hidden]{display:none!important}
 #psa-cf-cl-lb .psa-cf-cl-lb-status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;
   border-radius:10px;background:rgba(15,18,22,.88);border:1px solid rgba(255,255,255,.16);color:#e6edf3;
   font-size:13.5px;font-weight:600;text-align:center;max-width:calc(100% - 32px)}

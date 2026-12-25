@@ -237,14 +237,30 @@ export function openCenteringLightbox(opts = {}) {
 
   const head = el('div', { className: 'psa-cf-cl-lb-head' }, titleWrap, tabsWrap, closeBtn);
 
+  const MIN_ZOOM = 1;
+  const MAX_ZOOM = 6;
+  const DOUBLE_TAP_ZOOM = 2.5;
+  let zoom = 1;
+  let tx = 0;
+  let ty = 0;
+  let fittedW = 0;
+  let fittedH = 0;
+  let lastGestureAt = 0;
+  let lastTapAt = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+  let pinchState = null; // { startDist, startZoom, startTx, startTy, startMidX, startMidY }
+  let panState = null;   // { kind: 'touch'|'mouse', startX, startY, startTx, startTy, moved }
+
   const imgEl = el('img', {
     className: 'psa-cf-cl-lb-img',
     alt: `${title} (${currentSide})`,
     hidden: true,
     draggable: false,
   });
+  const mediaWrap = el('div', { className: 'psa-cf-cl-lb-media', hidden: true }, imgEl);
   const statusEl = el('div', { className: 'psa-cf-cl-lb-status' }, 'Loading full-res scan…');
-  const stage = el('div', { className: 'psa-cf-cl-lb-stage' }, imgEl, statusEl);
+  const stage = el('div', { className: 'psa-cf-cl-lb-stage' }, mediaWrap, statusEl);
 
   // Bottom HUD reuses `#psa-cf-lb-hud` so existing PSA HUD CSS + hover-loupe suppression work seamlessly
   const hudSideEl = el('span', { className: 'psa-cf-lb-side' }, 'Front');
@@ -252,6 +268,13 @@ export function openCenteringLightbox(opts = {}) {
   const hudLrEl = el('span', { className: 'psa-cf-lb-metric' }, 'L/R —');
   const hudTbEl = el('span', { className: 'psa-cf-lb-metric' }, 'T/B —');
   const hudNoteEl = el('span', { className: 'psa-cf-cl-lb-note', hidden: true });
+  const zoomResetBtn = el('button', {
+    type: 'button',
+    className: 'psa-cf-cl-lb-zoom-btn',
+    hidden: true,
+    title: 'Reset zoom to 1×',
+    'aria-label': 'Reset zoom to 1×',
+  }, '1.0×');
   const toggleBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn' }, showOverlayBySide[currentSide] !== false ? 'Hide Guides' : 'Show Guides');
   const resetBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn', disabled: true }, 'Reset');
   const hud = el(
@@ -262,7 +285,7 @@ export function openCenteringLightbox(opts = {}) {
     hudLrEl,
     hudTbEl,
     hudNoteEl,
-    el('div', { className: 'psa-cf-lb-actions' }, toggleBtn, resetBtn),
+    el('div', { className: 'psa-cf-lb-actions' }, zoomResetBtn, toggleBtn, resetBtn),
   );
 
   const modal = el(
@@ -278,6 +301,120 @@ export function openCenteringLightbox(opts = {}) {
     hud,
   );
 
+  function isLineDragging() {
+    return Boolean(activeOverlay && activeOverlay.sync && typeof activeOverlay.sync.isDragging === 'function' && activeOverlay.sync.isDragging());
+  }
+
+  function isLineTarget(node) {
+    return Boolean(node && typeof node.closest === 'function' && node.closest('.psa-cf-ctr-line-grp'));
+  }
+
+  function clampZoomVal(z) {
+    return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number.isFinite(z) ? z : 1));
+  }
+
+  function getStageCenter() {
+    const r = typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
+    if (r && r.width > 0 && r.height > 0) {
+      return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: r.width, h: r.height };
+    }
+    const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 400;
+    const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 700;
+    return { cx: vw / 2, cy: vh / 2, w: vw, h: vh };
+  }
+
+  function clampPan(nx, ny, z) {
+    if (z <= 1.001) return { x: 0, y: 0 };
+    const baseW = fittedW || (typeof mediaWrap.getBoundingClientRect === 'function' ? mediaWrap.getBoundingClientRect().width / z : 0) || 320;
+    const baseH = fittedH || (typeof mediaWrap.getBoundingClientRect === 'function' ? mediaWrap.getBoundingClientRect().height / z : 0) || 520;
+    const maxX = Math.max(48, (baseW * (z - 1)) / 2 + 48);
+    const maxY = Math.max(48, (baseH * (z - 1)) / 2 + 48);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, Number.isFinite(nx) ? nx : 0)),
+      y: Math.max(-maxY, Math.min(maxY, Number.isFinite(ny) ? ny : 0)),
+    };
+  }
+
+  function applyTransform() {
+    if (zoom <= 1.005) {
+      zoom = 1;
+      tx = 0;
+      ty = 0;
+    } else {
+      const clamped = clampPan(tx, ty, zoom);
+      tx = clamped.x;
+      ty = clamped.y;
+    }
+    if (zoom > 1.005 || tx !== 0 || ty !== 0) {
+      mediaWrap.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${zoom.toFixed(3)})`;
+      mediaWrap.setAttribute('data-zoomed', '1');
+    } else {
+      mediaWrap.style.transform = '';
+      mediaWrap.removeAttribute('data-zoomed');
+    }
+    if (panState && panState.moved) mediaWrap.setAttribute('data-panning', '1');
+    else mediaWrap.removeAttribute('data-panning');
+
+    const zoomed = zoom > 1.02;
+    zoomResetBtn.hidden = !zoomed;
+    if (zoomed) {
+      const label = `${zoom.toFixed(1)}×`;
+      zoomResetBtn.textContent = label;
+      zoomResetBtn.setAttribute('aria-label', `Zoom ${label}. Tap to reset to 1×.`);
+    }
+  }
+
+  function resetZoom() {
+    zoom = 1;
+    tx = 0;
+    ty = 0;
+    pinchState = null;
+    panState = null;
+    applyTransform();
+  }
+
+  function zoomAroundPoint(nextZoom, clientX, clientY) {
+    const clamped = clampZoomVal(nextZoom);
+    const { cx, cy } = getStageCenter();
+    const dx = (Number.isFinite(clientX) ? clientX : cx) - cx;
+    const dy = (Number.isFinite(clientY) ? clientY : cy) - cy;
+    const ratio = clamped / (zoom || 1);
+    tx = dx - (dx - tx) * ratio;
+    ty = dy - (dy - ty) * ratio;
+    zoom = clamped;
+    applyTransform();
+  }
+
+  function fitMediaBox() {
+    if (closed) return;
+    const st = activeState;
+    const natW = (imgEl.naturalWidth || 0) || (st && st.width) || 0;
+    const natH = (imgEl.naturalHeight || 0) || (st && st.height) || 0;
+    const sr = typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
+    if (!natW || !natH || !sr || sr.width <= 0 || sr.height <= 0) {
+      fittedW = 0;
+      fittedH = 0;
+      mediaWrap.removeAttribute('data-fitted');
+      mediaWrap.style.width = '';
+      mediaWrap.style.height = '';
+      return;
+    }
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(stage) : null;
+    const padL = cs ? (parseFloat(cs.paddingLeft) || 0) : 0;
+    const padR = cs ? (parseFloat(cs.paddingRight) || 0) : 0;
+    const padT = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
+    const padB = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+    const availW = Math.max(40, sr.width - padL - padR);
+    const availH = Math.max(40, sr.height - padT - padB);
+    const scale = Math.min(availW / natW, availH / natH);
+    fittedW = Math.max(40, Math.round(natW * scale * 10) / 10);
+    fittedH = Math.max(40, Math.round(natH * scale * 10) / 10);
+    mediaWrap.style.width = `${fittedW}px`;
+    mediaWrap.style.height = `${fittedH}px`;
+    mediaWrap.setAttribute('data-fitted', '1');
+    applyTransform();
+  }
+
   function cleanupActiveOverlay() {
     if (!activeOverlay) return;
     if (activeOverlay.rafId && typeof cancelAnimationFrame === 'function') {
@@ -288,6 +425,9 @@ export function openCenteringLightbox(opts = {}) {
     }
     if (activeOverlay.onResize) {
       window.removeEventListener('resize', activeOverlay.onResize);
+      if (activeOverlay.vv && typeof activeOverlay.vv.removeEventListener === 'function') {
+        activeOverlay.vv.removeEventListener('resize', activeOverlay.onResize);
+      }
     }
     if (activeOverlay.onLoad) {
       imgEl.removeEventListener('load', activeOverlay.onLoad);
@@ -388,12 +528,14 @@ export function openCenteringLightbox(opts = {}) {
     };
     activeState = state;
 
+    // Co-mounted inside `.psa-cf-cl-lb-media` with `position: absolute; inset: 0; width: 100%; height: 100%`
+    // so img + SVG share one single GPU transform and can never desync under pinch-to-zoom.
     const svg = svgEl('svg', {
-      class: 'psa-cf-lb-svg',
+      class: 'psa-cf-lb-svg psa-cf-cl-lb-svg',
       viewBox: `0 0 ${state.width} ${state.height}`,
       preserveAspectRatio: 'none',
     });
-    modal.appendChild(svg);
+    mediaWrap.appendChild(svg);
 
     const sync = populateDraggableSvgLines(svg, state, {
       inline: false,
@@ -402,43 +544,32 @@ export function openCenteringLightbox(opts = {}) {
       mountRoot: document.body,
     });
 
-    const syncRect = () => {
-      if (closed || !activeOverlay || activeOverlay.svg !== svg) return;
-      const rect = getPaintedImgRect(imgEl);
-      if (!rect || rect.width < 40 || rect.height < 40) {
-        svg.style.visibility = 'hidden';
-        return;
-      }
-      svg.style.visibility = '';
-      svg.style.left = `${rect.left}px`;
-      svg.style.top = `${rect.top}px`;
-      svg.style.width = `${rect.width}px`;
-      svg.style.height = `${rect.height}px`;
-    };
-
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncRect) : null;
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(fitMediaBox) : null;
     if (ro) {
-      ro.observe(imgEl);
       ro.observe(stage);
     }
+    const vv = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport : null;
     const onLoad = () => {
-      syncRect();
+      fitMediaBox();
       if (sync) sync.syncAll();
     };
-    const onResize = () => syncRect();
+    const onResize = () => fitMediaBox();
     imgEl.addEventListener('load', onLoad);
     window.addEventListener('resize', onResize, { passive: true });
+    if (vv && typeof vv.addEventListener === 'function') {
+      vv.addEventListener('resize', onResize, { passive: true });
+    }
 
     let rafId = 0;
     if (typeof requestAnimationFrame === 'function') {
       rafId = requestAnimationFrame(() => {
-        syncRect();
+        fitMediaBox();
         if (sync) sync.syncAll();
       });
     }
 
-    activeOverlay = { svg, sync, state, rafId, ro, onLoad, onResize };
-    syncRect();
+    activeOverlay = { svg, sync, state, rafId, ro, vv, onLoad, onResize };
+    fitMediaBox();
     refreshHud(false);
   }
 
@@ -446,11 +577,13 @@ export function openCenteringLightbox(opts = {}) {
     const targetSide = side === 'back' && backUrl ? 'back' : 'front';
     const targetUrl = targetSide === 'back' ? backUrl : frontUrl;
     currentSide = targetSide;
+    resetZoom();
     updateTabSelection();
     cleanupActiveOverlay();
     refreshHud(false);
 
     if (!targetUrl) {
+      mediaWrap.hidden = true;
       imgEl.hidden = true;
       statusEl.textContent = `No full-res ${targetSide} scan available for this cert.`;
       statusEl.hidden = false;
@@ -459,6 +592,7 @@ export function openCenteringLightbox(opts = {}) {
 
     const myReq = ++reqSeq;
     const existingData = sideData[targetSide];
+    mediaWrap.hidden = true;
     imgEl.hidden = true;
     imgEl.alt = `${title} (${targetSide})`;
     statusEl.textContent = existingData
@@ -518,6 +652,7 @@ export function openCenteringLightbox(opts = {}) {
       const finalSrc = displaySrc || (data && data.url) || targetUrl;
       imgEl.src = finalSrc;
       imgEl.hidden = false;
+      mediaWrap.hidden = false;
       statusEl.hidden = true;
       mountInteractiveOverlay(data, finalSrc);
     } catch {
@@ -534,10 +669,198 @@ export function openCenteringLightbox(opts = {}) {
     return loadSide(side);
   }
 
+  // Dedicated lightbox pinch-to-zoom (1x-6x), 1-finger pan, wheel zoom, and double-tap zoom
+  const onStageTouchStart = (e) => {
+    if (closed || !e || !e.touches || mediaWrap.hidden) return;
+    if (e.touches.length >= 2) {
+      if (e.cancelable) e.preventDefault();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      pinchState = {
+        startDist: Math.max(10, dist),
+        startZoom: zoom,
+        startTx: tx,
+        startTy: ty,
+        startMidX: midX,
+        startMidY: midY,
+      };
+      panState = null;
+      lastTapAt = 0;
+      lastGestureAt = Date.now();
+      hideCenteringLoupe();
+      return;
+    }
+    if (e.touches.length === 1) {
+      if (isLineDragging() || isLineTarget(e.target)) return;
+      const t = e.touches[0];
+      const now = Date.now();
+      if (now - lastTapAt < 300 && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 28) {
+        if (e.cancelable) e.preventDefault();
+        lastTapAt = 0;
+        lastGestureAt = now;
+        if (zoom > 1.05) resetZoom();
+        else zoomAroundPoint(DOUBLE_TAP_ZOOM, t.clientX, t.clientY);
+        return;
+      }
+      lastTapAt = now;
+      lastTapX = t.clientX;
+      lastTapY = t.clientY;
+      if (zoom > 1.02) {
+        panState = {
+          kind: 'touch',
+          startX: t.clientX,
+          startY: t.clientY,
+          startTx: tx,
+          startTy: ty,
+          moved: false,
+        };
+      }
+    }
+  };
+
+  const onStageTouchMove = (e) => {
+    if (closed || !e || !e.touches) return;
+    if (e.touches.length >= 2) {
+      if (e.cancelable) e.preventDefault();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      if (!pinchState) {
+        pinchState = {
+          startDist: Math.max(10, dist),
+          startZoom: zoom,
+          startTx: tx,
+          startTy: ty,
+          startMidX: midX,
+          startMidY: midY,
+        };
+      }
+      const nextZoom = clampZoomVal(pinchState.startZoom * (dist / pinchState.startDist));
+      const { cx, cy } = getStageCenter();
+      const ratio = nextZoom / (pinchState.startZoom || 1);
+      const startDx = pinchState.startMidX - cx;
+      const startDy = pinchState.startMidY - cy;
+      tx = (midX - cx) - (startDx - pinchState.startTx) * ratio;
+      ty = (midY - cy) - (startDy - pinchState.startTy) * ratio;
+      zoom = nextZoom;
+      lastGestureAt = Date.now();
+      applyTransform();
+      return;
+    }
+    if (panState && panState.kind === 'touch' && e.touches.length === 1 && !isLineDragging()) {
+      if (e.cancelable) e.preventDefault();
+      const t = e.touches[0];
+      const dx = t.clientX - panState.startX;
+      const dy = t.clientY - panState.startY;
+      if (Math.hypot(dx, dy) > 3) panState.moved = true;
+      tx = panState.startTx + dx;
+      ty = panState.startTy + dy;
+      lastGestureAt = Date.now();
+      applyTransform();
+    }
+  };
+
+  const onStageTouchEnd = (e) => {
+    const remaining = e && e.touches ? e.touches.length : 0;
+    if (pinchState && remaining < 2) {
+      pinchState = null;
+      lastGestureAt = Date.now();
+      // Smoothly transition remaining single finger into pan if still zoomed in
+      if (remaining === 1 && zoom > 1.02 && !isLineDragging()) {
+        const t = e.touches[0];
+        panState = { kind: 'touch', startX: t.clientX, startY: t.clientY, startTx: tx, startTy: ty, moved: true };
+      } else {
+        panState = null;
+      }
+      applyTransform();
+    } else if (remaining === 0 && panState && panState.kind === 'touch') {
+      if (panState.moved) lastGestureAt = Date.now();
+      panState = null;
+      applyTransform();
+    }
+  };
+
+  const onStageGesture = (e) => {
+    if (e && e.cancelable) e.preventDefault();
+  };
+
+  const onStageWheel = (e) => {
+    if (closed || mediaWrap.hidden) return;
+    if (e.cancelable) e.preventDefault();
+    const factor = Math.exp(-e.deltaY * 0.0025);
+    zoomAroundPoint(zoom * factor, e.clientX, e.clientY);
+  };
+
+  const onMousePanMove = (e) => {
+    if (!panState || panState.kind !== 'mouse') return;
+    if (isLineDragging()) {
+      panState = null;
+      window.removeEventListener('pointermove', onMousePanMove, true);
+      window.removeEventListener('pointerup', onMousePanEnd, true);
+      window.removeEventListener('pointercancel', onMousePanEnd, true);
+      applyTransform();
+      return;
+    }
+    const dx = e.clientX - panState.startX;
+    const dy = e.clientY - panState.startY;
+    if (Math.hypot(dx, dy) > 3) panState.moved = true;
+    tx = panState.startTx + dx;
+    ty = panState.startTy + dy;
+    lastGestureAt = Date.now();
+    applyTransform();
+  };
+
+  const onMousePanEnd = () => {
+    if (panState && panState.kind === 'mouse' && panState.moved) {
+      lastGestureAt = Date.now();
+    }
+    panState = null;
+    window.removeEventListener('pointermove', onMousePanMove, true);
+    window.removeEventListener('pointerup', onMousePanEnd, true);
+    window.removeEventListener('pointercancel', onMousePanEnd, true);
+    applyTransform();
+  };
+
+  const onStagePointerDown = (e) => {
+    if (closed || !e || e.pointerType === 'touch' || (e.button && e.button !== 0)) return;
+    if (zoom <= 1.02 || isLineDragging() || isLineTarget(e.target)) return;
+    if (e.cancelable) e.preventDefault();
+    panState = {
+      kind: 'mouse',
+      startX: e.clientX,
+      startY: e.clientY,
+      startTx: tx,
+      startTy: ty,
+      moved: false,
+    };
+    window.addEventListener('pointermove', onMousePanMove, true);
+    window.addEventListener('pointerup', onMousePanEnd, true);
+    window.addEventListener('pointercancel', onMousePanEnd, true);
+  };
+
+  stage.addEventListener('touchstart', onStageTouchStart, { passive: false });
+  stage.addEventListener('touchmove', onStageTouchMove, { passive: false });
+  stage.addEventListener('touchend', onStageTouchEnd);
+  stage.addEventListener('touchcancel', onStageTouchEnd);
+  stage.addEventListener('gesturestart', onStageGesture, { passive: false });
+  stage.addEventListener('gesturechange', onStageGesture, { passive: false });
+  stage.addEventListener('wheel', onStageWheel, { passive: false });
+  stage.addEventListener('pointerdown', onStagePointerDown);
+
   frontTabBtn.addEventListener('click', () => switchSide('front'));
   if (backTabBtn) {
     backTabBtn.addEventListener('click', () => switchSide('back'));
   }
+
+  zoomResetBtn.addEventListener('click', (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    resetZoom();
+  });
 
   toggleBtn.addEventListener('click', (e) => {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -555,6 +878,7 @@ export function openCenteringLightbox(opts = {}) {
   });
 
   const onBackdropClick = (e) => {
+    if (Date.now() - lastGestureAt < 250) return;
     if (e && (e.target === modal || e.target === stage)) {
       close();
     }
@@ -575,6 +899,17 @@ export function openCenteringLightbox(opts = {}) {
     if (closed) return;
     closed = true;
     reqSeq++;
+    stage.removeEventListener('touchstart', onStageTouchStart);
+    stage.removeEventListener('touchmove', onStageTouchMove);
+    stage.removeEventListener('touchend', onStageTouchEnd);
+    stage.removeEventListener('touchcancel', onStageTouchEnd);
+    stage.removeEventListener('gesturestart', onStageGesture);
+    stage.removeEventListener('gesturechange', onStageGesture);
+    stage.removeEventListener('wheel', onStageWheel);
+    stage.removeEventListener('pointerdown', onStagePointerDown);
+    window.removeEventListener('pointermove', onMousePanMove, true);
+    window.removeEventListener('pointerup', onMousePanEnd, true);
+    window.removeEventListener('pointercancel', onMousePanEnd, true);
     window.removeEventListener('keydown', onKeyDown, true);
     modal.removeEventListener('click', onBackdropClick);
     cleanupActiveOverlay();
@@ -597,11 +932,15 @@ export function openCenteringLightbox(opts = {}) {
     modal,
     close,
     switchSide,
+    resetZoom,
     getState: () => ({
       closed,
       side: currentSide,
       showOverlay: activeState ? activeState.showOverlay : showOverlayBySide[currentSide],
       adjusted: activeState ? Boolean(activeState.adjusted) : false,
+      zoom,
+      tx,
+      ty,
       front: sideData.front,
       back: sideData.back,
       metrics: activeState && activeState.curLines && activeState.slab

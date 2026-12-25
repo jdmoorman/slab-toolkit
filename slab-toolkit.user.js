@@ -1132,10 +1132,21 @@
   border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#f0f6fc;font-size:18px;line-height:1;cursor:pointer;flex-shrink:0}
 #psa-cf-cl-lb .psa-cf-cl-lb-close:hover{background:rgba(255,255,255,.18)}
 #psa-cf-cl-lb .psa-cf-cl-lb-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
-  padding:14px 16px 78px;box-sizing:border-box;overflow:hidden}
+  padding:14px 16px 78px;box-sizing:border-box;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#psa-cf-cl-lb .psa-cf-cl-lb-media{position:relative;display:inline-block;line-height:0;max-width:100%;max-height:100%;
+  transform-origin:center center;will-change:transform;touch-action:none}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[data-zoomed="1"]{cursor:grab}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[data-panning="1"]{cursor:grabbing}
 #psa-cf-cl-lb .psa-cf-cl-lb-img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;
   user-select:none;-webkit-user-select:none;border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,.55)}
+#psa-cf-cl-lb .psa-cf-cl-lb-media[data-fitted="1"] > .psa-cf-cl-lb-img{width:100%;height:100%;max-width:none;max-height:none;object-fit:fill}
 #psa-cf-cl-lb .psa-cf-cl-lb-img[hidden]{display:none!important}
+#psa-cf-cl-lb .psa-cf-cl-lb-media > .psa-cf-cl-lb-svg{position:absolute;inset:0;left:0;top:0;width:100%;height:100%;z-index:2}
+#psa-cf-cl-lb .psa-cf-cl-lb-zoom-btn{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;padding:4px 9px;border-radius:999px;
+  border:1px solid rgba(52,190,139,.55);background:rgba(52,190,139,.18);color:#6ee7b7;cursor:pointer;line-height:1.2}
+#psa-cf-cl-lb .psa-cf-cl-lb-zoom-btn:hover{background:rgba(52,190,139,.28)}
+#psa-cf-cl-lb .psa-cf-cl-lb-zoom-btn[hidden]{display:none!important}
 #psa-cf-cl-lb .psa-cf-cl-lb-status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;
   border-radius:10px;background:rgba(15,18,22,.88);border:1px solid rgba(255,255,255,.16);color:#e6edf3;
   font-size:13.5px;font-weight:600;text-align:center;max-width:calc(100% - 32px)}
@@ -7000,7 +7011,7 @@ meta {
   }
   function ensureCenteringLoupe(mountRoot) {
     const parent = mountRoot || document.body;
-    if (!loupeBox) {
+    if (!loupeBox || loupeBox.ownerDocument && loupeBox.ownerDocument !== document) {
       loupeSvg = svgEl("svg", {
         class: "psa-cf-loupe-svg",
         preserveAspectRatio: "xMidYMid slice"
@@ -7236,10 +7247,60 @@ meta {
       svg.classList.toggle("psa-cf-hover-lr", !!(side && (side === "L" || side === "R")));
       svg.classList.toggle("psa-cf-hover-tb", !!(side && (side === "T" || side === "B")));
     };
-    const getLoupeMount = () => typeof svg.closest === "function" && svg.closest("dialog") || document.body;
+    const getLoupeMount = () => opts.mountRoot || typeof svg.closest === "function" && svg.closest("dialog") || document.body;
+    const activeTouchPointers = /* @__PURE__ */ new Set();
     let activeDrag = null;
+    const abortActiveDrag = (revert) => {
+      if (!activeDrag) return;
+      const { side, kind, grp, captureEl, pointerId, origA, origAdjusted } = activeDrag;
+      activeDrag = null;
+      grp.classList.remove("is-dragging");
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+      try {
+        captureEl.releasePointerCapture(pointerId);
+      } catch (_) {
+      }
+      loupeDragging = false;
+      hideCenteringLoupe(grp);
+      if (revert) {
+        state.curLines[side][kind].a = origA;
+        state.adjusted = origAdjusted;
+        syncLine(side, kind);
+        if (state.notify) state.notify();
+        if (opts.onChange) opts.onChange();
+      }
+      if (opts.onDragEnd) opts.onDragEnd();
+    };
+    const onGlobalPointerDown = (e) => {
+      if (!e || e.pointerType !== "touch" || e.pointerId == null) return;
+      if (e.isPrimary === true && !activeDrag) activeTouchPointers.clear();
+      activeTouchPointers.add(e.pointerId);
+      if (activeTouchPointers.size >= 2 && activeDrag) {
+        abortActiveDrag(true);
+      }
+    };
+    const onGlobalPointerEnd = (e) => {
+      if (!e || e.pointerType !== "touch" || e.pointerId == null) return;
+      activeTouchPointers.delete(e.pointerId);
+    };
+    const onGlobalTouchStart = (e) => {
+      if (e && e.touches && e.touches.length >= 2 && activeDrag) {
+        abortActiveDrag(true);
+      }
+    };
+    window.addEventListener("pointerdown", onGlobalPointerDown, { capture: true, passive: true });
+    window.addEventListener("pointerup", onGlobalPointerEnd, { capture: true, passive: true });
+    window.addEventListener("pointercancel", onGlobalPointerEnd, { capture: true, passive: true });
+    window.addEventListener("touchstart", onGlobalTouchStart, { capture: true, passive: true });
     const onMove = (e) => {
-      if (!activeDrag || activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId) return;
+      if (!activeDrag) return;
+      if (activeTouchPointers.size >= 2) {
+        abortActiveDrag(true);
+        return;
+      }
+      if (activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId) return;
       if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       const { side, kind, isLR, grp, startCoord, origA } = activeDrag;
@@ -7254,20 +7315,11 @@ meta {
     };
     const onUp = (e) => {
       if (!activeDrag || activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId) return;
-      e.stopPropagation();
-      const { grp, captureEl, pointerId } = activeDrag;
-      grp.classList.remove("is-dragging");
-      window.removeEventListener("pointermove", onMove, true);
-      window.removeEventListener("pointerup", onUp, true);
-      window.removeEventListener("pointercancel", onUp, true);
-      try {
-        captureEl.releasePointerCapture(pointerId);
-      } catch (_) {
+      if (e && e.pointerType === "touch" && e.pointerId != null) {
+        activeTouchPointers.delete(e.pointerId);
       }
-      activeDrag = null;
-      loupeDragging = false;
-      hideCenteringLoupe(grp);
-      if (opts.onDragEnd) opts.onDragEnd();
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      abortActiveDrag(e.type === "pointercancel");
     };
     for (const side of ["L", "R", "T", "B"]) {
       const isLR = side === "L" || side === "R";
@@ -7303,6 +7355,17 @@ meta {
         syncLine(side, kind);
         const onDown = (e) => {
           if (e.button && e.button !== 0) return;
+          if (e.pointerType === "touch") {
+            if (e.pointerId != null) activeTouchPointers.add(e.pointerId);
+            if (e.isPrimary === false || activeTouchPointers.size >= 2) {
+              if (activeDrag) abortActiveDrag(true);
+              return;
+            }
+          }
+          if (activeDrag) {
+            abortActiveDrag(true);
+            return;
+          }
           if (e.cancelable) e.preventDefault();
           e.stopPropagation();
           const p0 = clientToSvg(e.clientX, e.clientY);
@@ -7320,7 +7383,8 @@ meta {
             captureEl: grp,
             pointerId: e.pointerId,
             startCoord: pickIsLR ? p0.x : p0.y,
-            origA: state.curLines[pickSide][pickKind].a
+            origA: state.curLines[pickSide][pickKind].a,
+            origAdjusted: Boolean(state.adjusted)
           };
           loupeDragging = true;
           pickGrp.classList.add("is-dragging");
@@ -7353,7 +7417,14 @@ meta {
     ensureLoupeHoverTracker();
     return {
       syncAll,
+      isDragging: () => Boolean(activeDrag),
       destroy: () => {
+        abortActiveDrag(false);
+        activeTouchPointers.clear();
+        window.removeEventListener("pointerdown", onGlobalPointerDown, true);
+        window.removeEventListener("pointerup", onGlobalPointerEnd, true);
+        window.removeEventListener("pointercancel", onGlobalPointerEnd, true);
+        window.removeEventListener("touchstart", onGlobalTouchStart, true);
         loupeTargets.delete(loupeEntry);
       }
     };
@@ -7579,6 +7650,20 @@ meta {
       container.appendChild(svg);
       container.appendChild(hud);
       refresh();
+      const getFixedContainingOffset = (node) => {
+        if (!node || node === document.body || node === document.documentElement || typeof getComputedStyle !== "function") {
+          return { x: 0, y: 0 };
+        }
+        const cs = getComputedStyle(node);
+        if (!cs) return { x: 0, y: 0 };
+        const hasCb = cs.transform && cs.transform !== "none" || cs.backdropFilter && cs.backdropFilter !== "none" || cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none" || cs.filter && cs.filter !== "none" || cs.perspective && cs.perspective !== "none" || cs.contain && /(?:layout|paint|strict|content)/.test(cs.contain);
+        if (!hasCb || typeof node.getBoundingClientRect !== "function") return { x: 0, y: 0 };
+        const cr = node.getBoundingClientRect();
+        return {
+          x: cr.left + (node.clientLeft || 0),
+          y: cr.top + (node.clientTop || 0)
+        };
+      };
       let lastRect = null;
       const syncRect = () => {
         if (!activeLightbox || activeLightbox.svg !== svg) return;
@@ -7601,10 +7686,13 @@ meta {
           svg.style.visibility = "hidden";
         } else {
           svg.style.visibility = "";
-          if (!lastRect || Math.abs(rect.left - lastRect.left) > 0.25 || Math.abs(rect.top - lastRect.top) > 0.25 || Math.abs(rect.width - lastRect.width) > 0.25 || Math.abs(rect.height - lastRect.height) > 0.25) {
-            lastRect = rect;
-            svg.style.left = `${rect.left}px`;
-            svg.style.top = `${rect.top}px`;
+          const off = getFixedContainingOffset(container);
+          const left = rect.left - off.x;
+          const top = rect.top - off.y;
+          if (!lastRect || Math.abs(left - lastRect.left) > 0.25 || Math.abs(top - lastRect.top) > 0.25 || Math.abs(rect.width - lastRect.width) > 0.25 || Math.abs(rect.height - lastRect.height) > 0.25) {
+            lastRect = { left, top, width: rect.width, height: rect.height };
+            svg.style.left = `${left}px`;
+            svg.style.top = `${top}px`;
             svg.style.width = `${rect.width}px`;
             svg.style.height = `${rect.height}px`;
           }
@@ -7818,12 +7906,21 @@ meta {
         ro.observe(imgEl);
         ro.observe(host);
       }
+      const vv = typeof window !== "undefined" && window.visualViewport ? window.visualViewport : null;
       imgEl.addEventListener("load", syncInlinePos);
       window.addEventListener("resize", syncInlinePos, { passive: true });
+      if (vv && typeof vv.addEventListener === "function") {
+        vv.addEventListener("resize", syncInlinePos, { passive: true });
+        vv.addEventListener("scroll", syncInlinePos, { passive: true });
+      }
       state.cleanupInlinePos = () => {
         if (ro) ro.disconnect();
         imgEl.removeEventListener("load", syncInlinePos);
         window.removeEventListener("resize", syncInlinePos);
+        if (vv && typeof vv.removeEventListener === "function") {
+          vv.removeEventListener("resize", syncInlinePos);
+          vv.removeEventListener("scroll", syncInlinePos);
+        }
       };
       syncInlinePos();
       const sideLabel = state.sideKey === "back" ? "Back" : "Front";
@@ -12436,19 +12533,41 @@ ${preamble}
       title: "Close (Esc)"
     }, "×");
     const head = el("div", { className: "psa-cf-cl-lb-head" }, titleWrap, tabsWrap, closeBtn);
+    const MIN_ZOOM = 1;
+    const MAX_ZOOM = 6;
+    const DOUBLE_TAP_ZOOM = 2.5;
+    let zoom = 1;
+    let tx = 0;
+    let ty = 0;
+    let fittedW = 0;
+    let fittedH = 0;
+    let lastGestureAt = 0;
+    let lastTapAt = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    let pinchState = null;
+    let panState = null;
     const imgEl = el("img", {
       className: "psa-cf-cl-lb-img",
       alt: `${title} (${currentSide})`,
       hidden: true,
       draggable: false
     });
+    const mediaWrap = el("div", { className: "psa-cf-cl-lb-media", hidden: true }, imgEl);
     const statusEl = el("div", { className: "psa-cf-cl-lb-status" }, "Loading full-res scan…");
-    const stage = el("div", { className: "psa-cf-cl-lb-stage" }, imgEl, statusEl);
+    const stage = el("div", { className: "psa-cf-cl-lb-stage" }, mediaWrap, statusEl);
     const hudSideEl = el("span", { className: "psa-cf-lb-side" }, "Front");
     const hudGradeEl = el("span", { className: "psa-cf-psa-grade" }, "—");
     const hudLrEl = el("span", { className: "psa-cf-lb-metric" }, "L/R —");
     const hudTbEl = el("span", { className: "psa-cf-lb-metric" }, "T/B —");
     const hudNoteEl = el("span", { className: "psa-cf-cl-lb-note", hidden: true });
+    const zoomResetBtn = el("button", {
+      type: "button",
+      className: "psa-cf-cl-lb-zoom-btn",
+      hidden: true,
+      title: "Reset zoom to 1×",
+      "aria-label": "Reset zoom to 1×"
+    }, "1.0×");
     const toggleBtn = el("button", { type: "button", className: "psa-cf-lb-btn" }, showOverlayBySide[currentSide] !== false ? "Hide Guides" : "Show Guides");
     const resetBtn = el("button", { type: "button", className: "psa-cf-lb-btn", disabled: true }, "Reset");
     const hud = el(
@@ -12459,7 +12578,7 @@ ${preamble}
       hudLrEl,
       hudTbEl,
       hudNoteEl,
-      el("div", { className: "psa-cf-lb-actions" }, toggleBtn, resetBtn)
+      el("div", { className: "psa-cf-lb-actions" }, zoomResetBtn, toggleBtn, resetBtn)
     );
     const modal = el(
       "div",
@@ -12473,6 +12592,110 @@ ${preamble}
       stage,
       hud
     );
+    function isLineDragging() {
+      return Boolean(activeOverlay && activeOverlay.sync && typeof activeOverlay.sync.isDragging === "function" && activeOverlay.sync.isDragging());
+    }
+    function isLineTarget(node) {
+      return Boolean(node && typeof node.closest === "function" && node.closest(".psa-cf-ctr-line-grp"));
+    }
+    function clampZoomVal(z) {
+      return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number.isFinite(z) ? z : 1));
+    }
+    function getStageCenter() {
+      const r = typeof stage.getBoundingClientRect === "function" ? stage.getBoundingClientRect() : null;
+      if (r && r.width > 0 && r.height > 0) {
+        return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: r.width, h: r.height };
+      }
+      const vw = typeof window !== "undefined" && window.innerWidth ? window.innerWidth : 400;
+      const vh = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : 700;
+      return { cx: vw / 2, cy: vh / 2, w: vw, h: vh };
+    }
+    function clampPan(nx, ny, z) {
+      if (z <= 1.001) return { x: 0, y: 0 };
+      const baseW = fittedW || (typeof mediaWrap.getBoundingClientRect === "function" ? mediaWrap.getBoundingClientRect().width / z : 0) || 320;
+      const baseH = fittedH || (typeof mediaWrap.getBoundingClientRect === "function" ? mediaWrap.getBoundingClientRect().height / z : 0) || 520;
+      const maxX = Math.max(48, baseW * (z - 1) / 2 + 48);
+      const maxY = Math.max(48, baseH * (z - 1) / 2 + 48);
+      return {
+        x: Math.max(-maxX, Math.min(maxX, Number.isFinite(nx) ? nx : 0)),
+        y: Math.max(-maxY, Math.min(maxY, Number.isFinite(ny) ? ny : 0))
+      };
+    }
+    function applyTransform() {
+      if (zoom <= 1.005) {
+        zoom = 1;
+        tx = 0;
+        ty = 0;
+      } else {
+        const clamped = clampPan(tx, ty, zoom);
+        tx = clamped.x;
+        ty = clamped.y;
+      }
+      if (zoom > 1.005 || tx !== 0 || ty !== 0) {
+        mediaWrap.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${zoom.toFixed(3)})`;
+        mediaWrap.setAttribute("data-zoomed", "1");
+      } else {
+        mediaWrap.style.transform = "";
+        mediaWrap.removeAttribute("data-zoomed");
+      }
+      if (panState && panState.moved) mediaWrap.setAttribute("data-panning", "1");
+      else mediaWrap.removeAttribute("data-panning");
+      const zoomed = zoom > 1.02;
+      zoomResetBtn.hidden = !zoomed;
+      if (zoomed) {
+        const label = `${zoom.toFixed(1)}×`;
+        zoomResetBtn.textContent = label;
+        zoomResetBtn.setAttribute("aria-label", `Zoom ${label}. Tap to reset to 1×.`);
+      }
+    }
+    function resetZoom() {
+      zoom = 1;
+      tx = 0;
+      ty = 0;
+      pinchState = null;
+      panState = null;
+      applyTransform();
+    }
+    function zoomAroundPoint(nextZoom, clientX, clientY) {
+      const clamped = clampZoomVal(nextZoom);
+      const { cx, cy } = getStageCenter();
+      const dx = (Number.isFinite(clientX) ? clientX : cx) - cx;
+      const dy = (Number.isFinite(clientY) ? clientY : cy) - cy;
+      const ratio = clamped / (zoom || 1);
+      tx = dx - (dx - tx) * ratio;
+      ty = dy - (dy - ty) * ratio;
+      zoom = clamped;
+      applyTransform();
+    }
+    function fitMediaBox() {
+      if (closed) return;
+      const st = activeState;
+      const natW = imgEl.naturalWidth || 0 || st && st.width || 0;
+      const natH = imgEl.naturalHeight || 0 || st && st.height || 0;
+      const sr = typeof stage.getBoundingClientRect === "function" ? stage.getBoundingClientRect() : null;
+      if (!natW || !natH || !sr || sr.width <= 0 || sr.height <= 0) {
+        fittedW = 0;
+        fittedH = 0;
+        mediaWrap.removeAttribute("data-fitted");
+        mediaWrap.style.width = "";
+        mediaWrap.style.height = "";
+        return;
+      }
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(stage) : null;
+      const padL = cs ? parseFloat(cs.paddingLeft) || 0 : 0;
+      const padR = cs ? parseFloat(cs.paddingRight) || 0 : 0;
+      const padT = cs ? parseFloat(cs.paddingTop) || 0 : 0;
+      const padB = cs ? parseFloat(cs.paddingBottom) || 0 : 0;
+      const availW = Math.max(40, sr.width - padL - padR);
+      const availH = Math.max(40, sr.height - padT - padB);
+      const scale = Math.min(availW / natW, availH / natH);
+      fittedW = Math.max(40, Math.round(natW * scale * 10) / 10);
+      fittedH = Math.max(40, Math.round(natH * scale * 10) / 10);
+      mediaWrap.style.width = `${fittedW}px`;
+      mediaWrap.style.height = `${fittedH}px`;
+      mediaWrap.setAttribute("data-fitted", "1");
+      applyTransform();
+    }
     function cleanupActiveOverlay() {
       if (!activeOverlay) return;
       if (activeOverlay.rafId && typeof cancelAnimationFrame === "function") {
@@ -12486,6 +12709,9 @@ ${preamble}
       }
       if (activeOverlay.onResize) {
         window.removeEventListener("resize", activeOverlay.onResize);
+        if (activeOverlay.vv && typeof activeOverlay.vv.removeEventListener === "function") {
+          activeOverlay.vv.removeEventListener("resize", activeOverlay.onResize);
+        }
       }
       if (activeOverlay.onLoad) {
         imgEl.removeEventListener("load", activeOverlay.onLoad);
@@ -12579,61 +12805,53 @@ ${preamble}
       };
       activeState = state;
       const svg = svgEl("svg", {
-        class: "psa-cf-lb-svg",
+        class: "psa-cf-lb-svg psa-cf-cl-lb-svg",
         viewBox: `0 0 ${state.width} ${state.height}`,
         preserveAspectRatio: "none"
       });
-      modal.appendChild(svg);
+      mediaWrap.appendChild(svg);
       const sync = populateDraggableSvgLines(svg, state, {
         inline: false,
         imgEl,
         getRect: () => getPaintedImgRect(imgEl),
         mountRoot: document.body
       });
-      const syncRect = () => {
-        if (closed || !activeOverlay || activeOverlay.svg !== svg) return;
-        const rect = getPaintedImgRect(imgEl);
-        if (!rect || rect.width < 40 || rect.height < 40) {
-          svg.style.visibility = "hidden";
-          return;
-        }
-        svg.style.visibility = "";
-        svg.style.left = `${rect.left}px`;
-        svg.style.top = `${rect.top}px`;
-        svg.style.width = `${rect.width}px`;
-        svg.style.height = `${rect.height}px`;
-      };
-      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(syncRect) : null;
+      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(fitMediaBox) : null;
       if (ro) {
-        ro.observe(imgEl);
         ro.observe(stage);
       }
+      const vv = typeof window !== "undefined" && window.visualViewport ? window.visualViewport : null;
       const onLoad = () => {
-        syncRect();
+        fitMediaBox();
         if (sync) sync.syncAll();
       };
-      const onResize = () => syncRect();
+      const onResize = () => fitMediaBox();
       imgEl.addEventListener("load", onLoad);
       window.addEventListener("resize", onResize, { passive: true });
+      if (vv && typeof vv.addEventListener === "function") {
+        vv.addEventListener("resize", onResize, { passive: true });
+      }
       let rafId = 0;
       if (typeof requestAnimationFrame === "function") {
         rafId = requestAnimationFrame(() => {
-          syncRect();
+          fitMediaBox();
           if (sync) sync.syncAll();
         });
       }
-      activeOverlay = { svg, sync, state, rafId, ro, onLoad, onResize };
-      syncRect();
+      activeOverlay = { svg, sync, state, rafId, ro, vv, onLoad, onResize };
+      fitMediaBox();
       refreshHud(false);
     }
     async function loadSide(side) {
       const targetSide = side === "back" && backUrl ? "back" : "front";
       const targetUrl = targetSide === "back" ? backUrl : frontUrl;
       currentSide = targetSide;
+      resetZoom();
       updateTabSelection();
       cleanupActiveOverlay();
       refreshHud(false);
       if (!targetUrl) {
+        mediaWrap.hidden = true;
         imgEl.hidden = true;
         statusEl.textContent = `No full-res ${targetSide} scan available for this cert.`;
         statusEl.hidden = false;
@@ -12641,6 +12859,7 @@ ${preamble}
       }
       const myReq = ++reqSeq;
       const existingData = sideData[targetSide];
+      mediaWrap.hidden = true;
       imgEl.hidden = true;
       imgEl.alt = `${title} (${targetSide})`;
       statusEl.textContent = existingData ? `Loading full-res ${targetSide} scan…` : `Analyzing ${targetSide} centering…`;
@@ -12694,6 +12913,7 @@ ${preamble}
         const finalSrc = displaySrc || data && data.url || targetUrl;
         imgEl.src = finalSrc;
         imgEl.hidden = false;
+        mediaWrap.hidden = false;
         statusEl.hidden = true;
         mountInteractiveOverlay(data, finalSrc);
       } catch {
@@ -12708,10 +12928,186 @@ ${preamble}
       if (side === currentSide && activeState) return Promise.resolve();
       return loadSide(side);
     }
+    const onStageTouchStart = (e) => {
+      if (closed || !e || !e.touches || mediaWrap.hidden) return;
+      if (e.touches.length >= 2) {
+        if (e.cancelable) e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        pinchState = {
+          startDist: Math.max(10, dist),
+          startZoom: zoom,
+          startTx: tx,
+          startTy: ty,
+          startMidX: midX,
+          startMidY: midY
+        };
+        panState = null;
+        lastTapAt = 0;
+        lastGestureAt = Date.now();
+        hideCenteringLoupe();
+        return;
+      }
+      if (e.touches.length === 1) {
+        if (isLineDragging() || isLineTarget(e.target)) return;
+        const t = e.touches[0];
+        const now = Date.now();
+        if (now - lastTapAt < 300 && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 28) {
+          if (e.cancelable) e.preventDefault();
+          lastTapAt = 0;
+          lastGestureAt = now;
+          if (zoom > 1.05) resetZoom();
+          else zoomAroundPoint(DOUBLE_TAP_ZOOM, t.clientX, t.clientY);
+          return;
+        }
+        lastTapAt = now;
+        lastTapX = t.clientX;
+        lastTapY = t.clientY;
+        if (zoom > 1.02) {
+          panState = {
+            kind: "touch",
+            startX: t.clientX,
+            startY: t.clientY,
+            startTx: tx,
+            startTy: ty,
+            moved: false
+          };
+        }
+      }
+    };
+    const onStageTouchMove = (e) => {
+      if (closed || !e || !e.touches) return;
+      if (e.touches.length >= 2) {
+        if (e.cancelable) e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        if (!pinchState) {
+          pinchState = {
+            startDist: Math.max(10, dist),
+            startZoom: zoom,
+            startTx: tx,
+            startTy: ty,
+            startMidX: midX,
+            startMidY: midY
+          };
+        }
+        const nextZoom = clampZoomVal(pinchState.startZoom * (dist / pinchState.startDist));
+        const { cx, cy } = getStageCenter();
+        const ratio = nextZoom / (pinchState.startZoom || 1);
+        const startDx = pinchState.startMidX - cx;
+        const startDy = pinchState.startMidY - cy;
+        tx = midX - cx - (startDx - pinchState.startTx) * ratio;
+        ty = midY - cy - (startDy - pinchState.startTy) * ratio;
+        zoom = nextZoom;
+        lastGestureAt = Date.now();
+        applyTransform();
+        return;
+      }
+      if (panState && panState.kind === "touch" && e.touches.length === 1 && !isLineDragging()) {
+        if (e.cancelable) e.preventDefault();
+        const t = e.touches[0];
+        const dx = t.clientX - panState.startX;
+        const dy = t.clientY - panState.startY;
+        if (Math.hypot(dx, dy) > 3) panState.moved = true;
+        tx = panState.startTx + dx;
+        ty = panState.startTy + dy;
+        lastGestureAt = Date.now();
+        applyTransform();
+      }
+    };
+    const onStageTouchEnd = (e) => {
+      const remaining = e && e.touches ? e.touches.length : 0;
+      if (pinchState && remaining < 2) {
+        pinchState = null;
+        lastGestureAt = Date.now();
+        if (remaining === 1 && zoom > 1.02 && !isLineDragging()) {
+          const t = e.touches[0];
+          panState = { kind: "touch", startX: t.clientX, startY: t.clientY, startTx: tx, startTy: ty, moved: true };
+        } else {
+          panState = null;
+        }
+        applyTransform();
+      } else if (remaining === 0 && panState && panState.kind === "touch") {
+        if (panState.moved) lastGestureAt = Date.now();
+        panState = null;
+        applyTransform();
+      }
+    };
+    const onStageGesture = (e) => {
+      if (e && e.cancelable) e.preventDefault();
+    };
+    const onStageWheel = (e) => {
+      if (closed || mediaWrap.hidden) return;
+      if (e.cancelable) e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 25e-4);
+      zoomAroundPoint(zoom * factor, e.clientX, e.clientY);
+    };
+    const onMousePanMove = (e) => {
+      if (!panState || panState.kind !== "mouse") return;
+      if (isLineDragging()) {
+        panState = null;
+        window.removeEventListener("pointermove", onMousePanMove, true);
+        window.removeEventListener("pointerup", onMousePanEnd, true);
+        window.removeEventListener("pointercancel", onMousePanEnd, true);
+        applyTransform();
+        return;
+      }
+      const dx = e.clientX - panState.startX;
+      const dy = e.clientY - panState.startY;
+      if (Math.hypot(dx, dy) > 3) panState.moved = true;
+      tx = panState.startTx + dx;
+      ty = panState.startTy + dy;
+      lastGestureAt = Date.now();
+      applyTransform();
+    };
+    const onMousePanEnd = () => {
+      if (panState && panState.kind === "mouse" && panState.moved) {
+        lastGestureAt = Date.now();
+      }
+      panState = null;
+      window.removeEventListener("pointermove", onMousePanMove, true);
+      window.removeEventListener("pointerup", onMousePanEnd, true);
+      window.removeEventListener("pointercancel", onMousePanEnd, true);
+      applyTransform();
+    };
+    const onStagePointerDown = (e) => {
+      if (closed || !e || e.pointerType === "touch" || e.button && e.button !== 0) return;
+      if (zoom <= 1.02 || isLineDragging() || isLineTarget(e.target)) return;
+      if (e.cancelable) e.preventDefault();
+      panState = {
+        kind: "mouse",
+        startX: e.clientX,
+        startY: e.clientY,
+        startTx: tx,
+        startTy: ty,
+        moved: false
+      };
+      window.addEventListener("pointermove", onMousePanMove, true);
+      window.addEventListener("pointerup", onMousePanEnd, true);
+      window.addEventListener("pointercancel", onMousePanEnd, true);
+    };
+    stage.addEventListener("touchstart", onStageTouchStart, { passive: false });
+    stage.addEventListener("touchmove", onStageTouchMove, { passive: false });
+    stage.addEventListener("touchend", onStageTouchEnd);
+    stage.addEventListener("touchcancel", onStageTouchEnd);
+    stage.addEventListener("gesturestart", onStageGesture, { passive: false });
+    stage.addEventListener("gesturechange", onStageGesture, { passive: false });
+    stage.addEventListener("wheel", onStageWheel, { passive: false });
+    stage.addEventListener("pointerdown", onStagePointerDown);
     frontTabBtn.addEventListener("click", () => switchSide("front"));
     if (backTabBtn) {
       backTabBtn.addEventListener("click", () => switchSide("back"));
     }
+    zoomResetBtn.addEventListener("click", (e) => {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      resetZoom();
+    });
     toggleBtn.addEventListener("click", (e) => {
       if (e && typeof e.stopPropagation === "function") e.stopPropagation();
       if (!activeState) return;
@@ -12726,6 +13122,7 @@ ${preamble}
       refreshHud(true);
     });
     const onBackdropClick = (e) => {
+      if (Date.now() - lastGestureAt < 250) return;
       if (e && (e.target === modal || e.target === stage)) {
         close();
       }
@@ -12744,6 +13141,17 @@ ${preamble}
       if (closed) return;
       closed = true;
       reqSeq++;
+      stage.removeEventListener("touchstart", onStageTouchStart);
+      stage.removeEventListener("touchmove", onStageTouchMove);
+      stage.removeEventListener("touchend", onStageTouchEnd);
+      stage.removeEventListener("touchcancel", onStageTouchEnd);
+      stage.removeEventListener("gesturestart", onStageGesture);
+      stage.removeEventListener("gesturechange", onStageGesture);
+      stage.removeEventListener("wheel", onStageWheel);
+      stage.removeEventListener("pointerdown", onStagePointerDown);
+      window.removeEventListener("pointermove", onMousePanMove, true);
+      window.removeEventListener("pointerup", onMousePanEnd, true);
+      window.removeEventListener("pointercancel", onMousePanEnd, true);
       window.removeEventListener("keydown", onKeyDown, true);
       modal.removeEventListener("click", onBackdropClick);
       cleanupActiveOverlay();
@@ -12764,11 +13172,15 @@ ${preamble}
       modal,
       close,
       switchSide,
+      resetZoom,
       getState: () => ({
         closed,
         side: currentSide,
         showOverlay: activeState ? activeState.showOverlay : showOverlayBySide[currentSide],
         adjusted: activeState ? Boolean(activeState.adjusted) : false,
+        zoom,
+        tx,
+        ty,
         front: sideData.front,
         back: sideData.back,
         metrics: activeState && activeState.curLines && activeState.slab ? computeCenteringMetrics(activeState.curLines, activeState.slab, activeState.sideKey) : null

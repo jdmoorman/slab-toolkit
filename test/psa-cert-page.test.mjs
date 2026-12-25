@@ -8,6 +8,7 @@ import {
   computeCenteringMetrics,
   fetchImageBufferTryLarge,
   findClosestCenteringLine,
+  populateDraggableSvgLines,
   resetCenteringLines,
   runPsaCertPage,
 } from '../src/psa/cert-page.js';
@@ -84,6 +85,116 @@ describe('psa/cert-page: pure centering helpers and _next/image hi-res unwrappin
     assert.equal(res.hiRes, true);
     assert.equal(res.url, 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/front.jpg');
     assert.equal(requested[0], 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/front.jpg');
+    env.restore();
+    env = null;
+  });
+
+  it('populateDraggableSvgLines aborts & reverts line + adjusted state when a 2nd touch lands or pointercancel fires, commits normal 1-finger drags, and cleans up window listeners', () => {
+    const doc = env.document;
+    const win = env.window;
+    const activeWinListeners = new Map();
+    const origAdd = win.addEventListener.bind(win);
+    const origRemove = win.removeEventListener.bind(win);
+    win.addEventListener = (type, fn, opts) => {
+      const cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+      if (!activeWinListeners.has(type)) activeWinListeners.set(type, []);
+      activeWinListeners.get(type).push({ fn, cap });
+      return origAdd(type, fn, opts);
+    };
+    win.removeEventListener = (type, fn, opts) => {
+      const cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+      const list = activeWinListeners.get(type);
+      if (list) {
+        const idx = list.findIndex((e) => e.fn === fn && e.cap === cap);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      return origRemove(type, fn, opts);
+    };
+
+    const slab = { x0: 40, x1: 560, y0: 30, y1: 970, w: 520, h: 940 };
+    const autoLines = buildInitialLines(null, 600, 1000, 'front');
+    let notifyCount = 0;
+    const state = {
+      width: 600,
+      height: 1000,
+      slab,
+      sideKey: 'front',
+      showOverlay: true,
+      adjusted: false,
+      src: 'https://d1htnxwo4o0jhw.cloudfront.net/cert/12345678/front.jpg',
+      autoLines: cloneCenteringLines(autoLines),
+      curLines: cloneCenteringLines(autoLines),
+      notify: () => { notifyCount++; },
+    };
+
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 600 1000');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setRect({ left: 0, top: 0, width: 300, height: 500 });
+    doc.body.appendChild(svg);
+
+    const sync = populateDraggableSvgLines(svg, state, { inline: false, mountRoot: doc.body });
+    try {
+      const lOutGrp = svg.querySelector('.psa-cf-ctr-line-grp[data-side="L"][data-kind="out"]');
+      assert.ok(lOutGrp, 'expected L.out draggable line group');
+
+      const origA = state.curLines.L.out.a;
+      const startClientX = origA / 2; // 300px wide maps 600 viewBox units -> 2:1
+
+      // 1. Start single-finger touch drag on L.out and move it +5px (+10 viewBox units, within border range)
+      const p1Down = { type: 'pointerdown', pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: startClientX, clientY: 250, cancelable: true };
+      win.dispatchEvent(p1Down);
+      lOutGrp.dispatchEvent(p1Down);
+      assert.equal(sync.isDragging(), true);
+
+      win.dispatchEvent({ type: 'pointermove', pointerType: 'touch', pointerId: 1, clientX: startClientX + 5, clientY: 250, cancelable: true });
+      assert.ok(Math.abs(state.curLines.L.out.a - (origA + 10)) < 0.01, 'line should follow 1-finger touch drag');
+      assert.equal(state.adjusted, true);
+
+      // 2. Second finger lands (pinch start) -> must immediately abort drag & revert line + adjusted!
+      win.dispatchEvent({ type: 'pointerdown', pointerType: 'touch', pointerId: 2, isPrimary: false, button: 0, clientX: 200, clientY: 250 });
+      assert.equal(sync.isDragging(), false, '2nd touch must abort active line drag');
+      assert.equal(state.curLines.L.out.a, origA, '2nd touch must revert line to exact pre-drag position');
+      assert.equal(state.adjusted, false, '2nd touch must revert state.adjusted to false');
+      assert.equal(lOutGrp.classList.contains('is-dragging'), false);
+      assert.ok(notifyCount >= 2, 'revert must notify listeners to refresh HUD/row');
+
+      // Secondary touch hitting a line while 2 fingers are down must be ignored
+      lOutGrp.dispatchEvent({ type: 'pointerdown', pointerType: 'touch', pointerId: 2, isPrimary: false, button: 0, clientX: startClientX, clientY: 250 });
+      assert.equal(sync.isDragging(), false);
+
+      // Lift both fingers
+      win.dispatchEvent({ type: 'pointerup', pointerType: 'touch', pointerId: 2 });
+      win.dispatchEvent({ type: 'pointerup', pointerType: 'touch', pointerId: 1 });
+
+      // 3. pointercancel mid-drag also reverts cleanly
+      const p3Down = { type: 'pointerdown', pointerType: 'touch', pointerId: 3, isPrimary: true, button: 0, clientX: startClientX, clientY: 250, cancelable: true };
+      win.dispatchEvent(p3Down);
+      lOutGrp.dispatchEvent(p3Down);
+      assert.equal(sync.isDragging(), true);
+      win.dispatchEvent({ type: 'pointermove', pointerType: 'touch', pointerId: 3, clientX: startClientX + 5, clientY: 250, cancelable: true });
+      assert.notEqual(state.curLines.L.out.a, origA);
+      win.dispatchEvent({ type: 'pointercancel', pointerType: 'touch', pointerId: 3 });
+      assert.equal(sync.isDragging(), false);
+      assert.equal(state.curLines.L.out.a, origA, 'pointercancel must revert line');
+      assert.equal(state.adjusted, false, 'pointercancel must revert state.adjusted');
+
+      // 4. Normal 1-finger drag + pointerup commits the adjusted line
+      const p4Down = { type: 'pointerdown', pointerType: 'touch', pointerId: 4, isPrimary: true, button: 0, clientX: startClientX, clientY: 250, cancelable: true };
+      win.dispatchEvent(p4Down);
+      lOutGrp.dispatchEvent(p4Down);
+      win.dispatchEvent({ type: 'pointermove', pointerType: 'touch', pointerId: 4, clientX: startClientX + 4, clientY: 250, cancelable: true });
+      win.dispatchEvent({ type: 'pointerup', pointerType: 'touch', pointerId: 4 });
+      assert.equal(sync.isDragging(), false);
+      assert.ok(Math.abs(state.curLines.L.out.a - (origA + 8)) < 0.01, 'normal pointerup should commit drag');
+      assert.equal(state.adjusted, true);
+    } finally {
+      // 5. destroy() removes all global capture listeners
+      sync.destroy();
+    }
+    for (const evt of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart']) {
+      assert.equal((activeWinListeners.get(evt) || []).length, 0, `${evt} window listener must be cleaned up on destroy()`);
+    }
     env.restore();
     env = null;
   });

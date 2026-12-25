@@ -311,7 +311,7 @@ export function ensureLoupeHoverTracker() {
 
 export function ensureCenteringLoupe(mountRoot) {
   const parent = mountRoot || document.body;
-  if (!loupeBox) {
+  if (!loupeBox || (loupeBox.ownerDocument && loupeBox.ownerDocument !== document)) {
     loupeSvg = svgEl('svg', {
       class: 'psa-cf-loupe-svg',
       preserveAspectRatio: 'xMidYMid slice',
@@ -555,10 +555,61 @@ export function populateDraggableSvgLines(svg, state, opts = {}) {
     svg.classList.toggle('psa-cf-hover-tb', !!(side && (side === 'T' || side === 'B')));
   };
 
-  const getLoupeMount = () => (typeof svg.closest === 'function' && svg.closest('dialog')) || document.body;
+  const getLoupeMount = () => opts.mountRoot || (typeof svg.closest === 'function' && svg.closest('dialog')) || document.body;
+  const activeTouchPointers = new Set();
   let activeDrag = null;
+
+  const abortActiveDrag = (revert) => {
+    if (!activeDrag) return;
+    const { side, kind, grp, captureEl, pointerId, origA, origAdjusted } = activeDrag;
+    activeDrag = null;
+    grp.classList.remove('is-dragging');
+    window.removeEventListener('pointermove', onMove, true);
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', onUp, true);
+    try { captureEl.releasePointerCapture(pointerId); } catch (_) {}
+    loupeDragging = false;
+    hideCenteringLoupe(grp);
+    if (revert) {
+      state.curLines[side][kind].a = origA;
+      state.adjusted = origAdjusted;
+      syncLine(side, kind);
+      if (state.notify) state.notify();
+      if (opts.onChange) opts.onChange();
+    }
+    if (opts.onDragEnd) opts.onDragEnd();
+  };
+
+  const onGlobalPointerDown = (e) => {
+    if (!e || e.pointerType !== 'touch' || e.pointerId == null) return;
+    if (e.isPrimary === true && !activeDrag) activeTouchPointers.clear();
+    activeTouchPointers.add(e.pointerId);
+    // Second finger landed (pinch-to-zoom) -> immediately abort & revert any single-finger line drag
+    if (activeTouchPointers.size >= 2 && activeDrag) {
+      abortActiveDrag(true);
+    }
+  };
+  const onGlobalPointerEnd = (e) => {
+    if (!e || e.pointerType !== 'touch' || e.pointerId == null) return;
+    activeTouchPointers.delete(e.pointerId);
+  };
+  const onGlobalTouchStart = (e) => {
+    if (e && e.touches && e.touches.length >= 2 && activeDrag) {
+      abortActiveDrag(true);
+    }
+  };
+  window.addEventListener('pointerdown', onGlobalPointerDown, { capture: true, passive: true });
+  window.addEventListener('pointerup', onGlobalPointerEnd, { capture: true, passive: true });
+  window.addEventListener('pointercancel', onGlobalPointerEnd, { capture: true, passive: true });
+  window.addEventListener('touchstart', onGlobalTouchStart, { capture: true, passive: true });
+
   const onMove = (e) => {
-    if (!activeDrag || (activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId)) return;
+    if (!activeDrag) return;
+    if (activeTouchPointers.size >= 2) {
+      abortActiveDrag(true);
+      return;
+    }
+    if (activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId) return;
     if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     const { side, kind, isLR, grp, startCoord, origA } = activeDrag;
@@ -573,17 +624,11 @@ export function populateDraggableSvgLines(svg, state, opts = {}) {
   };
   const onUp = (e) => {
     if (!activeDrag || (activeDrag.pointerId != null && e.pointerId != null && e.pointerId !== activeDrag.pointerId)) return;
-    e.stopPropagation();
-    const { grp, captureEl, pointerId } = activeDrag;
-    grp.classList.remove('is-dragging');
-    window.removeEventListener('pointermove', onMove, true);
-    window.removeEventListener('pointerup', onUp, true);
-    window.removeEventListener('pointercancel', onUp, true);
-    try { captureEl.releasePointerCapture(pointerId); } catch (_) {}
-    activeDrag = null;
-    loupeDragging = false;
-    hideCenteringLoupe(grp);
-    if (opts.onDragEnd) opts.onDragEnd();
+    if (e && e.pointerType === 'touch' && e.pointerId != null) {
+      activeTouchPointers.delete(e.pointerId);
+    }
+    if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    abortActiveDrag(e.type === 'pointercancel');
   };
 
   for (const side of ['L', 'R', 'T', 'B']) {
@@ -621,6 +666,17 @@ export function populateDraggableSvgLines(svg, state, opts = {}) {
 
       const onDown = (e) => {
         if (e.button && e.button !== 0) return;
+        if (e.pointerType === 'touch') {
+          if (e.pointerId != null) activeTouchPointers.add(e.pointerId);
+          if (e.isPrimary === false || activeTouchPointers.size >= 2) {
+            if (activeDrag) abortActiveDrag(true);
+            return;
+          }
+        }
+        if (activeDrag) {
+          abortActiveDrag(true);
+          return;
+        }
         if (e.cancelable) e.preventDefault();
         e.stopPropagation();
         const p0 = clientToSvg(e.clientX, e.clientY);
@@ -640,6 +696,7 @@ export function populateDraggableSvgLines(svg, state, opts = {}) {
           pointerId: e.pointerId,
           startCoord: pickIsLR ? p0.x : p0.y,
           origA: state.curLines[pickSide][pickKind].a,
+          origAdjusted: Boolean(state.adjusted),
         };
         loupeDragging = true;
         pickGrp.classList.add('is-dragging');
@@ -671,7 +728,16 @@ export function populateDraggableSvgLines(svg, state, opts = {}) {
 
   return {
     syncAll,
-    destroy: () => { loupeTargets.delete(loupeEntry); },
+    isDragging: () => Boolean(activeDrag),
+    destroy: () => {
+      abortActiveDrag(false);
+      activeTouchPointers.clear();
+      window.removeEventListener('pointerdown', onGlobalPointerDown, true);
+      window.removeEventListener('pointerup', onGlobalPointerEnd, true);
+      window.removeEventListener('pointercancel', onGlobalPointerEnd, true);
+      window.removeEventListener('touchstart', onGlobalTouchStart, true);
+      loupeTargets.delete(loupeEntry);
+    },
   };
 }
 
@@ -910,6 +976,27 @@ export async function runPsaCertPage() {
     container.appendChild(hud);
     refresh();
 
+    const getFixedContainingOffset = (node) => {
+      if (!node || node === document.body || node === document.documentElement || typeof getComputedStyle !== 'function') {
+        return { x: 0, y: 0 };
+      }
+      const cs = getComputedStyle(node);
+      if (!cs) return { x: 0, y: 0 };
+      const hasCb =
+        (cs.transform && cs.transform !== 'none')
+        || (cs.backdropFilter && cs.backdropFilter !== 'none')
+        || (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== 'none')
+        || (cs.filter && cs.filter !== 'none')
+        || (cs.perspective && cs.perspective !== 'none')
+        || (cs.contain && /(?:layout|paint|strict|content)/.test(cs.contain));
+      if (!hasCb || typeof node.getBoundingClientRect !== 'function') return { x: 0, y: 0 };
+      const cr = node.getBoundingClientRect();
+      return {
+        x: cr.left + (node.clientLeft || 0),
+        y: cr.top + (node.clientTop || 0),
+      };
+    };
+
     let lastRect = null;
     const syncRect = () => {
       if (!activeLightbox || activeLightbox.svg !== svg) return;
@@ -932,16 +1019,19 @@ export async function runPsaCertPage() {
         svg.style.visibility = 'hidden';
       } else {
         svg.style.visibility = '';
+        const off = getFixedContainingOffset(container);
+        const left = rect.left - off.x;
+        const top = rect.top - off.y;
         if (
           !lastRect
-          || Math.abs(rect.left - lastRect.left) > 0.25
-          || Math.abs(rect.top - lastRect.top) > 0.25
+          || Math.abs(left - lastRect.left) > 0.25
+          || Math.abs(top - lastRect.top) > 0.25
           || Math.abs(rect.width - lastRect.width) > 0.25
           || Math.abs(rect.height - lastRect.height) > 0.25
         ) {
-          lastRect = rect;
-          svg.style.left = `${rect.left}px`;
-          svg.style.top = `${rect.top}px`;
+          lastRect = { left, top, width: rect.width, height: rect.height };
+          svg.style.left = `${left}px`;
+          svg.style.top = `${top}px`;
           svg.style.width = `${rect.width}px`;
           svg.style.height = `${rect.height}px`;
         }
@@ -1168,12 +1258,21 @@ export async function runPsaCertPage() {
       ro.observe(imgEl);
       ro.observe(host);
     }
+    const vv = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport : null;
     imgEl.addEventListener('load', syncInlinePos);
     window.addEventListener('resize', syncInlinePos, { passive: true });
+    if (vv && typeof vv.addEventListener === 'function') {
+      vv.addEventListener('resize', syncInlinePos, { passive: true });
+      vv.addEventListener('scroll', syncInlinePos, { passive: true });
+    }
     state.cleanupInlinePos = () => {
       if (ro) ro.disconnect();
       imgEl.removeEventListener('load', syncInlinePos);
       window.removeEventListener('resize', syncInlinePos);
+      if (vv && typeof vv.removeEventListener === 'function') {
+        vv.removeEventListener('resize', syncInlinePos);
+        vv.removeEventListener('scroll', syncInlinePos);
+      }
     };
     syncInlinePos();
 
