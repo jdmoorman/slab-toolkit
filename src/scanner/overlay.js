@@ -142,6 +142,7 @@ function normalizeScannerSettings(raw) {
   }
   return {
     psaGrades: [...unique].sort((a, b) => b - a),
+    showBackFirst: Boolean(src.showBackFirst),
   };
 }
 
@@ -337,6 +338,7 @@ export function createScannerWorkspace(options = {}) {
   function persistScannerSettings() {
     const snapshot = {
       psaGrades: [...scannerSettings.psaGrades],
+      showBackFirst: Boolean(scannerSettings.showBackFirst),
     };
     if (typeof options.saveSettings === 'function') {
       try { options.saveSettings(snapshot); } catch { /* ignore */ }
@@ -506,11 +508,38 @@ export function createScannerWorkspace(options = {}) {
     gradeToggleBtns.set(g, btn);
     gradeBtnList.push(btn);
   }
+  const showBackFirstBtn = el('button', {
+    type: 'button',
+    className: 'ws-settings-switch',
+    role: 'switch',
+    'aria-checked': 'false',
+    'aria-label': 'Show back first',
+    title: 'Opens full-res card view on the back scan when available',
+  });
+  showBackFirstBtn.addEventListener('click', () => {
+    scannerSettings = {
+      ...scannerSettings,
+      showBackFirst: !scannerSettings.showBackFirst,
+    };
+    persistScannerSettings();
+    syncSettingsPanelUi();
+  });
   const settingsPanel = el(
     'div',
     { className: 'ws-settings-panel', hidden: true },
     el('div', { className: 'ws-settings-title' }, 'PSA Grade Values'),
     el('div', { className: 'ws-settings-grades' }, ...gradeBtnList),
+    el(
+      'div',
+      { className: 'ws-settings-row' },
+      el(
+        'div',
+        { className: 'ws-settings-row-text' },
+        el('span', { className: 'ws-settings-row-label' }, 'Show back first'),
+        el('span', { className: 'ws-settings-row-hint' }, 'Opens full-res card view on the back scan when available'),
+      ),
+      showBackFirstBtn,
+    ),
   );
   function syncSettingsPanelUi() {
     const selected = new Set(scannerSettings.psaGrades);
@@ -520,6 +549,10 @@ export function createScannerWorkspace(options = {}) {
       if (on) btn.setAttribute('data-active', 'true');
       else btn.removeAttribute('data-active');
     }
+    const backFirstOn = Boolean(scannerSettings.showBackFirst);
+    showBackFirstBtn.setAttribute('aria-checked', backFirstOn ? 'true' : 'false');
+    if (backFirstOn) showBackFirstBtn.setAttribute('data-active', 'true');
+    else showBackFirstBtn.removeAttribute('data-active');
   }
   syncSettingsPanelUi();
 
@@ -951,7 +984,7 @@ export function createScannerWorkspace(options = {}) {
         }, thumbFrame);
         thumbBtn.addEventListener('click', (ev) => {
           if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          openItemCenteringInspector(item, 'front');
+          openItemCenteringInspector(item);
         });
         thumbInner = thumbBtn;
       }
@@ -1018,7 +1051,7 @@ export function createScannerWorkspace(options = {}) {
         if (ctrBtn) {
           ctrBtn.addEventListener('click', (ev) => {
             if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-            openItemCenteringInspector(item, 'front');
+            openItemCenteringInspector(item);
           });
           metaChildren.push(ctrBtn);
         }
@@ -1257,10 +1290,14 @@ export function createScannerWorkspace(options = {}) {
       });
   }
 
-  function openItemCenteringInspector(item, initialSide = 'front') {
+  function openItemCenteringInspector(item, initialSide) {
     if (closed || !canInspectCentering(item)) return null;
     const d = item.details;
     const key = item.key;
+    const backUrl = isPsaCertScanUrl(d.certBackImageUrl) ? d.certBackImageUrl : null;
+    const resolvedInitialSide = initialSide === 'back' || initialSide === 'front'
+      ? (initialSide === 'back' && backUrl ? 'back' : 'front')
+      : (scannerSettings.showBackFirst && backUrl ? 'back' : 'front');
     closeActiveLightbox();
     const handle = openCenteringLightboxFn({
       title: d.cardName || d.label || `${item.grader} #${item.cert}`,
@@ -1268,15 +1305,15 @@ export function createScannerWorkspace(options = {}) {
       grader: item.grader,
       gradeLabel: d.gradeLabel || d.grade || '',
       frontUrl: d.certFrontImageUrl,
-      backUrl: isPsaCertScanUrl(d.certBackImageUrl) ? d.certBackImageUrl : null,
+      backUrl,
       frontData: item.centering && item.centering.front ? item.centering.front : null,
       backData: item.centering && item.centering.back ? item.centering.back : null,
-      initialSide,
+      initialSide: resolvedInitialSide,
       analyzeUrl: analyzeCenteringFn,
       onMetricsChange: ({ sideKey, data, lines, metrics, adjusted }) => {
         const cur = itemsByKey.get(key);
         if (!cur) return;
-        if (!cur.centering) cur.centering = { status: 'ready', front: null, back: null };
+        if (!cur.centering) cur.centering = { status: sideKey === 'front' ? 'ready' : 'pending', front: null, back: null };
         const prevSide = cur.centering[sideKey] || {};
         cur.centering[sideKey] = {
           ...prevSide,
@@ -1925,6 +1962,7 @@ export function createScannerWorkspace(options = {}) {
       zoom: currentZoom,
       settings: {
         psaGrades: [...scannerSettings.psaGrades],
+        showBackFirst: Boolean(scannerSettings.showBackFirst),
       },
       items: getOrderedItems(),
       lastFrameW,

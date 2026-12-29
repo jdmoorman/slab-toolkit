@@ -11117,6 +11117,61 @@ ${preamble}
   border-color: var(--grade-color);
   color: var(--ws-fg);
 }
+.ws-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-border);
+}
+.ws-settings-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ws-settings-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-fg);
+}
+.ws-settings-row-hint {
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-settings-switch {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-surface);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.ws-settings-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ws-muted);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.ws-settings-switch[data-active="true"] {
+  background: var(--ws-accent);
+  border-color: var(--ws-accent);
+}
+.ws-settings-switch[data-active="true"]::after {
+  transform: translateX(18px);
+  background: #ffffff;
+}
 .ws-summary-card {
   background: var(--ws-card);
   border: 1px solid var(--ws-border);
@@ -12564,7 +12619,7 @@ ${preamble}
     const mediaWrap = el("div", { className: "psa-cf-cl-lb-media", hidden: true }, imgEl);
     const statusEl = el("div", { className: "psa-cf-cl-lb-status" }, "Loading full-res scan…");
     const stage = el("div", { className: "psa-cf-cl-lb-stage" }, mediaWrap, statusEl);
-    const hudSideEl = el("span", { className: "psa-cf-lb-side" }, "Front");
+    const hudSideEl = el("span", { className: "psa-cf-lb-side" }, currentSide === "back" ? "Back" : "Front");
     const hudGradeEl = el("span", { className: "psa-cf-psa-grade" }, "—");
     const hudLrEl = el("span", { className: "psa-cf-lb-metric" }, "L/R —");
     const hudTbEl = el("span", { className: "psa-cf-lb-metric" }, "T/B —");
@@ -13303,7 +13358,8 @@ ${preamble}
       if (Number.isInteger(n) && n >= 1 && n <= 10) unique.add(n);
     }
     return {
-      psaGrades: [...unique].sort((a, b) => b - a)
+      psaGrades: [...unique].sort((a, b) => b - a),
+      showBackFirst: Boolean(src.showBackFirst)
     };
   }
   function checkCardLadderSupport(grader, cert) {
@@ -13473,7 +13529,8 @@ ${preamble}
     }
     function persistScannerSettings() {
       const snapshot = {
-        psaGrades: [...scannerSettings.psaGrades]
+        psaGrades: [...scannerSettings.psaGrades],
+        showBackFirst: Boolean(scannerSettings.showBackFirst)
       };
       if (typeof options.saveSettings === "function") {
         try {
@@ -13630,11 +13687,38 @@ ${preamble}
       gradeToggleBtns.set(g, btn);
       gradeBtnList.push(btn);
     }
+    const showBackFirstBtn = el("button", {
+      type: "button",
+      className: "ws-settings-switch",
+      role: "switch",
+      "aria-checked": "false",
+      "aria-label": "Show back first",
+      title: "Opens full-res card view on the back scan when available"
+    });
+    showBackFirstBtn.addEventListener("click", () => {
+      scannerSettings = {
+        ...scannerSettings,
+        showBackFirst: !scannerSettings.showBackFirst
+      };
+      persistScannerSettings();
+      syncSettingsPanelUi();
+    });
     const settingsPanel = el(
       "div",
       { className: "ws-settings-panel", hidden: true },
       el("div", { className: "ws-settings-title" }, "PSA Grade Values"),
-      el("div", { className: "ws-settings-grades" }, ...gradeBtnList)
+      el("div", { className: "ws-settings-grades" }, ...gradeBtnList),
+      el(
+        "div",
+        { className: "ws-settings-row" },
+        el(
+          "div",
+          { className: "ws-settings-row-text" },
+          el("span", { className: "ws-settings-row-label" }, "Show back first"),
+          el("span", { className: "ws-settings-row-hint" }, "Opens full-res card view on the back scan when available")
+        ),
+        showBackFirstBtn
+      )
     );
     function syncSettingsPanelUi() {
       const selected = new Set(scannerSettings.psaGrades);
@@ -13644,6 +13728,10 @@ ${preamble}
         if (on) btn.setAttribute("data-active", "true");
         else btn.removeAttribute("data-active");
       }
+      const backFirstOn = Boolean(scannerSettings.showBackFirst);
+      showBackFirstBtn.setAttribute("aria-checked", backFirstOn ? "true" : "false");
+      if (backFirstOn) showBackFirstBtn.setAttribute("data-active", "true");
+      else showBackFirstBtn.removeAttribute("data-active");
     }
     syncSettingsPanelUi();
     let settingsOpen = false;
@@ -14030,7 +14118,7 @@ ${preamble}
           }, thumbFrame);
           thumbBtn.addEventListener("click", (ev) => {
             if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-            openItemCenteringInspector(item, "front");
+            openItemCenteringInspector(item);
           });
           thumbInner = thumbBtn;
         }
@@ -14090,7 +14178,7 @@ ${preamble}
           if (ctrBtn) {
             ctrBtn.addEventListener("click", (ev) => {
               if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-              openItemCenteringInspector(item, "front");
+              openItemCenteringInspector(item);
             });
             metaChildren.push(ctrBtn);
           }
@@ -14303,10 +14391,12 @@ ${preamble}
         }
       });
     }
-    function openItemCenteringInspector(item, initialSide = "front") {
+    function openItemCenteringInspector(item, initialSide) {
       if (closed || !canInspectCentering(item)) return null;
       const d = item.details;
       const key = item.key;
+      const backUrl = isPsaCertScanUrl(d.certBackImageUrl) ? d.certBackImageUrl : null;
+      const resolvedInitialSide = initialSide === "back" || initialSide === "front" ? initialSide === "back" && backUrl ? "back" : "front" : scannerSettings.showBackFirst && backUrl ? "back" : "front";
       closeActiveLightbox();
       const handle = openCenteringLightboxFn({
         title: d.cardName || d.label || `${item.grader} #${item.cert}`,
@@ -14314,15 +14404,15 @@ ${preamble}
         grader: item.grader,
         gradeLabel: d.gradeLabel || d.grade || "",
         frontUrl: d.certFrontImageUrl,
-        backUrl: isPsaCertScanUrl(d.certBackImageUrl) ? d.certBackImageUrl : null,
+        backUrl,
         frontData: item.centering && item.centering.front ? item.centering.front : null,
         backData: item.centering && item.centering.back ? item.centering.back : null,
-        initialSide,
+        initialSide: resolvedInitialSide,
         analyzeUrl: analyzeCenteringFn,
         onMetricsChange: ({ sideKey, data, lines, metrics, adjusted }) => {
           const cur = itemsByKey.get(key);
           if (!cur) return;
-          if (!cur.centering) cur.centering = { status: "ready", front: null, back: null };
+          if (!cur.centering) cur.centering = { status: sideKey === "front" ? "ready" : "pending", front: null, back: null };
           const prevSide = cur.centering[sideKey] || {};
           cur.centering[sideKey] = {
             ...prevSide,
@@ -14957,7 +15047,8 @@ ${preamble}
         zoomSupported,
         zoom: currentZoom,
         settings: {
-          psaGrades: [...scannerSettings.psaGrades]
+          psaGrades: [...scannerSettings.psaGrades],
+          showBackFirst: Boolean(scannerSettings.showBackFirst)
         },
         items: getOrderedItems(),
         lastFrameW,

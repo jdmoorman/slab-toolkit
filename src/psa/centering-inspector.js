@@ -263,7 +263,7 @@ export function openCenteringLightbox(opts = {}) {
   const stage = el('div', { className: 'psa-cf-cl-lb-stage' }, mediaWrap, statusEl);
 
   // Bottom HUD reuses `#psa-cf-lb-hud` so existing PSA HUD CSS + hover-loupe suppression work seamlessly
-  const hudSideEl = el('span', { className: 'psa-cf-lb-side' }, 'Front');
+  const hudSideEl = el('span', { className: 'psa-cf-lb-side' }, currentSide === 'back' ? 'Back' : 'Front');
   const hudGradeEl = el('span', { className: 'psa-cf-psa-grade' }, '—');
   const hudLrEl = el('span', { className: 'psa-cf-lb-metric' }, 'L/R —');
   const hudTbEl = el('span', { className: 'psa-cf-lb-metric' }, 'T/B —');

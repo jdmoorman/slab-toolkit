@@ -474,6 +474,61 @@ export const SCANNER_WORKSPACE_CSS = `
   border-color: var(--grade-color);
   color: var(--ws-fg);
 }
+.ws-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-border);
+}
+.ws-settings-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ws-settings-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-fg);
+}
+.ws-settings-row-hint {
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-settings-switch {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-surface);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.ws-settings-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ws-muted);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.ws-settings-switch[data-active="true"] {
+  background: var(--ws-accent);
+  border-color: var(--ws-accent);
+}
+.ws-settings-switch[data-active="true"]::after {
+  transform: translateX(18px);
+  background: #ffffff;
+}
 .ws-summary-card {
   background: var(--ws-card);
   border: 1px solid var(--ws-border);

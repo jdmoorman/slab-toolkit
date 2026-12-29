@@ -1162,9 +1162,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(settingsPanel.hidden, true);
       assert.equal(settingsBtn.getAttribute('aria-expanded'), 'false');
       assert.equal(settingsPanel.querySelectorAll('input[type="checkbox"]').length, 0, 'settings panel must not render a checkbox');
-      assert.deepEqual(ws1.getState().settings, { psaGrades: [10, 9, 8] });
+      assert.deepEqual(ws1.getState().settings, { psaGrades: [10, 9, 8], showBackFirst: false });
 
-      // Open panel -> shows 10..1 pills with 10, 9, 8 active
+      // Open panel -> shows 10..1 pills with 10, 9, 8 active + Show back first switch off
       settingsBtn.click();
       assert.equal(settingsPanel.hidden, false);
       assert.equal(settingsBtn.getAttribute('aria-expanded'), 'true');
@@ -1174,6 +1174,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
         gradeBtns.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent),
         ['10', '9', '8'],
       );
+      const backFirstSwitch = settingsPanel.querySelector('.ws-settings-switch');
+      assert.ok(backFirstSwitch, 'Show back first switch should be rendered in settings panel');
+      assert.equal(backFirstSwitch.getAttribute('role'), 'switch');
+      assert.equal(backFirstSwitch.getAttribute('aria-checked'), 'false');
 
       // Scan PSA 5 and CGC 9.5
       ws1.addDetections([
@@ -1203,7 +1207,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       btnFor(6).click();
       btnFor(8).click();
       assert.equal(lookupCalls, 2, 'changing grade settings must not re-fetch lookups');
-      assert.deepEqual(persisted, { psaGrades: [10, 9, 7, 6] });
+      assert.deepEqual(persisted, { psaGrades: [10, 9, 7, 6], showBackFirst: false });
       assert.deepEqual(getChipLabels('PSA:55555555'), ['10:', '9:', '7:', '6:', '5:']);
 
       const psaRow = ws1.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:55555555');
@@ -1213,19 +1217,22 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
 
       // Even if all grade pills are toggled off, the scanned card's own grade chip (5:) still renders automatically
       for (const g of [10, 9, 7, 6]) btnFor(g).click();
-      assert.deepEqual(persisted, { psaGrades: [] });
+      assert.deepEqual(persisted, { psaGrades: [], showBackFirst: false });
       assert.deepEqual(getChipLabels('PSA:55555555'), ['5:']);
       assert.deepEqual(getChipActive('PSA:55555555'), ['true']);
 
-      // Restore [10, 7] for reload persistence test
+      // Restore [10, 7] and toggle Show back first ON for reload persistence test
       btnFor(10).click();
       btnFor(7).click();
-      assert.deepEqual(persisted, { psaGrades: [10, 7] });
+      backFirstSwitch.click();
+      assert.equal(backFirstSwitch.getAttribute('aria-checked'), 'true');
+      assert.equal(backFirstSwitch.getAttribute('data-active'), 'true');
+      assert.deepEqual(persisted, { psaGrades: [10, 7], showBackFirst: true });
     } finally {
       ws1.close();
     }
 
-    // Mount fresh workspace -> restores saved [10, 7] automatically
+    // Mount fresh workspace -> restores saved [10, 7] and showBackFirst: true automatically
     const ws2 = createScannerWorkspace({
       mountContainer: content,
       bridge: makeFakeBridge(),
@@ -1235,7 +1242,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       saveSettings: (next) => { persisted = next; },
     });
     try {
-      assert.deepEqual(ws2.getState().settings, { psaGrades: [10, 7] });
+      assert.deepEqual(ws2.getState().settings, { psaGrades: [10, 7], showBackFirst: true });
+      const ws2Switch = ws2.shadowRoot.querySelector('.ws-settings-switch');
+      assert.equal(ws2Switch.getAttribute('aria-checked'), 'true');
       ws2.addDetections([{ grader: 'PSA', cert: '55555555' }]);
       await new Promise((r) => setTimeout(r, 20));
       const psaRow2 = ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:55555555');
@@ -1245,6 +1254,21 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       );
     } finally {
       ws2.close();
+    }
+
+    // Legacy persisted settings missing showBackFirst normalize safely to false
+    const ws3 = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      loadSettings: () => ({ psaGrades: [10, 9] }),
+      saveSettings: (next) => { persisted = next; },
+    });
+    try {
+      assert.deepEqual(ws3.getState().settings, { psaGrades: [10, 9], showBackFirst: false });
+    } finally {
+      ws3.close();
     }
   });
 });
@@ -1669,17 +1693,19 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
       assert.equal(rowStock.querySelector('.ws-thumb-btn'), null, 'stock-only PSA card must not have clickable centering thumbnail');
       assert.equal(rowCgc.querySelector('.ws-centering-pill'), null, 'non-PSA card must not show centering pill');
 
-      // Clicking centering pill opens lightbox WITHOUT toggling row expand drawer
+      // Clicking centering pill opens lightbox on front by default WITHOUT toggling row expand drawer
       pillA.click();
       assert.equal(openedLightboxes.length, 1);
       assert.equal(openedLightboxes[0].opts.frontUrl, frontA);
       assert.equal(openedLightboxes[0].opts.backUrl, backA);
+      assert.equal(openedLightboxes[0].opts.initialSide, 'front');
       assert.equal(rowA.dataset.expanded, 'false', 'clicking centering pill must not expand Pop Report drawer');
 
-      // Clicking thumbnail also opens lightbox WITHOUT toggling row expand drawer
+      // Clicking thumbnail also opens lightbox on front by default WITHOUT toggling row expand drawer
       rowA.querySelector('.ws-thumb-btn').click();
       assert.equal(openedLightboxes.length, 2);
       assert.equal(openedLightboxes[0].closed, true, 'opening second lightbox closes previous');
+      assert.equal(openedLightboxes[1].opts.initialSide, 'front');
       assert.equal(rowA.dataset.expanded, 'false', 'clicking thumbnail must not expand Pop Report drawer');
 
       // Live manual drag callback from lightbox updates row badge immediately
@@ -1693,10 +1719,28 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
       const updatedPillA = findRow('PSA:11111111').querySelector('.ws-centering-pill');
       assert.equal(updatedPillA.textContent, 'Centering: PSA 9 · 58/42 · 52/48');
       assert.equal(updatedPillA.dataset.gradeCls, 'is-g9');
+
+      // Enable Show back first -> list thumbnails remain front image, while tapping Card A opens on 'back' and Card B (no backUrl) falls back to 'front'
+      ws.shadowRoot.querySelector('.ws-settings-switch').click();
+      assert.equal(ws.getState().settings.showBackFirst, true);
+      assert.equal(findRow('PSA:11111111').querySelector('.ws-thumb').src, frontA);
+
+      findRow('PSA:11111111').querySelector('.ws-centering-pill').click();
+      assert.equal(openedLightboxes.length, 3);
+      assert.equal(openedLightboxes[2].opts.initialSide, 'back');
+
+      findRow('PSA:11111111').querySelector('.ws-thumb-btn').click();
+      assert.equal(openedLightboxes.length, 4);
+      assert.equal(openedLightboxes[3].opts.initialSide, 'back');
+
+      rowB.querySelector('.ws-thumb-btn').click();
+      assert.equal(openedLightboxes.length, 5);
+      assert.equal(openedLightboxes[4].opts.backUrl, null);
+      assert.equal(openedLightboxes[4].opts.initialSide, 'front');
     } finally {
       ws.close();
     }
-    assert.equal(openedLightboxes[1].closed, true, 'workspace close must close active centering lightbox');
+    assert.equal(openedLightboxes[4].closed, true, 'workspace close must close active centering lightbox');
   });
 
   it('analyzePsaCenteringUrl guards against stock URLs and openCenteringLightbox handles Front/Back lazy analysis, Reset, Escape close, and blob URL cleanup', async () => {
@@ -1841,6 +1885,108 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
     }
+  });
+
+  it('openCenteringLightbox supports initialSide: "back" immediately without loading front first, keeps Back guides hidden by default, and falls back to "front" without backUrl', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const frontUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/777/front.jpg';
+    const backUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/777/back.jpg';
+    const slab = { x0: 40, x1: 920, y0: 40, y1: 1560, w: 880, h: 1520 };
+    const mkLines = () => ({
+      L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } },
+      R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } },
+      T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } },
+      B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } },
+    });
+
+    const analyzeCalls = [];
+    const fetchCalls = [];
+    const lb = openCenteringLightbox({
+      title: '1999 Blastoise #2',
+      cert: '77777777',
+      gradeLabel: '9',
+      frontUrl,
+      backUrl,
+      initialSide: 'back',
+      fetchImage: async (u) => {
+        fetchCalls.push(u);
+        return { buf: new Uint8Array([1, 2, 3]).buffer, url: u, hiRes: true };
+      },
+      analyzeUrl: async (u, sideKey) => {
+        analyzeCalls.push(`${sideKey}:${u}`);
+        return {
+          ok: true,
+          sideKey,
+          url: u,
+          width: 960,
+          height: 1600,
+          slab,
+          initialLines: mkLines(),
+          lines: mkLines(),
+          metrics: { lr: [50.0, 50.0], tb: [50.0, 50.0], worst: 50.0, gradeLabel: 'PSA 10', gradeCls: 'is-g10' },
+          adjusted: false,
+        };
+      },
+    });
+
+    // Immediately highlights Back tab and HUD label before async load completes
+    const frontTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'front');
+    const backTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'back');
+    assert.equal(backTab.getAttribute('aria-selected'), 'true');
+    assert.equal(frontTab.getAttribute('aria-selected'), 'false');
+    assert.equal(lb.modal.querySelector('#psa-cf-lb-hud .psa-cf-lb-side').textContent, 'Back');
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(analyzeCalls, [`back:${backUrl}`], 'must analyze/load back scan immediately without loading front first');
+    assert.deepEqual(fetchCalls, []);
+    assert.equal(lb.getState().side, 'back');
+    assert.equal(lb.modal.querySelector('.psa-cf-cl-lb-img').src, backUrl);
+    assert.equal(lb.getState().showOverlay, false, 'back centering guides must stay hidden by default');
+    const toggleBtn = lb.modal.querySelectorAll('#psa-cf-lb-hud .psa-cf-lb-btn')[0];
+    assert.equal(toggleBtn.textContent, 'Show Guides');
+    assert.equal(lb.modal.querySelector('.psa-cf-lb-svg').style.display, 'none');
+
+    // Switching to Front lazily analyzes frontUrl and shows Front guides visible by default
+    frontTab.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(analyzeCalls, [`back:${backUrl}`, `front:${frontUrl}`]);
+    assert.equal(lb.getState().side, 'front');
+    assert.equal(frontTab.getAttribute('aria-selected'), 'true');
+    assert.equal(lb.modal.querySelector('.psa-cf-cl-lb-img').src, frontUrl);
+    assert.equal(lb.getState().showOverlay, true);
+    assert.equal(toggleBtn.textContent, 'Hide Guides');
+    assert.notEqual(lb.modal.querySelector('.psa-cf-lb-svg').style.display, 'none');
+    lb.close();
+
+    // Without backUrl, initialSide: 'back' falls back seamlessly to 'front'
+    const fallbackAnalyzeCalls = [];
+    const lbFallback = openCenteringLightbox({
+      title: 'Front Only',
+      cert: '88888888',
+      frontUrl,
+      backUrl: null,
+      initialSide: 'back',
+      analyzeUrl: async (u, sideKey) => {
+        fallbackAnalyzeCalls.push(`${sideKey}:${u}`);
+        return {
+          ok: true,
+          sideKey,
+          url: u,
+          width: 960,
+          height: 1600,
+          slab,
+          initialLines: mkLines(),
+          lines: mkLines(),
+          metrics: { lr: [50.0, 50.0], tb: [50.0, 50.0], worst: 50.0, gradeLabel: 'PSA 10', gradeCls: 'is-g10' },
+          adjusted: false,
+        };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(lbFallback.getState().side, 'front');
+    assert.deepEqual(fallbackAnalyzeCalls, [`front:${frontUrl}`]);
+    assert.equal(lbFallback.getState().showOverlay, true);
+    lbFallback.close();
   });
 
   it('openCenteringLightbox co-transforms img + SVG inside .psa-cf-cl-lb-media, supports 1x-6x pinch-zoom, 1-finger pan, HUD reset, side-switch reset, and cleans up all listeners', async () => {
