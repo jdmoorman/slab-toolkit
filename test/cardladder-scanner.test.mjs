@@ -422,7 +422,12 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*border-color\s+450ms\s+ease-out/);
       assert.match(SCANNER_WORKSPACE_CSS, /\.ws-video\s*\{[^}]*object-fit:\s*contain;/);
       assert.doesNotMatch(SCANNER_WORKSPACE_CSS, /object-fit:\s*cover/);
-      assert.match(SCANNER_WORKSPACE_CSS, /70svh/);
+      assert.doesNotMatch(SCANNER_WORKSPACE_CSS, /svh/);
+      assert.match(SCANNER_WORKSPACE_CSS, /:host\s*\{[^}]*flex:\s*1\s+0\s+100%;/);
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-scanner-card\s*\{[^}]*flex-shrink:\s*0;/);
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-stage\s*\{[^}]*flex-shrink:\s*0;/);
+      assert.equal(ws.host.style.width, '100%');
+      assert.equal(ws.host.style.flex, '1 0 100%');
       assert.equal(cameraStarts, 1);
 
       const scannerCard = ws.shadowRoot.querySelector('.ws-scanner-card');
@@ -438,12 +443,13 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(reticleBox.style.width, `${defaultRoi.w * 100}%`);
       assert.equal(reticleBox.style.height, `${defaultRoi.h * 100}%`);
 
-      // Portrait iPhone camera metadata updates stage aspect-ratio and barcode reticle ROI cleanly; same-ratio resize does not thrash
+      // Portrait iPhone camera metadata locks stage aspect-ratio once per session and updates barcode reticle ROI cleanly
       videoEl.videoWidth = 1080;
       videoEl.videoHeight = 1920;
       videoEl.dispatchEvent({ type: 'loadedmetadata' });
       assert.equal(stageEl.style.aspectRatio, '1080 / 1920');
       assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '0.562500');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'portrait');
       const portraitRoi = getLiveTargetRoi(1080, 1920);
       assert.ok(portraitRoi.y >= 0.12 && portraitRoi.y + portraitRoi.h <= 0.4001);
       assert.ok(portraitRoi.y + portraitRoi.h / 2 < 0.5);
@@ -452,15 +458,17 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(reticleBox.style.width, `${portraitRoi.w * 100}%`);
       assert.equal(reticleBox.style.height, `${portraitRoi.h * 100}%`);
 
+      // Mid-session loadedmetadata/resize events (e.g. lens switch, pinch-zoom, or Safari resize) must NOT resize stage
       videoEl.videoWidth = 1920;
       videoEl.videoHeight = 1080;
       videoEl.dispatchEvent({ type: 'loadedmetadata' });
-      assert.equal(stageEl.style.aspectRatio, '1920 / 1080');
+      assert.equal(stageEl.style.aspectRatio, '1080 / 1920');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'portrait');
 
-      videoEl.videoWidth = 1280;
-      videoEl.videoHeight = 720;
+      videoEl.videoWidth = 320;
+      videoEl.videoHeight = 240;
       videoEl.dispatchEvent({ type: 'resize' });
-      assert.equal(stageEl.style.aspectRatio, '1920 / 1080', 'equal-ratio resize should not thrash stage aspectRatio');
+      assert.equal(stageEl.style.aspectRatio, '1080 / 1920', 'mid-session resize must not alter locked stage aspectRatio');
 
       const stopBtns = ws.shadowRoot.querySelectorAll('.ws-btn-stop');
       const stopBtn = stopBtns[0];
@@ -472,13 +480,12 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(stopBtn.hidden, false);
       assert.equal(resumeBtn.hidden, true);
 
-      // Target reticle stays visible and matches 16:9 landscape ROI while camera is active
+      // Target reticle stays visible and stays locked to 9:16 portrait ROI while camera is active
       assert.equal(reticleLayer.hidden, false);
-      const landscapeRoi = getLiveTargetRoi(1920, 1080);
-      assert.equal(reticleBox.style.left, `${landscapeRoi.x * 100}%`);
-      assert.equal(reticleBox.style.top, `${landscapeRoi.y * 100}%`);
-      assert.equal(reticleBox.style.width, `${landscapeRoi.w * 100}%`);
-      assert.equal(reticleBox.style.height, `${landscapeRoi.h * 100}%`);
+      assert.equal(reticleBox.style.left, `${portraitRoi.x * 100}%`);
+      assert.equal(reticleBox.style.top, `${portraitRoi.y * 100}%`);
+      assert.equal(reticleBox.style.width, `${portraitRoi.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${portraitRoi.h * 100}%`);
       assert.deepEqual(
         ws.shadowRoot.querySelectorAll('.ws-reticle-corner').map((c) => c.dataset.pos),
         ['tl', 'tr', 'bl', 'br'],
@@ -573,7 +580,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(resumeBtn.hidden, false);
       assert.equal(reticleLayer.hidden, true);
 
-      // Resume Scanning -> re-expands viewfinder, shows Stop Camera & reticle, hides Resume Scanning
+      // Resume Scanning -> re-expands viewfinder, shows Stop Camera & reticle, hides Resume Scanning, unlocks aspect lock for new stream
+      videoEl.videoWidth = 0;
+      videoEl.videoHeight = 0;
       resumeBtn.click();
       await Promise.resolve();
       await Promise.resolve();
@@ -583,6 +592,23 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(stopBtn.hidden, false);
       assert.equal(resumeBtn.hidden, true);
       assert.equal(reticleLayer.hidden, false);
+
+      // Fresh stream locks once to 16:9 landscape and updates reticle ROI; subsequent mid-session resize is ignored
+      videoEl.videoWidth = 1920;
+      videoEl.videoHeight = 1080;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'landscape');
+      const landscapeRoi = getLiveTargetRoi(1920, 1080);
+      assert.equal(reticleBox.style.left, `${landscapeRoi.x * 100}%`);
+      assert.equal(reticleBox.style.top, `${landscapeRoi.y * 100}%`);
+      assert.equal(reticleBox.style.width, `${landscapeRoi.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${landscapeRoi.h * 100}%`);
+
+      videoEl.videoWidth = 640;
+      videoEl.videoHeight = 480;
+      videoEl.dispatchEvent({ type: 'resize' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080');
 
       // Remove BGS row via × button (without expanding/affecting other rows)
       const bgsRow = ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'BGS:0015432109');
@@ -609,6 +635,56 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(ws.getState().closed, true);
       assert.equal(trackStopped, 2);
       assert.equal(bridge.terminated, 1);
+    } finally {
+      if (!ws.getState().closed) ws.close();
+    }
+  });
+
+  it('clamps extreme transient camera aspect ratios to [0.45, 2.2] and unlocks only on camera restart', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+    const bridge = makeFakeBridge();
+    const ws = createScannerWorkspace({
+      mountContainer: content,
+      bridge,
+      getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }),
+      lookupSlab: async () => ({ ok: false }),
+    });
+
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const stageEl = ws.shadowRoot.querySelector('.ws-stage');
+      const videoEl = ws.shadowRoot.querySelector('.ws-video');
+      const stopBtn = ws.shadowRoot.querySelector('.ws-btn-stop');
+      const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
+
+      videoEl.videoWidth = 100;
+      videoEl.videoHeight = 1000;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '0.450000');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'portrait');
+
+      // Subsequent wide frame is ignored while locked
+      videoEl.videoWidth = 3000;
+      videoEl.videoHeight = 1000;
+      videoEl.dispatchEvent({ type: 'resize' });
+      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '0.450000');
+
+      // Restart camera to unlock and clamp upper bound 2.2
+      stopBtn.click();
+      videoEl.videoWidth = 0;
+      videoEl.videoHeight = 0;
+      resumeBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      videoEl.videoWidth = 3000;
+      videoEl.videoHeight = 1000;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), '2.200000');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'landscape');
     } finally {
       if (!ws.getState().closed) ws.close();
     }

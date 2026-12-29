@@ -293,6 +293,7 @@ export function createScannerWorkspace(options = {}) {
   let lastFrameW = 0;
   let lastFrameH = 0;
   let lastAspectRatio = 0;
+  let stageSizeLocked = false;
   let torchSupported = false;
   let torchOn = false;
   let torchBusy = false;
@@ -424,6 +425,11 @@ export function createScannerWorkspace(options = {}) {
   }
 
   const host = el('div', { id: WORKSPACE_HOST_ID });
+  host.style.display = 'block';
+  host.style.width = '100%';
+  host.style.minWidth = '0';
+  host.style.flex = '1 0 100%';
+  host.style.boxSizing = 'border-box';
   const shadow = host.attachShadow({ mode: 'open' });
   const styleNode = el('style', {}, SCANNER_WORKSPACE_CSS);
 
@@ -577,17 +583,27 @@ export function createScannerWorkspace(options = {}) {
   const isPortraitViewport = typeof window !== 'undefined' && Number(window.innerHeight) > Number(window.innerWidth);
   const defaultAspectRatio = isPortraitViewport ? (3 / 4) : (4 / 3);
   function applyStageAspectRatio(ratio, ratioStr, vw, vh) {
-    lastAspectRatio = ratio;
-    stage.style.setProperty('--ws-aspect', ratio.toFixed(6));
-    stage.style.aspectRatio = ratioStr;
-    applyReticleRoi(vw && vh ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(ratio, 1));
+    const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
+    lastAspectRatio = clampedRatio;
+    stage.style.setProperty('--ws-aspect', clampedRatio.toFixed(6));
+    stage.style.aspectRatio = clampedRatio === ratio ? ratioStr : clampedRatio.toFixed(6);
+    stage.setAttribute('data-orientation', clampedRatio < 1 ? 'portrait' : 'landscape');
+    const useExactDims = vw && vh && clampedRatio === ratio;
+    applyReticleRoi(useExactDims ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
   }
   function syncVideoAspectRatio() {
+    if (stageSizeLocked) return;
     const vw = videoEl.videoWidth;
     const vh = videoEl.videoHeight;
     if (!vw || !vh) return;
+    stageSizeLocked = true;
     const ratio = vw / vh;
-    if (lastAspectRatio > 0 && Math.abs(ratio - lastAspectRatio) <= 0.01) return;
+    const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
+    if (lastAspectRatio > 0 && Math.abs(clampedRatio - lastAspectRatio) <= 0.01) {
+      stage.setAttribute('data-orientation', clampedRatio < 1 ? 'portrait' : 'landscape');
+      applyReticleRoi(clampedRatio === ratio ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
+      return;
+    }
     applyStageAspectRatio(ratio, `${vw} / ${vh}`, vw, vh);
   }
   applyStageAspectRatio(defaultAspectRatio, isPortraitViewport ? '3 / 4' : '4 / 3');
@@ -1472,6 +1488,7 @@ export function createScannerWorkspace(options = {}) {
 
   function stopCamera() {
     cameraActive = false;
+    stageSizeLocked = false;
     roiMissStreak = 0;
     lastMfsrFrames = 0;
     if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
@@ -1518,6 +1535,7 @@ export function createScannerWorkspace(options = {}) {
   async function startCamera() {
     if (closed) return;
     cameraActive = true;
+    stageSizeLocked = false;
     activeVideoTrack = null;
     torchSupported = false;
     torchOn = false;

@@ -7,7 +7,9 @@ export const SCANNER_WORKSPACE_CSS = `
   all: initial;
   display: block;
   width: 100%;
-  flex: 1 1 auto;
+  min-width: 0;
+  flex: 1 0 100%;
+  box-sizing: border-box;
   font-family: Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   color: var(--ws-fg, #ffffff);
   background: var(--ws-bg, #09090b);
@@ -60,6 +62,7 @@ export const SCANNER_WORKSPACE_CSS = `
 }
 .ws-root {
   width: 100%;
+  min-width: 0;
   max-width: 1080px;
   margin: 0 auto;
   padding: 28px 24px 48px;
@@ -67,6 +70,7 @@ export const SCANNER_WORKSPACE_CSS = `
   flex-direction: column;
   gap: 18px;
   color: var(--ws-fg);
+  box-sizing: border-box;
 }
 .ws-header {
   display: flex;
@@ -117,6 +121,7 @@ export const SCANNER_WORKSPACE_CSS = `
 }
 .ws-scanner-card {
   width: 100%;
+  min-width: 0;
   max-width: 760px;
   margin: 0 auto;
   background: #07090e;
@@ -126,6 +131,8 @@ export const SCANNER_WORKSPACE_CSS = `
   display: flex;
   flex-direction: column;
   align-items: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
 }
 .ws-scanner-card[hidden] {
   display: none;
@@ -133,12 +140,10 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-stage {
   position: relative;
   width: 100%;
-  width: min(100%, calc(70vh * var(--ws-aspect, 1.333333)));
-  width: min(100%, calc(70svh * var(--ws-aspect, 1.333333)));
-  max-width: 100%;
+  min-width: 0;
+  max-width: 520px;
+  flex-shrink: 0;
   aspect-ratio: var(--ws-aspect, 4 / 3);
-  max-height: 70vh;
-  max-height: 70svh;
   min-height: 200px;
   background: #07090e;
   overflow: hidden;
@@ -147,8 +152,11 @@ export const SCANNER_WORKSPACE_CSS = `
   justify-content: center;
   touch-action: pan-y;
 }
+.ws-stage[data-orientation="portrait"] {
+  max-width: 420px;
+}
 .ws-stage[data-fallback="1"] {
-  width: 100%;
+  max-width: 100%;
 }
 .ws-video {
   width: 100%;

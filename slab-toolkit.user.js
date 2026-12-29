@@ -10650,7 +10650,9 @@ ${preamble}
   all: initial;
   display: block;
   width: 100%;
-  flex: 1 1 auto;
+  min-width: 0;
+  flex: 1 0 100%;
+  box-sizing: border-box;
   font-family: Lato, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   color: var(--ws-fg, #ffffff);
   background: var(--ws-bg, #09090b);
@@ -10703,6 +10705,7 @@ ${preamble}
 }
 .ws-root {
   width: 100%;
+  min-width: 0;
   max-width: 1080px;
   margin: 0 auto;
   padding: 28px 24px 48px;
@@ -10710,6 +10713,7 @@ ${preamble}
   flex-direction: column;
   gap: 18px;
   color: var(--ws-fg);
+  box-sizing: border-box;
 }
 .ws-header {
   display: flex;
@@ -10760,6 +10764,7 @@ ${preamble}
 }
 .ws-scanner-card {
   width: 100%;
+  min-width: 0;
   max-width: 760px;
   margin: 0 auto;
   background: #07090e;
@@ -10769,6 +10774,8 @@ ${preamble}
   display: flex;
   flex-direction: column;
   align-items: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
 }
 .ws-scanner-card[hidden] {
   display: none;
@@ -10776,12 +10783,10 @@ ${preamble}
 .ws-stage {
   position: relative;
   width: 100%;
-  width: min(100%, calc(70vh * var(--ws-aspect, 1.333333)));
-  width: min(100%, calc(70svh * var(--ws-aspect, 1.333333)));
-  max-width: 100%;
+  min-width: 0;
+  max-width: 520px;
+  flex-shrink: 0;
   aspect-ratio: var(--ws-aspect, 4 / 3);
-  max-height: 70vh;
-  max-height: 70svh;
   min-height: 200px;
   background: #07090e;
   overflow: hidden;
@@ -10790,8 +10795,11 @@ ${preamble}
   justify-content: center;
   touch-action: pan-y;
 }
+.ws-stage[data-orientation="portrait"] {
+  max-width: 420px;
+}
 .ws-stage[data-fallback="1"] {
-  width: 100%;
+  max-width: 100%;
 }
 .ws-video {
   width: 100%;
@@ -13422,6 +13430,7 @@ ${preamble}
     let lastFrameW = 0;
     let lastFrameH = 0;
     let lastAspectRatio = 0;
+    let stageSizeLocked = false;
     let torchSupported = false;
     let torchOn = false;
     let torchBusy = false;
@@ -13545,6 +13554,11 @@ ${preamble}
       }
     }
     const host = el("div", { id: WORKSPACE_HOST_ID });
+    host.style.display = "block";
+    host.style.width = "100%";
+    host.style.minWidth = "0";
+    host.style.flex = "1 0 100%";
+    host.style.boxSizing = "border-box";
     const shadow = host.attachShadow({ mode: "open" });
     const styleNode = el("style", {}, SCANNER_WORKSPACE_CSS);
     const statusPill = el("span", { className: "ws-status-pill" }, cameraActive ? "Camera Live" : "Camera Paused");
@@ -13686,17 +13700,27 @@ ${preamble}
     const isPortraitViewport = typeof window !== "undefined" && Number(window.innerHeight) > Number(window.innerWidth);
     const defaultAspectRatio = isPortraitViewport ? 3 / 4 : 4 / 3;
     function applyStageAspectRatio(ratio, ratioStr, vw, vh) {
-      lastAspectRatio = ratio;
-      stage.style.setProperty("--ws-aspect", ratio.toFixed(6));
-      stage.style.aspectRatio = ratioStr;
-      applyReticleRoi(vw && vh ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(ratio, 1));
+      const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
+      lastAspectRatio = clampedRatio;
+      stage.style.setProperty("--ws-aspect", clampedRatio.toFixed(6));
+      stage.style.aspectRatio = clampedRatio === ratio ? ratioStr : clampedRatio.toFixed(6);
+      stage.setAttribute("data-orientation", clampedRatio < 1 ? "portrait" : "landscape");
+      const useExactDims = vw && vh && clampedRatio === ratio;
+      applyReticleRoi(useExactDims ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
     }
     function syncVideoAspectRatio() {
+      if (stageSizeLocked) return;
       const vw = videoEl.videoWidth;
       const vh = videoEl.videoHeight;
       if (!vw || !vh) return;
+      stageSizeLocked = true;
       const ratio = vw / vh;
-      if (lastAspectRatio > 0 && Math.abs(ratio - lastAspectRatio) <= 0.01) return;
+      const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
+      if (lastAspectRatio > 0 && Math.abs(clampedRatio - lastAspectRatio) <= 0.01) {
+        stage.setAttribute("data-orientation", clampedRatio < 1 ? "portrait" : "landscape");
+        applyReticleRoi(clampedRatio === ratio ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
+        return;
+      }
       applyStageAspectRatio(ratio, `${vw} / ${vh}`, vw, vh);
     }
     applyStageAspectRatio(defaultAspectRatio, isPortraitViewport ? "3 / 4" : "4 / 3");
@@ -14495,6 +14519,7 @@ ${preamble}
     }
     function stopCamera() {
       cameraActive = false;
+      stageSizeLocked = false;
       roiMissStreak = 0;
       lastMfsrFrames = 0;
       if (typeof bridge.resetMfsr === "function") bridge.resetMfsr();
@@ -14555,6 +14580,7 @@ ${preamble}
     async function startCamera() {
       if (closed) return;
       cameraActive = true;
+      stageSizeLocked = false;
       activeVideoTrack = null;
       torchSupported = false;
       torchOn = false;
