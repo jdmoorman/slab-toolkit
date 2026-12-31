@@ -1162,9 +1162,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(settingsPanel.hidden, true);
       assert.equal(settingsBtn.getAttribute('aria-expanded'), 'false');
       assert.equal(settingsPanel.querySelectorAll('input[type="checkbox"]').length, 0, 'settings panel must not render a checkbox');
-      assert.deepEqual(ws1.getState().settings, { psaGrades: [10, 9, 8], showBackFirst: false });
+      assert.deepEqual(ws1.getState().settings, { psaGrades: [10, 9, 8], showBackFirst: false, centeringEnabled: true });
 
-      // Open panel -> shows 10..1 pills with 10, 9, 8 active + Show back first switch off
+      // Open panel -> shows 10..1 pills with 10, 9, 8 active + Show back first off + PSA centering on
       settingsBtn.click();
       assert.equal(settingsPanel.hidden, false);
       assert.equal(settingsBtn.getAttribute('aria-expanded'), 'true');
@@ -1174,10 +1174,16 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
         gradeBtns.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent),
         ['10', '9', '8'],
       );
-      const backFirstSwitch = settingsPanel.querySelector('.ws-settings-switch');
+      const backFirstSwitch = settingsPanel.querySelector('.ws-settings-switch[data-setting="showBackFirst"]');
       assert.ok(backFirstSwitch, 'Show back first switch should be rendered in settings panel');
       assert.equal(backFirstSwitch.getAttribute('role'), 'switch');
       assert.equal(backFirstSwitch.getAttribute('aria-checked'), 'false');
+
+      const centeringSwitch = settingsPanel.querySelector('.ws-settings-switch[data-setting="centeringEnabled"]');
+      assert.ok(centeringSwitch, 'PSA centering switch should be rendered in settings panel');
+      assert.equal(centeringSwitch.getAttribute('role'), 'switch');
+      assert.equal(centeringSwitch.getAttribute('aria-checked'), 'true');
+      assert.equal(centeringSwitch.getAttribute('data-active'), 'true');
 
       // Scan PSA 5 and CGC 9.5
       ws1.addDetections([
@@ -1207,7 +1213,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       btnFor(6).click();
       btnFor(8).click();
       assert.equal(lookupCalls, 2, 'changing grade settings must not re-fetch lookups');
-      assert.deepEqual(persisted, { psaGrades: [10, 9, 7, 6], showBackFirst: false });
+      assert.deepEqual(persisted, { psaGrades: [10, 9, 7, 6], showBackFirst: false, centeringEnabled: true });
       assert.deepEqual(getChipLabels('PSA:55555555'), ['10:', '9:', '7:', '6:', '5:']);
 
       const psaRow = ws1.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:55555555');
@@ -1217,22 +1223,25 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
 
       // Even if all grade pills are toggled off, the scanned card's own grade chip (5:) still renders automatically
       for (const g of [10, 9, 7, 6]) btnFor(g).click();
-      assert.deepEqual(persisted, { psaGrades: [], showBackFirst: false });
+      assert.deepEqual(persisted, { psaGrades: [], showBackFirst: false, centeringEnabled: true });
       assert.deepEqual(getChipLabels('PSA:55555555'), ['5:']);
       assert.deepEqual(getChipActive('PSA:55555555'), ['true']);
 
-      // Restore [10, 7] and toggle Show back first ON for reload persistence test
+      // Restore [10, 7], toggle Show back first ON, and toggle PSA centering OFF for reload persistence test
       btnFor(10).click();
       btnFor(7).click();
       backFirstSwitch.click();
+      centeringSwitch.click();
       assert.equal(backFirstSwitch.getAttribute('aria-checked'), 'true');
       assert.equal(backFirstSwitch.getAttribute('data-active'), 'true');
-      assert.deepEqual(persisted, { psaGrades: [10, 7], showBackFirst: true });
+      assert.equal(centeringSwitch.getAttribute('aria-checked'), 'false');
+      assert.equal(centeringSwitch.hasAttribute('data-active'), false);
+      assert.deepEqual(persisted, { psaGrades: [10, 7], showBackFirst: true, centeringEnabled: false });
     } finally {
       ws1.close();
     }
 
-    // Mount fresh workspace -> restores saved [10, 7] and showBackFirst: true automatically
+    // Mount fresh workspace -> restores saved [10, 7], showBackFirst: true, and centeringEnabled: false automatically
     const ws2 = createScannerWorkspace({
       mountContainer: content,
       bridge: makeFakeBridge(),
@@ -1242,9 +1251,11 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       saveSettings: (next) => { persisted = next; },
     });
     try {
-      assert.deepEqual(ws2.getState().settings, { psaGrades: [10, 7], showBackFirst: true });
-      const ws2Switch = ws2.shadowRoot.querySelector('.ws-settings-switch');
-      assert.equal(ws2Switch.getAttribute('aria-checked'), 'true');
+      assert.deepEqual(ws2.getState().settings, { psaGrades: [10, 7], showBackFirst: true, centeringEnabled: false });
+      const ws2BackSwitch = ws2.shadowRoot.querySelector('.ws-settings-switch[data-setting="showBackFirst"]');
+      const ws2CtrSwitch = ws2.shadowRoot.querySelector('.ws-settings-switch[data-setting="centeringEnabled"]');
+      assert.equal(ws2BackSwitch.getAttribute('aria-checked'), 'true');
+      assert.equal(ws2CtrSwitch.getAttribute('aria-checked'), 'false');
       ws2.addDetections([{ grader: 'PSA', cert: '55555555' }]);
       await new Promise((r) => setTimeout(r, 20));
       const psaRow2 = ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:55555555');
@@ -1256,7 +1267,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       ws2.close();
     }
 
-    // Legacy persisted settings missing showBackFirst normalize safely to false
+    // Legacy persisted settings missing showBackFirst & centeringEnabled normalize safely (false / true)
     const ws3 = createScannerWorkspace({
       mountContainer: content,
       bridge: makeFakeBridge(),
@@ -1266,7 +1277,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       saveSettings: (next) => { persisted = next; },
     });
     try {
-      assert.deepEqual(ws3.getState().settings, { psaGrades: [10, 9], showBackFirst: false });
+      assert.deepEqual(ws3.getState().settings, { psaGrades: [10, 9], showBackFirst: false, centeringEnabled: true });
     } finally {
       ws3.close();
     }
@@ -1743,6 +1754,104 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
     assert.equal(openedLightboxes[4].closed, true, 'workspace close must close active centering lightbox');
   });
 
+  it('disables background centering analysis and badges when PSA centering is toggled off while keeping full-res scans and lightbox active, and re-enables cleanly', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+
+    const frontA = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/frontA.jpg';
+    const backA = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/backA.jpg';
+    const frontB = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/222/frontB.jpg';
+
+    let persisted = { psaGrades: [10, 9, 8], showBackFirst: false, centeringEnabled: false };
+    const analyzedUrls = [];
+    const openedLightboxes = [];
+
+    const ws = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      loadSettings: () => persisted,
+      saveSettings: (next) => { persisted = next; },
+      lookupSlab: async (grader, cert) => {
+        if (cert === '11111111') {
+          return {
+            ok: true, grader: 'PSA', clGrader: 'psa', cert, label: 'Card A', cardName: 'Card A', grade: 'g10', gradeLabel: '10',
+            clValue: 500, imageUrl: frontA, certFrontImageUrl: frontA, certBackImageUrl: backA, keyGrades: [], allGrades: [],
+          };
+        }
+        return {
+          ok: true, grader: 'PSA', clGrader: 'psa', cert, label: 'Card B', cardName: 'Card B', grade: 'g9', gradeLabel: '9',
+          clValue: 250, imageUrl: frontB, certFrontImageUrl: frontB, certBackImageUrl: null, keyGrades: [], allGrades: [],
+        };
+      },
+      analyzeCentering: async (url, sideKey) => {
+        analyzedUrls.push(`${sideKey}:${url}`);
+        await new Promise((r) => setTimeout(r, 15));
+        return {
+          ok: true,
+          sideKey,
+          width: 960,
+          height: 1600,
+          slab: { x0: 40, x1: 920, y0: 40, y1: 1560, w: 880, h: 1520 },
+          initialLines: { L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } }, R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } }, T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } }, B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } } },
+          lines: { L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } }, R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } }, T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } }, B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } } },
+          metrics: { lr: [50.0, 50.0], tb: [50.0, 50.0], worst: 50.0, gradeLabel: 'PSA 10', gradeCls: 'is-g10' },
+          adjusted: false,
+        };
+      },
+      openCenteringLightbox: (opts) => {
+        const rec = { opts, closed: false };
+        openedLightboxes.push(rec);
+        return { close: () => { rec.closed = true; } };
+      },
+    });
+
+    try {
+      ws.addDetections([
+        { grader: 'PSA', cert: '11111111' },
+        { grader: 'PSA', cert: '22222222' },
+      ]);
+      await new Promise((r) => setTimeout(r, 60));
+
+      assert.deepEqual(analyzedUrls, [], 'must NOT run background centering when centeringEnabled is false');
+      const findRow = (k) => ws.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === k);
+      const rowA = findRow('PSA:11111111');
+      assert.equal(rowA.querySelector('.ws-thumb').src, frontA, 'must keep per-cert front thumbnail');
+      assert.equal(rowA.querySelector('.ws-centering-pill'), null, 'must hide centering badge on rows');
+
+      // Thumbnail click still opens full-res lightbox with centeringEnabled: false
+      rowA.querySelector('.ws-thumb-btn').click();
+      assert.equal(openedLightboxes.length, 1);
+      assert.equal(openedLightboxes[0].opts.frontUrl, frontA);
+      assert.equal(openedLightboxes[0].opts.backUrl, backA);
+      assert.equal(openedLightboxes[0].opts.centeringEnabled, false);
+
+      // Toggle PSA centering ON -> immediately enqueues & resolves centering for already-scanned cards
+      const ctrSwitch = ws.shadowRoot.querySelector('.ws-settings-switch[data-setting="centeringEnabled"]');
+      ctrSwitch.click();
+      assert.equal(ws.getState().settings.centeringEnabled, true);
+      assert.equal(persisted.centeringEnabled, true);
+
+      // While first card is in flight, toggling OFF cancels the second queued card cleanly
+      await Promise.resolve();
+      assert.equal(analyzedUrls.length, 1);
+      ctrSwitch.click();
+      assert.equal(ws.getState().settings.centeringEnabled, false);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(analyzedUrls.length, 1, 'cancelling mid-queue must skip remaining queued cards');
+      assert.equal(findRow('PSA:11111111').querySelector('.ws-centering-pill'), null, 'pills stay hidden while disabled');
+
+      // Toggle ON again and let all cards finish analyzing
+      ctrSwitch.click();
+      await new Promise((r) => setTimeout(r, 90));
+      assert.equal(analyzedUrls.length, 3);
+      assert.ok(findRow('PSA:11111111').querySelector('.ws-centering-pill'), 'row A centering pill appears once re-enabled');
+      assert.ok(findRow('PSA:22222222').querySelector('.ws-centering-pill'), 'row B centering pill appears once re-enabled');
+    } finally {
+      ws.close();
+    }
+  });
+
   it('analyzePsaCenteringUrl guards against stock URLs and openCenteringLightbox handles Front/Back lazy analysis, Reset, Escape close, and blob URL cleanup', async () => {
     env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
 
@@ -1987,6 +2096,106 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
     assert.deepEqual(fallbackAnalyzeCalls, [`front:${frontUrl}`]);
     assert.equal(lbFallback.getState().showOverlay, true);
     lbFallback.close();
+  });
+
+  it('openCenteringLightbox with centeringEnabled: false loads full-res Front & Back blob images, supports Front/Back switching and pinch-zoom, and runs zero centering analysis/SVG/HUD', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard', innerWidth: 390, innerHeight: 844 });
+
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const createdBlobs = [];
+    const revokedBlobs = [];
+    let blobSeq = 0;
+    URL.createObjectURL = () => {
+      const u = `blob:fullres-${++blobSeq}`;
+      createdBlobs.push(u);
+      return u;
+    };
+    URL.revokeObjectURL = (u) => { revokedBlobs.push(u); };
+
+    try {
+      const frontUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/999/front.jpg';
+      const backUrl = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/999/back.jpg';
+      const analyzeCalls = [];
+      const fetchCalls = [];
+
+      const lb = openCenteringLightbox({
+        title: '1999 Venusaur #15',
+        cert: '99999999',
+        gradeLabel: '9',
+        frontUrl,
+        backUrl,
+        centeringEnabled: false,
+        fetchImage: async (u) => {
+          fetchCalls.push(u);
+          return { buf: new Uint8Array([1, 2, 3, 4]).buffer, url: u, hiRes: true };
+        },
+        analyzeUrl: async (u, sideKey) => {
+          analyzeCalls.push(`${sideKey}:${u}`);
+          throw new Error('analyzeUrl must not be called when centeringEnabled is false');
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(analyzeCalls, [], 'zero analyzeUrl calls when centeringEnabled is false');
+      assert.deepEqual(fetchCalls, [frontUrl]);
+      assert.equal(lb.getState().centeringEnabled, false);
+      assert.equal(lb.getState().side, 'front');
+      assert.equal(lb.getState().showOverlay, false);
+
+      const img = lb.modal.querySelector('.psa-cf-cl-lb-img');
+      const stage = lb.modal.querySelector('.psa-cf-cl-lb-stage');
+      const hud = lb.modal.querySelector('#psa-cf-lb-hud');
+      const zoomResetBtn = lb.modal.querySelector('.psa-cf-cl-lb-zoom-btn');
+      assert.equal(img.src, 'blob:fullres-1');
+      assert.equal(lb.modal.querySelectorAll('.psa-cf-lb-svg').length, 0, 'must render zero SVG centering guides');
+      assert.equal(hud.hidden, true, 'HUD bar must stay hidden at 1x when centeringEnabled is false');
+      assert.equal(hud.querySelector('.psa-cf-lb-side').hidden, true);
+      assert.equal(hud.querySelector('.psa-cf-psa-grade').hidden, true);
+      for (const btn of hud.querySelectorAll('.psa-cf-lb-btn')) {
+        assert.equal(btn.hidden, true);
+      }
+
+      // Pinch-to-zoom still works and reveals only the compact zoom reset button
+      stage.getBoundingClientRect = () => ({ left: 0, top: 60, width: 390, height: 700, right: 390, bottom: 760 });
+      stage.dispatchEvent({
+        type: 'touchstart',
+        cancelable: true,
+        touches: [{ clientX: 150, clientY: 360 }, { clientX: 250, clientY: 360 }],
+        preventDefault() {},
+      });
+      stage.dispatchEvent({
+        type: 'touchmove',
+        cancelable: true,
+        touches: [{ clientX: 100, clientY: 360 }, { clientX: 300, clientY: 360 }],
+        preventDefault() {},
+      });
+      stage.dispatchEvent({ type: 'touchend', touches: [] });
+      assert.ok(lb.getState().zoom > 1.5);
+      assert.equal(hud.hidden, false, 'HUD wrapper becomes visible only to host zoomResetBtn when zoomed');
+      assert.equal(zoomResetBtn.hidden, false);
+      assert.equal(hud.querySelector('.psa-cf-lb-side').hidden, true, 'centering HUD labels stay hidden while zoomed');
+
+      zoomResetBtn.click();
+      assert.equal(lb.getState().zoom, 1);
+      assert.equal(hud.hidden, true, 'HUD wrapper hides again once zoom resets to 1x');
+
+      // Switch to Back tab -> fetches back full-res blob URL cleanly without running analyzeUrl
+      const backTab = lb.modal.querySelectorAll('.psa-cf-cl-lb-tab').find((b) => b.dataset.side === 'back');
+      backTab.click();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(analyzeCalls, []);
+      assert.deepEqual(fetchCalls, [frontUrl, backUrl]);
+      assert.equal(lb.getState().side, 'back');
+      assert.equal(img.src, 'blob:fullres-2');
+      assert.equal(lb.modal.querySelectorAll('.psa-cf-lb-svg').length, 0);
+
+      lb.close();
+      assert.deepEqual(revokedBlobs.sort(), [...createdBlobs].sort(), 'all full-res blob URLs revoked on close');
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 
   it('openCenteringLightbox co-transforms img + SVG inside .psa-cf-cl-lb-media, supports 1x-6x pinch-zoom, 1-finger pan, HUD reset, side-switch reset, and cleans up all listeners', async () => {

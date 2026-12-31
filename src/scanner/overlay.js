@@ -143,6 +143,7 @@ function normalizeScannerSettings(raw) {
   return {
     psaGrades: [...unique].sort((a, b) => b - a),
     showBackFirst: Boolean(src.showBackFirst),
+    centeringEnabled: src.centeringEnabled == null ? true : Boolean(src.centeringEnabled),
   };
 }
 
@@ -339,6 +340,7 @@ export function createScannerWorkspace(options = {}) {
     const snapshot = {
       psaGrades: [...scannerSettings.psaGrades],
       showBackFirst: Boolean(scannerSettings.showBackFirst),
+      centeringEnabled: Boolean(scannerSettings.centeringEnabled),
     };
     if (typeof options.saveSettings === 'function') {
       try { options.saveSettings(snapshot); } catch { /* ignore */ }
@@ -512,6 +514,7 @@ export function createScannerWorkspace(options = {}) {
     type: 'button',
     className: 'ws-settings-switch',
     role: 'switch',
+    dataset: { setting: 'showBackFirst' },
     'aria-checked': 'false',
     'aria-label': 'Show back first',
     title: 'Opens full-res card view on the back scan when available',
@@ -523,6 +526,44 @@ export function createScannerWorkspace(options = {}) {
     };
     persistScannerSettings();
     syncSettingsPanelUi();
+  });
+  const centeringEnabledBtn = el('button', {
+    type: 'button',
+    className: 'ws-settings-switch',
+    role: 'switch',
+    dataset: { setting: 'centeringEnabled' },
+    'aria-checked': 'true',
+    'aria-label': 'PSA centering',
+    title: 'Measure centering scores and show draggable guides',
+  });
+  centeringEnabledBtn.addEventListener('click', () => {
+    const nextEnabled = !scannerSettings.centeringEnabled;
+    scannerSettings = {
+      ...scannerSettings,
+      centeringEnabled: nextEnabled,
+    };
+    persistScannerSettings();
+    syncSettingsPanelUi();
+    if (!nextEnabled) {
+      centeringQueue.length = 0;
+      for (const item of itemsByKey.values()) {
+        if (item.centering && item.centering.status === 'pending') {
+          item.centering = {
+            status: 'none',
+            front: item.centering.front || null,
+            back: item.centering.back || null,
+          };
+        }
+      }
+      renderList();
+    } else {
+      for (const item of itemsByKey.values()) {
+        if (canInspectCentering(item) && (!item.centering || item.centering.status !== 'ready' || !item.centering.front)) {
+          enqueueCenteringForItem(item);
+        }
+      }
+      renderList();
+    }
   });
   const settingsPanel = el(
     'div',
@@ -540,6 +581,17 @@ export function createScannerWorkspace(options = {}) {
       ),
       showBackFirstBtn,
     ),
+    el(
+      'div',
+      { className: 'ws-settings-row' },
+      el(
+        'div',
+        { className: 'ws-settings-row-text' },
+        el('span', { className: 'ws-settings-row-label' }, 'PSA centering'),
+        el('span', { className: 'ws-settings-row-hint' }, 'Measure centering scores and show draggable guides'),
+      ),
+      centeringEnabledBtn,
+    ),
   );
   function syncSettingsPanelUi() {
     const selected = new Set(scannerSettings.psaGrades);
@@ -553,6 +605,10 @@ export function createScannerWorkspace(options = {}) {
     showBackFirstBtn.setAttribute('aria-checked', backFirstOn ? 'true' : 'false');
     if (backFirstOn) showBackFirstBtn.setAttribute('data-active', 'true');
     else showBackFirstBtn.removeAttribute('data-active');
+    const centeringOn = Boolean(scannerSettings.centeringEnabled);
+    centeringEnabledBtn.setAttribute('aria-checked', centeringOn ? 'true' : 'false');
+    if (centeringOn) centeringEnabledBtn.setAttribute('data-active', 'true');
+    else centeringEnabledBtn.removeAttribute('data-active');
   }
   syncSettingsPanelUi();
 
@@ -979,8 +1035,10 @@ export function createScannerWorkspace(options = {}) {
         const thumbBtn = el('button', {
           type: 'button',
           className: 'ws-thumb-btn',
-          title: 'Inspect full-res PSA centering',
-          'aria-label': `Inspect full-res centering for ${d.label || `${item.grader} #${item.cert}`}`,
+          title: scannerSettings.centeringEnabled ? 'Inspect full-res PSA centering' : 'View full-res PSA scan',
+          'aria-label': scannerSettings.centeringEnabled
+            ? `Inspect full-res centering for ${d.label || `${item.grader} #${item.cert}`}`
+            : `View full-res scan for ${d.label || `${item.grader} #${item.cert}`}`,
         }, thumbFrame);
         thumbBtn.addEventListener('click', (ev) => {
           if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -1019,7 +1077,7 @@ export function createScannerWorkspace(options = {}) {
         ),
         el('span', { className: 'ws-cert' }, `#${item.cert}`),
       ];
-      if (inspectable) {
+      if (inspectable && scannerSettings.centeringEnabled) {
         const ctr = item.centering;
         const frontM = ctr && ctr.front && ctr.front.metrics ? ctr.front.metrics : null;
         let ctrBtn = null;
@@ -1226,6 +1284,7 @@ export function createScannerWorkspace(options = {}) {
       item.centering = { status: 'none', front: null, back: null };
       return;
     }
+    if (!scannerSettings.centeringEnabled) return;
     if (item.centering && item.centering.status === 'ready' && item.centering.front) return;
     item.centering = {
       status: 'pending',
@@ -1239,7 +1298,7 @@ export function createScannerWorkspace(options = {}) {
   }
 
   function pumpCenteringQueue() {
-    if (closed || activeCentering >= 1 || centeringQueue.length === 0) return;
+    if (closed || !scannerSettings.centeringEnabled || activeCentering >= 1 || centeringQueue.length === 0) return;
     const key = centeringQueue.shift();
     const item = itemsByKey.get(key);
     if (!item || !canInspectCentering(item) || (item.centering && item.centering.status === 'ready' && item.centering.front)) {
@@ -1252,7 +1311,7 @@ export function createScannerWorkspace(options = {}) {
       .then(() => analyzeCenteringFn(frontUrl, 'front'))
       .then((res) => {
         const cur = itemsByKey.get(key);
-        if (!cur || closed) return;
+        if (!cur || closed || !scannerSettings.centeringEnabled) return;
         // Do not overwrite user-adjusted front metrics if they opened the lightbox first
         if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
         if (res && res.ok) {
@@ -1273,7 +1332,7 @@ export function createScannerWorkspace(options = {}) {
       })
       .catch(() => {
         const cur = itemsByKey.get(key);
-        if (!cur || closed) return;
+        if (!cur || closed || !scannerSettings.centeringEnabled) return;
         if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
         cur.centering = {
           status: 'error',
@@ -1284,7 +1343,7 @@ export function createScannerWorkspace(options = {}) {
       })
       .finally(() => {
         activeCentering--;
-        if (!closed && centeringQueue.length > 0) {
+        if (!closed && scannerSettings.centeringEnabled && centeringQueue.length > 0) {
           setTimeout(pumpCenteringQueue, 16);
         }
       });
@@ -1309,6 +1368,7 @@ export function createScannerWorkspace(options = {}) {
       frontData: item.centering && item.centering.front ? item.centering.front : null,
       backData: item.centering && item.centering.back ? item.centering.back : null,
       initialSide: resolvedInitialSide,
+      centeringEnabled: Boolean(scannerSettings.centeringEnabled),
       analyzeUrl: analyzeCenteringFn,
       onMetricsChange: ({ sideKey, data, lines, metrics, adjusted }) => {
         const cur = itemsByKey.get(key);
@@ -1932,7 +1992,7 @@ export function createScannerWorkspace(options = {}) {
   for (const item of itemsByKey.values()) {
     if (item.importable && item.status === 'loading') {
       lookupQueue.push(item.key);
-    } else if (canInspectCentering(item) && (!item.centering || item.centering.status !== 'ready')) {
+    } else if (scannerSettings.centeringEnabled && canInspectCentering(item) && (!item.centering || item.centering.status !== 'ready')) {
       enqueueCenteringForItem(item);
     }
   }
@@ -1963,6 +2023,7 @@ export function createScannerWorkspace(options = {}) {
       settings: {
         psaGrades: [...scannerSettings.psaGrades],
         showBackFirst: Boolean(scannerSettings.showBackFirst),
+        centeringEnabled: Boolean(scannerSettings.centeringEnabled),
       },
       items: getOrderedItems(),
       lastFrameW,

@@ -12555,6 +12555,7 @@ ${preamble}
     const backUrl = typeof opts.backUrl === "string" && opts.backUrl.trim() ? opts.backUrl.trim() : null;
     const analyzeUrl = opts.analyzeUrl || analyzePsaCenteringUrl;
     const fetchImage = opts.fetchImage || fetchImageBufferTryLarge;
+    const centeringEnabled = opts.centeringEnabled !== false;
     const onMetricsChange = typeof opts.onMetricsChange === "function" ? opts.onMetricsChange : null;
     const onClose = typeof opts.onClose === "function" ? opts.onClose : null;
     const sideData = {
@@ -12619,10 +12620,10 @@ ${preamble}
     const mediaWrap = el("div", { className: "psa-cf-cl-lb-media", hidden: true }, imgEl);
     const statusEl = el("div", { className: "psa-cf-cl-lb-status" }, "Loading full-res scan…");
     const stage = el("div", { className: "psa-cf-cl-lb-stage" }, mediaWrap, statusEl);
-    const hudSideEl = el("span", { className: "psa-cf-lb-side" }, currentSide === "back" ? "Back" : "Front");
-    const hudGradeEl = el("span", { className: "psa-cf-psa-grade" }, "—");
-    const hudLrEl = el("span", { className: "psa-cf-lb-metric" }, "L/R —");
-    const hudTbEl = el("span", { className: "psa-cf-lb-metric" }, "T/B —");
+    const hudSideEl = el("span", { className: "psa-cf-lb-side", hidden: !centeringEnabled }, currentSide === "back" ? "Back" : "Front");
+    const hudGradeEl = el("span", { className: "psa-cf-psa-grade", hidden: !centeringEnabled }, "—");
+    const hudLrEl = el("span", { className: "psa-cf-lb-metric", hidden: !centeringEnabled }, "L/R —");
+    const hudTbEl = el("span", { className: "psa-cf-lb-metric", hidden: !centeringEnabled }, "T/B —");
     const hudNoteEl = el("span", { className: "psa-cf-cl-lb-note", hidden: true });
     const zoomResetBtn = el("button", {
       type: "button",
@@ -12631,11 +12632,11 @@ ${preamble}
       title: "Reset zoom to 1×",
       "aria-label": "Reset zoom to 1×"
     }, "1.0×");
-    const toggleBtn = el("button", { type: "button", className: "psa-cf-lb-btn" }, showOverlayBySide[currentSide] !== false ? "Hide Guides" : "Show Guides");
-    const resetBtn = el("button", { type: "button", className: "psa-cf-lb-btn", disabled: true }, "Reset");
+    const toggleBtn = el("button", { type: "button", className: "psa-cf-lb-btn", hidden: !centeringEnabled }, showOverlayBySide[currentSide] !== false ? "Hide Guides" : "Show Guides");
+    const resetBtn = el("button", { type: "button", className: "psa-cf-lb-btn", disabled: true, hidden: !centeringEnabled }, "Reset");
     const hud = el(
       "div",
-      { id: "psa-cf-lb-hud", className: "psa-cf-cl-lb-hud" },
+      { id: "psa-cf-lb-hud", className: "psa-cf-cl-lb-hud psa-cf-lb-hud", hidden: !centeringEnabled },
       hudSideEl,
       hudGradeEl,
       hudLrEl,
@@ -12709,6 +12710,9 @@ ${preamble}
         const label = `${zoom.toFixed(1)}×`;
         zoomResetBtn.textContent = label;
         zoomResetBtn.setAttribute("aria-label", `Zoom ${label}. Tap to reset to 1×.`);
+      }
+      if (!centeringEnabled) {
+        hud.hidden = !zoomed;
       }
     }
     function resetZoom() {
@@ -12797,6 +12801,10 @@ ${preamble}
       hudSideEl.textContent = currentSide === "back" ? "Back" : "Front";
     }
     function refreshHud(notifyParent = false) {
+      if (!centeringEnabled) {
+        hud.hidden = zoom <= 1.02;
+        return;
+      }
       const st = activeState;
       hudSideEl.textContent = currentSide === "back" ? "Back" : "Front";
       if (!st || !st.curLines || !st.slab) {
@@ -12845,9 +12853,36 @@ ${preamble}
         });
       }
     }
+    function mountMediaLayout(svg = null, sync = null, state = null) {
+      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(fitMediaBox) : null;
+      if (ro) {
+        ro.observe(stage);
+      }
+      const vv = typeof window !== "undefined" && window.visualViewport ? window.visualViewport : null;
+      const onLoad = () => {
+        fitMediaBox();
+        if (sync) sync.syncAll();
+      };
+      const onResize = () => fitMediaBox();
+      imgEl.addEventListener("load", onLoad);
+      window.addEventListener("resize", onResize, { passive: true });
+      if (vv && typeof vv.addEventListener === "function") {
+        vv.addEventListener("resize", onResize, { passive: true });
+      }
+      let rafId = 0;
+      if (typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(() => {
+          fitMediaBox();
+          if (sync) sync.syncAll();
+        });
+      }
+      activeOverlay = { svg, sync, state, rafId, ro, vv, onLoad, onResize };
+      fitMediaBox();
+      refreshHud(false);
+    }
     function mountInteractiveOverlay(data, srcForLoupe) {
       cleanupActiveOverlay();
-      if (closed || !data || !data.slab || !data.width || !data.height) return;
+      if (closed || !centeringEnabled || !data || !data.slab || !data.width || !data.height) return;
       const autoLines = cloneCenteringLines(data.initialLines || data.lines);
       const curLines = cloneCenteringLines(data.lines || data.initialLines);
       const resolvedSide = data.sideKey || currentSide;
@@ -12879,31 +12914,7 @@ ${preamble}
         getRect: () => getPaintedImgRect(imgEl),
         mountRoot: document.body
       });
-      const ro = typeof ResizeObserver === "function" ? new ResizeObserver(fitMediaBox) : null;
-      if (ro) {
-        ro.observe(stage);
-      }
-      const vv = typeof window !== "undefined" && window.visualViewport ? window.visualViewport : null;
-      const onLoad = () => {
-        fitMediaBox();
-        if (sync) sync.syncAll();
-      };
-      const onResize = () => fitMediaBox();
-      imgEl.addEventListener("load", onLoad);
-      window.addEventListener("resize", onResize, { passive: true });
-      if (vv && typeof vv.addEventListener === "function") {
-        vv.addEventListener("resize", onResize, { passive: true });
-      }
-      let rafId = 0;
-      if (typeof requestAnimationFrame === "function") {
-        rafId = requestAnimationFrame(() => {
-          fitMediaBox();
-          if (sync) sync.syncAll();
-        });
-      }
-      activeOverlay = { svg, sync, state, rafId, ro, vv, onLoad, onResize };
-      fitMediaBox();
-      refreshHud(false);
+      mountMediaLayout(svg, sync, state);
     }
     async function loadSide(side) {
       const targetSide = side === "back" && backUrl ? "back" : "front";
@@ -12921,15 +12932,39 @@ ${preamble}
         return;
       }
       const myReq = ++reqSeq;
-      const existingData = sideData[targetSide];
+      const existingData = centeringEnabled ? sideData[targetSide] : null;
       mediaWrap.hidden = true;
       imgEl.hidden = true;
       imgEl.alt = `${title} (${targetSide})`;
-      statusEl.textContent = existingData ? `Loading full-res ${targetSide} scan…` : `Analyzing ${targetSide} centering…`;
+      statusEl.textContent = !centeringEnabled || existingData ? `Loading full-res ${targetSide} scan…` : `Analyzing ${targetSide} centering…`;
       statusEl.hidden = false;
       try {
         let data = existingData;
         let displaySrc = sideBlobUrls[targetSide];
+        if (!centeringEnabled) {
+          if (!displaySrc) {
+            try {
+              const fetched = await fetchImage(targetUrl);
+              if (closed || myReq !== reqSeq) return;
+              if (fetched && fetched.buf) {
+                const blobUrl = createBlobUrl(fetched.buf);
+                if (blobUrl) {
+                  sideBlobUrls[targetSide] = blobUrl;
+                  displaySrc = blobUrl;
+                }
+              }
+            } catch {
+            }
+          }
+          if (closed || myReq !== reqSeq) return;
+          const finalSrc2 = displaySrc || targetUrl;
+          imgEl.src = finalSrc2;
+          imgEl.hidden = false;
+          mediaWrap.hidden = false;
+          statusEl.hidden = true;
+          mountMediaLayout(null, null, null);
+          return;
+        }
         if (!data) {
           const res = await analyzeUrl(targetUrl, targetSide, { returnBlobUrl: true, fetchImage });
           if (closed || myReq !== reqSeq) {
@@ -12988,7 +13023,7 @@ ${preamble}
     function switchSide(side) {
       if (closed) return Promise.resolve();
       if (side === "back" && !backUrl) return Promise.resolve();
-      if (side === currentSide && activeState) return Promise.resolve();
+      if (side === currentSide && (activeState || activeOverlay)) return Promise.resolve();
       return loadSide(side);
     }
     const onStageTouchStart = (e) => {
@@ -13238,8 +13273,9 @@ ${preamble}
       resetZoom,
       getState: () => ({
         closed,
+        centeringEnabled,
         side: currentSide,
-        showOverlay: activeState ? activeState.showOverlay : showOverlayBySide[currentSide],
+        showOverlay: centeringEnabled ? activeState ? activeState.showOverlay : showOverlayBySide[currentSide] : false,
         adjusted: activeState ? Boolean(activeState.adjusted) : false,
         zoom,
         tx,
@@ -13359,7 +13395,8 @@ ${preamble}
     }
     return {
       psaGrades: [...unique].sort((a, b) => b - a),
-      showBackFirst: Boolean(src.showBackFirst)
+      showBackFirst: Boolean(src.showBackFirst),
+      centeringEnabled: src.centeringEnabled == null ? true : Boolean(src.centeringEnabled)
     };
   }
   function checkCardLadderSupport(grader, cert) {
@@ -13530,7 +13567,8 @@ ${preamble}
     function persistScannerSettings() {
       const snapshot = {
         psaGrades: [...scannerSettings.psaGrades],
-        showBackFirst: Boolean(scannerSettings.showBackFirst)
+        showBackFirst: Boolean(scannerSettings.showBackFirst),
+        centeringEnabled: Boolean(scannerSettings.centeringEnabled)
       };
       if (typeof options.saveSettings === "function") {
         try {
@@ -13691,6 +13729,7 @@ ${preamble}
       type: "button",
       className: "ws-settings-switch",
       role: "switch",
+      dataset: { setting: "showBackFirst" },
       "aria-checked": "false",
       "aria-label": "Show back first",
       title: "Opens full-res card view on the back scan when available"
@@ -13702,6 +13741,44 @@ ${preamble}
       };
       persistScannerSettings();
       syncSettingsPanelUi();
+    });
+    const centeringEnabledBtn = el("button", {
+      type: "button",
+      className: "ws-settings-switch",
+      role: "switch",
+      dataset: { setting: "centeringEnabled" },
+      "aria-checked": "true",
+      "aria-label": "PSA centering",
+      title: "Measure centering scores and show draggable guides"
+    });
+    centeringEnabledBtn.addEventListener("click", () => {
+      const nextEnabled = !scannerSettings.centeringEnabled;
+      scannerSettings = {
+        ...scannerSettings,
+        centeringEnabled: nextEnabled
+      };
+      persistScannerSettings();
+      syncSettingsPanelUi();
+      if (!nextEnabled) {
+        centeringQueue.length = 0;
+        for (const item of itemsByKey.values()) {
+          if (item.centering && item.centering.status === "pending") {
+            item.centering = {
+              status: "none",
+              front: item.centering.front || null,
+              back: item.centering.back || null
+            };
+          }
+        }
+        renderList();
+      } else {
+        for (const item of itemsByKey.values()) {
+          if (canInspectCentering(item) && (!item.centering || item.centering.status !== "ready" || !item.centering.front)) {
+            enqueueCenteringForItem(item);
+          }
+        }
+        renderList();
+      }
     });
     const settingsPanel = el(
       "div",
@@ -13718,6 +13795,17 @@ ${preamble}
           el("span", { className: "ws-settings-row-hint" }, "Opens full-res card view on the back scan when available")
         ),
         showBackFirstBtn
+      ),
+      el(
+        "div",
+        { className: "ws-settings-row" },
+        el(
+          "div",
+          { className: "ws-settings-row-text" },
+          el("span", { className: "ws-settings-row-label" }, "PSA centering"),
+          el("span", { className: "ws-settings-row-hint" }, "Measure centering scores and show draggable guides")
+        ),
+        centeringEnabledBtn
       )
     );
     function syncSettingsPanelUi() {
@@ -13732,6 +13820,10 @@ ${preamble}
       showBackFirstBtn.setAttribute("aria-checked", backFirstOn ? "true" : "false");
       if (backFirstOn) showBackFirstBtn.setAttribute("data-active", "true");
       else showBackFirstBtn.removeAttribute("data-active");
+      const centeringOn = Boolean(scannerSettings.centeringEnabled);
+      centeringEnabledBtn.setAttribute("aria-checked", centeringOn ? "true" : "false");
+      if (centeringOn) centeringEnabledBtn.setAttribute("data-active", "true");
+      else centeringEnabledBtn.removeAttribute("data-active");
     }
     syncSettingsPanelUi();
     let settingsOpen = false;
@@ -14113,8 +14205,8 @@ ${preamble}
           const thumbBtn = el("button", {
             type: "button",
             className: "ws-thumb-btn",
-            title: "Inspect full-res PSA centering",
-            "aria-label": `Inspect full-res centering for ${d.label || `${item.grader} #${item.cert}`}`
+            title: scannerSettings.centeringEnabled ? "Inspect full-res PSA centering" : "View full-res PSA scan",
+            "aria-label": scannerSettings.centeringEnabled ? `Inspect full-res centering for ${d.label || `${item.grader} #${item.cert}`}` : `View full-res scan for ${d.label || `${item.grader} #${item.cert}`}`
           }, thumbFrame);
           thumbBtn.addEventListener("click", (ev) => {
             if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
@@ -14146,7 +14238,7 @@ ${preamble}
           ),
           el("span", { className: "ws-cert" }, `#${item.cert}`)
         ];
-        if (inspectable) {
+        if (inspectable && scannerSettings.centeringEnabled) {
           const ctr = item.centering;
           const frontM = ctr && ctr.front && ctr.front.metrics ? ctr.front.metrics : null;
           let ctrBtn = null;
@@ -14334,6 +14426,7 @@ ${preamble}
         item.centering = { status: "none", front: null, back: null };
         return;
       }
+      if (!scannerSettings.centeringEnabled) return;
       if (item.centering && item.centering.status === "ready" && item.centering.front) return;
       item.centering = {
         status: "pending",
@@ -14346,7 +14439,7 @@ ${preamble}
       pumpCenteringQueue();
     }
     function pumpCenteringQueue() {
-      if (closed || activeCentering >= 1 || centeringQueue.length === 0) return;
+      if (closed || !scannerSettings.centeringEnabled || activeCentering >= 1 || centeringQueue.length === 0) return;
       const key = centeringQueue.shift();
       const item = itemsByKey.get(key);
       if (!item || !canInspectCentering(item) || item.centering && item.centering.status === "ready" && item.centering.front) {
@@ -14357,7 +14450,7 @@ ${preamble}
       activeCentering++;
       Promise.resolve().then(() => analyzeCenteringFn(frontUrl, "front")).then((res) => {
         const cur = itemsByKey.get(key);
-        if (!cur || closed) return;
+        if (!cur || closed || !scannerSettings.centeringEnabled) return;
         if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
         if (res && res.ok) {
           cur.centering = {
@@ -14376,7 +14469,7 @@ ${preamble}
         notifyItemsChange();
       }).catch(() => {
         const cur = itemsByKey.get(key);
-        if (!cur || closed) return;
+        if (!cur || closed || !scannerSettings.centeringEnabled) return;
         if (cur.centering && cur.centering.front && cur.centering.front.adjusted) return;
         cur.centering = {
           status: "error",
@@ -14386,7 +14479,7 @@ ${preamble}
         renderList();
       }).finally(() => {
         activeCentering--;
-        if (!closed && centeringQueue.length > 0) {
+        if (!closed && scannerSettings.centeringEnabled && centeringQueue.length > 0) {
           setTimeout(pumpCenteringQueue, 16);
         }
       });
@@ -14408,6 +14501,7 @@ ${preamble}
         frontData: item.centering && item.centering.front ? item.centering.front : null,
         backData: item.centering && item.centering.back ? item.centering.back : null,
         initialSide: resolvedInitialSide,
+        centeringEnabled: Boolean(scannerSettings.centeringEnabled),
         analyzeUrl: analyzeCenteringFn,
         onMetricsChange: ({ sideKey, data, lines, metrics, adjusted }) => {
           const cur = itemsByKey.get(key);
@@ -15020,7 +15114,7 @@ ${preamble}
     for (const item of itemsByKey.values()) {
       if (item.importable && item.status === "loading") {
         lookupQueue.push(item.key);
-      } else if (canInspectCentering(item) && (!item.centering || item.centering.status !== "ready")) {
+      } else if (scannerSettings.centeringEnabled && canInspectCentering(item) && (!item.centering || item.centering.status !== "ready")) {
         enqueueCenteringForItem(item);
       }
     }
@@ -15048,7 +15142,8 @@ ${preamble}
         zoom: currentZoom,
         settings: {
           psaGrades: [...scannerSettings.psaGrades],
-          showBackFirst: Boolean(scannerSettings.showBackFirst)
+          showBackFirst: Boolean(scannerSettings.showBackFirst),
+          centeringEnabled: Boolean(scannerSettings.centeringEnabled)
         },
         items: getOrderedItems(),
         lastFrameW,

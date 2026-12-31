@@ -185,6 +185,7 @@ export function openCenteringLightbox(opts = {}) {
   const backUrl = typeof opts.backUrl === 'string' && opts.backUrl.trim() ? opts.backUrl.trim() : null;
   const analyzeUrl = opts.analyzeUrl || analyzePsaCenteringUrl;
   const fetchImage = opts.fetchImage || fetchImageBufferTryLarge;
+  const centeringEnabled = opts.centeringEnabled !== false;
   const onMetricsChange = typeof opts.onMetricsChange === 'function' ? opts.onMetricsChange : null;
   const onClose = typeof opts.onClose === 'function' ? opts.onClose : null;
 
@@ -263,10 +264,10 @@ export function openCenteringLightbox(opts = {}) {
   const stage = el('div', { className: 'psa-cf-cl-lb-stage' }, mediaWrap, statusEl);
 
   // Bottom HUD reuses `#psa-cf-lb-hud` so existing PSA HUD CSS + hover-loupe suppression work seamlessly
-  const hudSideEl = el('span', { className: 'psa-cf-lb-side' }, currentSide === 'back' ? 'Back' : 'Front');
-  const hudGradeEl = el('span', { className: 'psa-cf-psa-grade' }, '—');
-  const hudLrEl = el('span', { className: 'psa-cf-lb-metric' }, 'L/R —');
-  const hudTbEl = el('span', { className: 'psa-cf-lb-metric' }, 'T/B —');
+  const hudSideEl = el('span', { className: 'psa-cf-lb-side', hidden: !centeringEnabled }, currentSide === 'back' ? 'Back' : 'Front');
+  const hudGradeEl = el('span', { className: 'psa-cf-psa-grade', hidden: !centeringEnabled }, '—');
+  const hudLrEl = el('span', { className: 'psa-cf-lb-metric', hidden: !centeringEnabled }, 'L/R —');
+  const hudTbEl = el('span', { className: 'psa-cf-lb-metric', hidden: !centeringEnabled }, 'T/B —');
   const hudNoteEl = el('span', { className: 'psa-cf-cl-lb-note', hidden: true });
   const zoomResetBtn = el('button', {
     type: 'button',
@@ -275,11 +276,11 @@ export function openCenteringLightbox(opts = {}) {
     title: 'Reset zoom to 1×',
     'aria-label': 'Reset zoom to 1×',
   }, '1.0×');
-  const toggleBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn' }, showOverlayBySide[currentSide] !== false ? 'Hide Guides' : 'Show Guides');
-  const resetBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn', disabled: true }, 'Reset');
+  const toggleBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn', hidden: !centeringEnabled }, showOverlayBySide[currentSide] !== false ? 'Hide Guides' : 'Show Guides');
+  const resetBtn = el('button', { type: 'button', className: 'psa-cf-lb-btn', disabled: true, hidden: !centeringEnabled }, 'Reset');
   const hud = el(
     'div',
-    { id: 'psa-cf-lb-hud', className: 'psa-cf-cl-lb-hud' },
+    { id: 'psa-cf-lb-hud', className: 'psa-cf-cl-lb-hud psa-cf-lb-hud', hidden: !centeringEnabled },
     hudSideEl,
     hudGradeEl,
     hudLrEl,
@@ -361,6 +362,9 @@ export function openCenteringLightbox(opts = {}) {
       const label = `${zoom.toFixed(1)}×`;
       zoomResetBtn.textContent = label;
       zoomResetBtn.setAttribute('aria-label', `Zoom ${label}. Tap to reset to 1×.`);
+    }
+    if (!centeringEnabled) {
+      hud.hidden = !zoomed;
     }
   }
 
@@ -452,6 +456,10 @@ export function openCenteringLightbox(opts = {}) {
   }
 
   function refreshHud(notifyParent = false) {
+    if (!centeringEnabled) {
+      hud.hidden = zoom <= 1.02;
+      return;
+    }
     const st = activeState;
     hudSideEl.textContent = currentSide === 'back' ? 'Back' : 'Front';
     if (!st || !st.curLines || !st.slab) {
@@ -504,9 +512,39 @@ export function openCenteringLightbox(opts = {}) {
     }
   }
 
+  function mountMediaLayout(svg = null, sync = null, state = null) {
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(fitMediaBox) : null;
+    if (ro) {
+      ro.observe(stage);
+    }
+    const vv = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport : null;
+    const onLoad = () => {
+      fitMediaBox();
+      if (sync) sync.syncAll();
+    };
+    const onResize = () => fitMediaBox();
+    imgEl.addEventListener('load', onLoad);
+    window.addEventListener('resize', onResize, { passive: true });
+    if (vv && typeof vv.addEventListener === 'function') {
+      vv.addEventListener('resize', onResize, { passive: true });
+    }
+
+    let rafId = 0;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        fitMediaBox();
+        if (sync) sync.syncAll();
+      });
+    }
+
+    activeOverlay = { svg, sync, state, rafId, ro, vv, onLoad, onResize };
+    fitMediaBox();
+    refreshHud(false);
+  }
+
   function mountInteractiveOverlay(data, srcForLoupe) {
     cleanupActiveOverlay();
-    if (closed || !data || !data.slab || !data.width || !data.height) return;
+    if (closed || !centeringEnabled || !data || !data.slab || !data.width || !data.height) return;
 
     const autoLines = cloneCenteringLines(data.initialLines || data.lines);
     const curLines = cloneCenteringLines(data.lines || data.initialLines);
@@ -544,33 +582,7 @@ export function openCenteringLightbox(opts = {}) {
       mountRoot: document.body,
     });
 
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(fitMediaBox) : null;
-    if (ro) {
-      ro.observe(stage);
-    }
-    const vv = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport : null;
-    const onLoad = () => {
-      fitMediaBox();
-      if (sync) sync.syncAll();
-    };
-    const onResize = () => fitMediaBox();
-    imgEl.addEventListener('load', onLoad);
-    window.addEventListener('resize', onResize, { passive: true });
-    if (vv && typeof vv.addEventListener === 'function') {
-      vv.addEventListener('resize', onResize, { passive: true });
-    }
-
-    let rafId = 0;
-    if (typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(() => {
-        fitMediaBox();
-        if (sync) sync.syncAll();
-      });
-    }
-
-    activeOverlay = { svg, sync, state, rafId, ro, vv, onLoad, onResize };
-    fitMediaBox();
-    refreshHud(false);
+    mountMediaLayout(svg, sync, state);
   }
 
   async function loadSide(side) {
@@ -591,11 +603,11 @@ export function openCenteringLightbox(opts = {}) {
     }
 
     const myReq = ++reqSeq;
-    const existingData = sideData[targetSide];
+    const existingData = centeringEnabled ? sideData[targetSide] : null;
     mediaWrap.hidden = true;
     imgEl.hidden = true;
     imgEl.alt = `${title} (${targetSide})`;
-    statusEl.textContent = existingData
+    statusEl.textContent = (!centeringEnabled || existingData)
       ? `Loading full-res ${targetSide} scan…`
       : `Analyzing ${targetSide} centering…`;
     statusEl.hidden = false;
@@ -603,6 +615,32 @@ export function openCenteringLightbox(opts = {}) {
     try {
       let data = existingData;
       let displaySrc = sideBlobUrls[targetSide];
+
+      if (!centeringEnabled) {
+        if (!displaySrc) {
+          try {
+            const fetched = await fetchImage(targetUrl);
+            if (closed || myReq !== reqSeq) return;
+            if (fetched && fetched.buf) {
+              const blobUrl = createBlobUrl(fetched.buf);
+              if (blobUrl) {
+                sideBlobUrls[targetSide] = blobUrl;
+                displaySrc = blobUrl;
+              }
+            }
+          } catch {
+            // Fall back to direct image URL if GM arraybuffer fetch fails inside lightbox
+          }
+        }
+        if (closed || myReq !== reqSeq) return;
+        const finalSrc = displaySrc || targetUrl;
+        imgEl.src = finalSrc;
+        imgEl.hidden = false;
+        mediaWrap.hidden = false;
+        statusEl.hidden = true;
+        mountMediaLayout(null, null, null);
+        return;
+      }
 
       if (!data) {
         const res = await analyzeUrl(targetUrl, targetSide, { returnBlobUrl: true, fetchImage });
@@ -665,7 +703,7 @@ export function openCenteringLightbox(opts = {}) {
   function switchSide(side) {
     if (closed) return Promise.resolve();
     if (side === 'back' && !backUrl) return Promise.resolve();
-    if (side === currentSide && activeState) return Promise.resolve();
+    if (side === currentSide && (activeState || activeOverlay)) return Promise.resolve();
     return loadSide(side);
   }
 
@@ -935,8 +973,9 @@ export function openCenteringLightbox(opts = {}) {
     resetZoom,
     getState: () => ({
       closed,
+      centeringEnabled,
       side: currentSide,
-      showOverlay: activeState ? activeState.showOverlay : showOverlayBySide[currentSide],
+      showOverlay: centeringEnabled ? (activeState ? activeState.showOverlay : showOverlayBySide[currentSide]) : false,
       adjusted: activeState ? Boolean(activeState.adjusted) : false,
       zoom,
       tx,
