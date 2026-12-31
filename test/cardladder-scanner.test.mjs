@@ -37,6 +37,7 @@ import {
   mountSidebarScanner,
   readCardLadderTheme,
 } from '../src/cardladder/sidebar-scanner.js';
+import { CSS as DOM_CSS } from '../src/ui/dom.js';
 
 class MockDataTransfer {
   constructor() {
@@ -1928,6 +1929,14 @@ describe('cardladder/centering: per-cert PSA scans, concurrency-1 queue, row sco
 
       await new Promise((r) => setTimeout(r, 20));
       assert.ok(env.document.getElementById('psa-cf-cl-lb'), 'lightbox mounted in light DOM');
+      assert.match(DOM_CSS, /#psa-cf-cl-lb \.psa-cf-cl-lb-stage\{[^}]*flex:1 1 0;min-height:0;/);
+      assert.match(DOM_CSS, /#psa-cf-cl-lb \.psa-cf-lb-hud\{[^}]*position:static;[^}]*transform:none;[^}]*flex:0 0 auto;/);
+      assert.doesNotMatch(DOM_CSS, /\.psa-cf-cl-lb-stage\{[^}]*(78px|92px)/);
+      assert.equal(lb.modal.children.length, 3);
+      assert.equal(lb.modal.children[0].className, 'psa-cf-cl-lb-head');
+      assert.equal(lb.modal.children[1].className, 'psa-cf-cl-lb-stage');
+      assert.equal(lb.modal.children[2].id, 'psa-cf-lb-hud');
+      assert.ok(lb.modal.children[2].classList.contains('psa-cf-lb-hud'));
       assert.equal(analyzeCalls.length, 0, 'existing frontData must not re-run analyzer');
       assert.equal(createdBlobs.length, 1, 'front blob URL created');
       assert.equal(lb.modal.querySelector('.psa-cf-cl-lb-img').src, 'blob:mock-1');
