@@ -13404,6 +13404,157 @@ ${preamble}
       centeringEnabled: src.centeringEnabled == null ? true : Boolean(src.centeringEnabled)
     };
   }
+  var SCANNER_ITEMS_KEY = "psa_cf_cl_scanner_items_v1";
+  function serializeGradeList(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const g of list) {
+      if (!g || typeof g !== "object") continue;
+      out.push({
+        grade: g.grade != null ? g.grade : null,
+        label: g.label != null ? g.label : null,
+        rank: g.rank != null ? g.rank : null,
+        clValue: g.clValue != null ? g.clValue : null,
+        lastSold: g.lastSold != null ? g.lastSold : null,
+        lastSoldDate: g.lastSoldDate != null ? g.lastSoldDate : null,
+        pop: g.pop != null ? g.pop : null
+      });
+    }
+    return out;
+  }
+  function serializeCenteringSide(side) {
+    if (!side || typeof side !== "object") return null;
+    return {
+      slab: side.slab || null,
+      initialLines: side.initialLines || null,
+      lines: side.lines || null,
+      metrics: side.metrics || null,
+      adjusted: Boolean(side.adjusted),
+      note: side.note || null,
+      width: Number.isFinite(Number(side.width)) ? Number(side.width) : null,
+      height: Number.isFinite(Number(side.height)) ? Number(side.height) : null
+    };
+  }
+  function serializeItemDetails(d) {
+    if (!d || typeof d !== "object") return null;
+    return {
+      ok: Boolean(d.ok),
+      grader: d.grader != null ? d.grader : null,
+      cert: d.cert != null ? d.cert : null,
+      cardName: d.cardName != null ? d.cardName : null,
+      cardSet: d.cardSet != null ? d.cardSet : null,
+      label: d.label != null ? d.label : null,
+      grade: d.grade != null ? d.grade : null,
+      gradeLabel: d.gradeLabel != null ? d.gradeLabel : null,
+      clValue: d.clValue != null ? d.clValue : null,
+      lastSold: d.lastSold != null ? d.lastSold : null,
+      lastSoldDate: d.lastSoldDate != null ? d.lastSoldDate : null,
+      pop: d.pop != null ? d.pop : null,
+      totalPopulation: d.totalPopulation != null ? d.totalPopulation : null,
+      totalGems: d.totalGems != null ? d.totalGems : null,
+      gemRate: d.gemRate != null ? d.gemRate : null,
+      imageUrl: d.imageUrl != null ? d.imageUrl : null,
+      certFrontImageUrl: d.certFrontImageUrl != null ? d.certFrontImageUrl : null,
+      certBackImageUrl: d.certBackImageUrl != null ? d.certBackImageUrl : null,
+      profileId: d.profileId != null ? d.profileId : null,
+      keyGrades: serializeGradeList(d.keyGrades),
+      allGrades: serializeGradeList(d.allGrades),
+      clGrader: d.clGrader != null ? d.clGrader : null,
+      qualifierType: d.qualifierType != null ? d.qualifierType : null,
+      autographGrade: d.autographGrade != null ? d.autographGrade : null,
+      popType: d.popType != null ? d.popType : null,
+      reason: d.reason != null ? d.reason : null,
+      error: d.error != null ? d.error : null
+    };
+  }
+  function serializeCachedScannerItem(item) {
+    if (!item || !item.grader || !item.cert) return null;
+    const grader = String(item.grader).trim().toUpperCase();
+    const cert = String(item.cert).trim();
+    if (!grader || !cert) return null;
+    const key = item.key ? String(item.key) : `${grader}:${cert}`;
+    const ctr = item.centering && typeof item.centering === "object" ? item.centering : null;
+    const ctrStatus = ctr ? ctr.status === "pending" ? "none" : ctr.status || "none" : null;
+    return {
+      key,
+      grader,
+      cert,
+      importable: Boolean(item.importable),
+      clGrader: item.clGrader != null ? item.clGrader : null,
+      certUrl: item.certUrl != null ? item.certUrl : null,
+      format: item.format != null ? item.format : null,
+      source: item.source != null ? item.source : null,
+      status: item.status || (item.importable ? "loading" : "unsupported"),
+      details: serializeItemDetails(item.details),
+      ...ctr ? {
+        centering: {
+          status: ctrStatus,
+          front: serializeCenteringSide(ctr.front),
+          back: serializeCenteringSide(ctr.back)
+        }
+      } : {}
+    };
+  }
+  function normalizeRestoredItem(raw) {
+    if (!raw || !raw.grader || !raw.cert) return null;
+    const grader = String(raw.grader).trim().toUpperCase();
+    const cert = String(raw.cert).trim();
+    if (!grader || !cert) return null;
+    const key = `${grader}:${cert}`;
+    const support = checkCardLadderSupport(grader, cert);
+    const importable = raw.importable !== void 0 ? Boolean(raw.importable) : support.ok;
+    const details = serializeItemDetails(raw.details);
+    const rawStatus = typeof raw.status === "string" ? raw.status : importable ? "loading" : "unsupported";
+    const status2 = importable && (rawStatus === "pending" || rawStatus === "loading" || !details) ? "loading" : importable ? rawStatus : "unsupported";
+    const ctr = raw.centering && typeof raw.centering === "object" ? {
+      status: raw.centering.status === "pending" ? "none" : raw.centering.status || "none",
+      front: serializeCenteringSide(raw.centering.front),
+      back: serializeCenteringSide(raw.centering.back)
+    } : null;
+    return {
+      key,
+      grader,
+      cert,
+      importable,
+      clGrader: raw.clGrader != null ? raw.clGrader : support.clGrader,
+      certUrl: raw.certUrl != null ? raw.certUrl : null,
+      format: raw.format != null ? raw.format : null,
+      source: raw.source != null ? raw.source : null,
+      status: status2,
+      details,
+      ...ctr ? { centering: ctr } : {}
+    };
+  }
+  function loadCachedScannerItems() {
+    try {
+      if (typeof localStorage === "undefined" || typeof localStorage.getItem !== "function") return [];
+      const raw = localStorage.getItem(SCANNER_ITEMS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map(normalizeRestoredItem).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  function saveCachedScannerItems(items) {
+    const list = Array.isArray(items) ? items.map(serializeCachedScannerItem).filter(Boolean) : [];
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (list.length === 0) {
+        if (typeof localStorage.removeItem === "function") {
+          localStorage.removeItem(SCANNER_ITEMS_KEY);
+        } else if (typeof localStorage.setItem === "function") {
+          localStorage.setItem(SCANNER_ITEMS_KEY, "[]");
+        }
+        return;
+      }
+      if (typeof localStorage.setItem === "function") {
+        localStorage.setItem(SCANNER_ITEMS_KEY, JSON.stringify(list));
+      }
+    } catch {
+    }
+  }
   function checkCardLadderSupport(grader, cert) {
     const clGrader = cardLadderCertGrader(grader);
     if (!clGrader) return { ok: false, clGrader: null };
@@ -13642,15 +13793,35 @@ ${preamble}
       }
       return [];
     }
-    const itemsByKey = /* @__PURE__ */ new Map();
-    if (Array.isArray(options.initialItems)) {
-      for (let i = options.initialItems.length - 1; i >= 0; i--) {
-        const raw = options.initialItems[i];
-        if (!raw || !raw.grader || !raw.cert) continue;
-        const key = `${String(raw.grader).toUpperCase()}:${String(raw.cert).trim()}`;
-        if (!itemsByKey.has(key)) {
-          itemsByKey.set(key, { ...raw, key });
+    function loadCachedItems() {
+      if (typeof options.loadCachedItems === "function") {
+        try {
+          const loaded = options.loadCachedItems();
+          return Array.isArray(loaded) ? loaded.map(normalizeRestoredItem).filter(Boolean) : [];
+        } catch {
+          return [];
         }
+      }
+      return loadCachedScannerItems();
+    }
+    function persistCachedItems() {
+      const snapshot = getOrderedItems().map(serializeCachedScannerItem).filter(Boolean);
+      if (typeof options.saveCachedItems === "function") {
+        try {
+          options.saveCachedItems(snapshot);
+        } catch {
+        }
+        return;
+      }
+      saveCachedScannerItems(snapshot);
+    }
+    const itemsByKey = /* @__PURE__ */ new Map();
+    const seedItems = Array.isArray(options.initialItems) && options.initialItems.length > 0 ? options.initialItems.map(normalizeRestoredItem).filter(Boolean) : loadCachedItems();
+    for (let i = seedItems.length - 1; i >= 0; i--) {
+      const item = seedItems[i];
+      if (!item || !item.key) continue;
+      if (!itemsByKey.has(item.key)) {
+        itemsByKey.set(item.key, item);
       }
     }
     const host = el("div", { id: WORKSPACE_HOST_ID });
@@ -13999,6 +14170,7 @@ ${preamble}
       noticeBar.hidden = false;
     }
     function notifyItemsChange() {
+      persistCachedItems();
       if (onItemsChange) onItemsChange(getOrderedItems());
     }
     function getOrderedItems() {
@@ -14482,6 +14654,7 @@ ${preamble}
           back: cur.centering && cur.centering.back || null
         };
         renderList();
+        persistCachedItems();
       }).finally(() => {
         activeCentering--;
         if (!closed && scannerSettings.centeringEnabled && centeringQueue.length > 0) {
@@ -14593,6 +14766,9 @@ ${preamble}
             cert,
             importable: support.ok,
             clGrader: support.clGrader,
+            certUrl: det.certUrl || null,
+            format: det.format || null,
+            source: det.source || null,
             status: support.ok ? "loading" : "unsupported",
             details: null
           };
@@ -15346,6 +15522,18 @@ ${preamble}
     let hiddenPanelView = null;
     let prevPanelDisplay = "";
     let preservedItems = [];
+    try {
+      if (opts.workspaceOptions && Array.isArray(opts.workspaceOptions.initialItems) && opts.workspaceOptions.initialItems.length > 0) {
+        preservedItems = [...opts.workspaceOptions.initialItems];
+      } else if (opts.workspaceOptions && typeof opts.workspaceOptions.loadCachedItems === "function") {
+        const loaded = opts.workspaceOptions.loadCachedItems();
+        if (Array.isArray(loaded)) preservedItems = loaded;
+      } else {
+        preservedItems = loadCachedScannerItems();
+      }
+    } catch {
+      preservedItems = [];
+    }
     let preservedInvestment = "";
     let preservedNotes = "";
     let tornDown = false;
@@ -15409,9 +15597,6 @@ ${preamble}
       }
       try {
         await automate(csv, opts);
-        preservedItems = [];
-        preservedInvestment = "";
-        preservedNotes = "";
         updateNavCount();
       } catch (err) {
         preservedItems = backupItems;

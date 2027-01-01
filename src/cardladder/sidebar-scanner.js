@@ -8,7 +8,7 @@
  * Cert CSV handoff on "Save to Collection".
  */
 import { el } from '../ui/dom.js';
-import { createScannerWorkspace, makeScanBarcodeIcon } from '../scanner/overlay.js';
+import { createScannerWorkspace, loadCachedScannerItems, makeScanBarcodeIcon } from '../scanner/overlay.js';
 import {
   automateCardLadderCertCsvUpload,
   findCollectionAddButton,
@@ -134,6 +134,18 @@ export function mountSidebarScanner(opts = {}) {
   let hiddenPanelView = null;
   let prevPanelDisplay = '';
   let preservedItems = [];
+  try {
+    if (opts.workspaceOptions && Array.isArray(opts.workspaceOptions.initialItems) && opts.workspaceOptions.initialItems.length > 0) {
+      preservedItems = [...opts.workspaceOptions.initialItems];
+    } else if (opts.workspaceOptions && typeof opts.workspaceOptions.loadCachedItems === 'function') {
+      const loaded = opts.workspaceOptions.loadCachedItems();
+      if (Array.isArray(loaded)) preservedItems = loaded;
+    } else {
+      preservedItems = loadCachedScannerItems();
+    }
+  } catch {
+    preservedItems = [];
+  }
   let preservedInvestment = '';
   let preservedNotes = '';
   let tornDown = false;
@@ -206,9 +218,6 @@ export function mountSidebarScanner(opts = {}) {
 
     try {
       await automate(csv, opts);
-      preservedItems = [];
-      preservedInvestment = '';
-      preservedNotes = '';
       updateNavCount();
     } catch (err) {
       preservedItems = backupItems;

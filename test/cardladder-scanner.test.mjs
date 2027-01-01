@@ -22,11 +22,13 @@ import {
   openCenteringLightbox,
 } from '../src/psa/centering-inspector.js';
 import {
+  SCANNER_ITEMS_KEY,
   WORKSPACE_HOST_ID,
   createScannerWorkspace,
   formatCurrency,
   formatShortDate,
   gradeColorTier,
+  loadCachedScannerItems,
 } from '../src/scanner/overlay.js';
 import { LIVE_TARGET_ROI, getLiveTargetRoi } from '../src/scanner/multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from '../src/scanner/overlay-styles.js';
@@ -1283,6 +1285,187 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       ws3.close();
     }
   });
+
+  it('caches scanned items across close/reload/save, retries pending lookups, updates on single remove, clears only on Clear, and recovers from corrupt storage', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    const { content } = buildCardLadderShell(env.document);
+
+    const frontImg = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/front.jpg';
+    const backImg = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/back.jpg';
+    let lookupCalls = [];
+    let centeringCalls = [];
+    let saveCalls = 0;
+
+    const lookupSlab = async (grader, cert) => {
+      lookupCalls.push(`${grader}:${cert}`);
+      if (cert === '11111111') {
+        return {
+          ok: true, grader: 'PSA', clGrader: 'psa', cert, cardSet: '1999 Base Set', cardName: 'Charizard #4',
+          label: '1999 Base Set Charizard #4', grade: 'g9', gradeLabel: '9', clValue: 1850, lastSold: 1800,
+          lastSoldDate: '2026-12-20', pop: 500, totalPopulation: 4000, gemRate: 0.03,
+          imageUrl: frontImg, certFrontImageUrl: frontImg, certBackImageUrl: backImg, profileId: 'prof_1',
+          keyGrades: [{ grade: 'g9', label: '9', rank: 9, clValue: 1850 }],
+          allGrades: [{ grade: 'g9', label: '9', rank: 9, clValue: 1850, lastSold: 1800, pop: 500 }],
+        };
+      }
+      if (cert === '22222222') {
+        return {
+          ok: true, grader: 'PSA', clGrader: 'psa', cert, cardSet: '1999 Base Set', cardName: 'Blastoise #2',
+          label: '1999 Base Set Blastoise #2', grade: 'g10', gradeLabel: '10', clValue: 3200,
+          imageUrl: 'https://img.cardladder.com/blastoise.jpg', certFrontImageUrl: null, certBackImageUrl: null,
+          keyGrades: [{ grade: 'g10', label: '10', rank: 10, clValue: 3200 }], allGrades: [],
+        };
+      }
+      return { ok: false, reason: 'not_found', grader, cert };
+    };
+
+    const analyzeCentering = async (url, sideKey) => {
+      centeringCalls.push(`${sideKey}:${url}`);
+      return {
+        ok: true,
+        sideKey,
+        blobUrl: 'blob:ephemeral-must-not-persist',
+        buf: new ArrayBuffer(8),
+        domRef: { nodeType: 1 },
+        width: 960,
+        height: 1600,
+        slab: { x0: 40, x1: 920, y0: 40, y1: 1560, w: 880, h: 1520 },
+        initialLines: { L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } }, R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } }, T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } }, B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } } },
+        lines: { L: { out: { a: 140, b: 0 }, in: { a: 180, b: 0 } }, R: { out: { a: 820, b: 0 }, in: { a: 780, b: 0 } }, T: { out: { a: 450, b: 0 }, in: { a: 490, b: 0 } }, B: { out: { a: 1440, b: 0 }, in: { a: 1400, b: 0 } } },
+        metrics: { lr: [50.0, 50.0], tb: [50.0, 50.0], worst: 50.0, gradeLabel: 'PSA 10', gradeCls: 'is-g10' },
+        adjusted: false,
+        note: null,
+      };
+    };
+
+    // 1. Scan 2 items, resolve lookups & centering, Save to Collection, then close() -> cache stays intact
+    const ws1 = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      analyzeCentering,
+      onSaveToCollection: async () => { saveCalls++; },
+    });
+    try {
+      ws1.addDetections([
+        { grader: 'PSA', cert: '11111111' },
+        { grader: 'PSA', cert: '22222222' },
+      ]);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.deepEqual(lookupCalls, ['PSA:11111111', 'PSA:22222222']);
+      assert.deepEqual(centeringCalls, [`front:${frontImg}`]);
+
+      ws1.shadowRoot.querySelector('.ws-btn-save').click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(saveCalls, 1);
+
+      const rawSaved = env.window.localStorage.getItem(SCANNER_ITEMS_KEY);
+      assert.ok(rawSaved, 'localStorage should contain cached scans');
+      assert.equal(rawSaved.includes('blob:'), false, 'must never persist blob: URLs');
+      assert.equal(rawSaved.includes('domRef'), false, 'must never persist unknown non-JSON fields');
+      const parsed = JSON.parse(rawSaved);
+      assert.deepEqual(parsed.map((x) => x.key), ['PSA:22222222', 'PSA:11111111']);
+      assert.equal(parsed[1].centering.front.metrics.gradeLabel, 'PSA 10');
+    } finally {
+      ws1.close();
+    }
+    assert.ok(env.window.localStorage.getItem(SCANNER_ITEMS_KEY), 'close() must NOT clear cached scans');
+
+    // 2. Mount fresh workspace -> restores items in order, UI totals/buttons ready, zero duplicate re-scan, zero redundant lookups
+    lookupCalls = [];
+    centeringCalls = [];
+    const ws2 = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      analyzeCentering,
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      assert.deepEqual(lookupCalls, [], 'already-loaded cached items must not re-fetch');
+      assert.deepEqual(centeringCalls, [], 'already-centered cached items must not re-analyze');
+      assert.deepEqual(ws2.getState().items.map((x) => x.key), ['PSA:22222222', 'PSA:11111111']);
+      assert.match(ws2.shadowRoot.querySelector('.ws-total').textContent, /\$5,050/);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-save').disabled, false);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-export').disabled, false);
+      assert.equal(
+        ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:11111111').querySelector('.ws-centering-pill').textContent,
+        'Centering: PSA 10 · 50/50 · 50/50',
+      );
+      // Duplicate scan detection is ignored
+      const addedDup = ws2.addDetections([{ grader: 'PSA', cert: '11111111' }]);
+      assert.equal(addedDup, 0);
+
+      // Single-item remove updates localStorage cleanly
+      const row2 = ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:22222222');
+      row2.querySelector('.ws-row-rm').click();
+      assert.deepEqual(
+        JSON.parse(env.window.localStorage.getItem(SCANNER_ITEMS_KEY)).map((x) => x.key),
+        ['PSA:11111111'],
+      );
+
+      // Clear empties the list AND removes persisted storage so next workspace mounts empty
+      ws2.shadowRoot.querySelector('.ws-btn-clear').click();
+      assert.equal(ws2.getState().items.length, 0);
+      assert.equal(env.window.localStorage.getItem(SCANNER_ITEMS_KEY), null);
+    } finally {
+      ws2.close();
+    }
+
+    const wsAfterClear = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      analyzeCentering,
+    });
+    try {
+      assert.equal(wsAfterClear.getState().items.length, 0);
+    } finally {
+      wsAfterClear.close();
+    }
+
+    // 3. Restoring a pending item re-triggers its Card Ladder lookup & front centering automatically
+    env.window.localStorage.setItem(SCANNER_ITEMS_KEY, JSON.stringify([
+      { key: 'PSA:11111111', grader: 'PSA', cert: '11111111', importable: true, status: 'pending', details: null },
+    ]));
+    lookupCalls = [];
+    centeringCalls = [];
+    const wsPending = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      analyzeCentering,
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 35));
+      assert.deepEqual(lookupCalls, ['PSA:11111111']);
+      assert.deepEqual(centeringCalls, [`front:${frontImg}`]);
+      assert.equal(wsPending.getState().items[0].status, 'loaded');
+      assert.equal(wsPending.getState().items[0].centering.status, 'ready');
+    } finally {
+      wsPending.close();
+    }
+
+    // 4. Corrupted JSON in localStorage degrades gracefully to empty list without throwing
+    env.window.localStorage.setItem(SCANNER_ITEMS_KEY, '{not-valid-json[');
+    assert.deepEqual(loadCachedScannerItems(), []);
+    const wsCorrupt = createScannerWorkspace({
+      mountContainer: content,
+      bridge: makeFakeBridge(),
+      getUserMedia: null,
+      lookupSlab,
+      analyzeCentering,
+    });
+    try {
+      assert.equal(wsCorrupt.getState().items.length, 0);
+    } finally {
+      wsCorrupt.close();
+    }
+  });
 });
 
 describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to Collection & pure-DOM Cert CSV upload', () => {
@@ -1445,8 +1628,26 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to
     assert.equal(receivedFileName, 'scanned-slabs.csv');
     assert.match(receivedCsv, /123456789,PSA/);
     assert.match(receivedCsv, /0015432109,Beckett/);
-    assert.equal(ctl.getPreservedItems().length, 0, 'preserved list clears after successful save');
+    assert.equal(ctl.getPreservedItems().length, 2, 'preserved list stays cached after successful save until user presses Clear');
     ctl.teardown();
+
+    // Fresh sidebar mount (simulating full page reload) restores cached items + nav badge count until user clicks Clear
+    const ctl2 = mountSidebarScanner({
+      workspaceOptions: {
+        bridge: makeFakeBridge(),
+        getUserMedia: null,
+        lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
+      },
+    });
+    assert.equal(ctl2.getPreservedItems().length, 2);
+    assert.equal(env.document.querySelector(`#${SIDEBAR_SCAN_BTN_ID} .psa-cf-cl-nav-count`).textContent, '2');
+    env.document.getElementById(SIDEBAR_SCAN_BTN_ID).click();
+    const wsReopened = ctl2.getWorkspace();
+    assert.equal(wsReopened.getState().items.length, 2);
+    wsReopened.shadowRoot.querySelector('.ws-btn-clear').click();
+    assert.equal(ctl2.getPreservedItems().length, 0);
+    assert.equal(env.window.localStorage.getItem(SCANNER_ITEMS_KEY), null);
+    ctl2.teardown();
   });
 
   it('automateCardLadderCertCsvUpload throws a clear error when Card Ladder Cert CSV modal is not present', async () => {
