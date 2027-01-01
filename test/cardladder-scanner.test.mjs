@@ -404,7 +404,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.match(SCANNER_WORKSPACE_CSS, /\.ws-scanner-card\s*\{[^}]*flex-shrink:\s*0;/);
       assert.match(SCANNER_WORKSPACE_CSS, /\.ws-stage\s*\{[^}]*flex-shrink:\s*0;/);
       assert.match(SCANNER_WORKSPACE_CSS, /\.ws-btn-clear\s*\{[^}]*background:\s*#dc2626;[^}]*color:\s*#ffffff;/);
-      assert.equal(ws.shadowRoot.querySelector('.ws-btn-clear').classList.contains('ws-btn-ghost'), false);
+      const clearBtnEl = ws.shadowRoot.querySelector('.ws-btn-clear');
+      assert.equal(clearBtnEl.classList.contains('ws-btn-ghost'), false);
+      assert.ok(clearBtnEl.querySelector('svg'), 'Clear button should contain Lucide X SVG icon');
+      assert.equal(clearBtnEl.textContent, 'Clear');
       assert.equal(ws.host.style.width, '100%');
       assert.equal(ws.host.style.flex, '1 0 100%');
       assert.equal(cameraStarts, 1);

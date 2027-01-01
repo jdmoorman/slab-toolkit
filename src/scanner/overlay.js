@@ -885,7 +885,7 @@ export function createScannerWorkspace(options = {}) {
     type: 'button',
     className: 'ws-btn ws-btn-clear',
     disabled: true,
-  }, 'Clear');
+  }, makeCloseIcon(15), 'Clear');
 
   const investmentInput = el('input', {
     type: 'text',
