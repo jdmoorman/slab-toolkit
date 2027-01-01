@@ -13343,13 +13343,6 @@ ${preamble}
       ["rect", { x: "6", y: "6", width: "12", height: "12", rx: "2" }]
     ], 15);
   }
-  function makeSaveIcon() {
-    return makeIcon([
-      ["path", { d: "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" }],
-      ["path", { d: "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" }],
-      ["path", { d: "M7 3v4a1 1 0 0 0 1 1h7" }]
-    ], 15);
-  }
   function makeDownloadIcon() {
     return makeIcon([
       ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
@@ -13657,7 +13650,6 @@ ${preamble}
   function createScannerWorkspace(options = {}) {
     const mountContainer = options.mountContainer || typeof document !== "undefined" && (document.getElementById("content") || document.body || document.documentElement);
     const allowedGraders = options.allowedGraders || ALL_SCANNER_GRADERS;
-    const onSaveToCollection = typeof options.onSaveToCollection === "function" ? options.onSaveToCollection : null;
     const onExportCsv = typeof options.onExportCsv === "function" ? options.onExportCsv : null;
     const onClose = typeof options.onClose === "function" ? options.onClose : null;
     const onItemsChange = typeof options.onItemsChange === "function" ? options.onItemsChange : null;
@@ -13668,7 +13660,6 @@ ${preamble}
     const getUserMediaFn = options.getUserMedia !== void 0 ? options.getUserMedia : typeof navigator !== "undefined" && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function" ? (c) => navigator.mediaDevices.getUserMedia(c) : null;
     let closed = false;
     let cameraActive = options.autoStartCamera !== false;
-    let saving = false;
     let stream = null;
     let scanTimer = null;
     let scanInFlight = false;
@@ -14086,14 +14077,9 @@ ${preamble}
     const countLabel = el("span", { className: "ws-count" }, "0 slabs scanned");
     const totalLabel = el("span", { className: "ws-total" }, "Total CL Value: —");
     const skippedLabel = el("span", { className: "ws-skipped", hidden: true }, "");
-    const saveBtn = el("button", {
-      type: "button",
-      className: "ws-btn ws-btn-primary ws-btn-save",
-      disabled: true
-    }, makeSaveIcon(), "Save to Collection");
     const exportBtn = el("button", {
       type: "button",
-      className: "ws-btn ws-btn-export",
+      className: "ws-btn ws-btn-primary ws-btn-export",
       disabled: true
     }, makeDownloadIcon(), "Export CSV");
     const clearBtn = el("button", {
@@ -14123,7 +14109,7 @@ ${preamble}
         "div",
         { className: "ws-summary-top" },
         el("div", { className: "ws-metrics" }, countLabel, totalLabel, skippedLabel),
-        el("div", { className: "ws-action-row" }, saveBtn, exportBtn, clearBtn)
+        el("div", { className: "ws-action-row" }, exportBtn, clearBtn)
       ),
       el("div", { className: "ws-defaults" }, investmentInput, notesInput)
     );
@@ -14334,14 +14320,6 @@ ${preamble}
         skippedLabel.hidden = true;
         skippedLabel.textContent = "";
       }
-      saveBtn.disabled = saving || importable.length === 0;
-      clearChildren(saveBtn);
-      saveBtn.append(
-        makeSaveIcon(),
-        document.createTextNode(
-          saving ? "Saving…" : importable.length ? `Save ${importable.length} to Collection` : "Save to Collection"
-        )
-      );
       exportBtn.disabled = importable.length === 0;
       clearBtn.disabled = items.length === 0;
       renderCameraUiState();
@@ -14786,7 +14764,7 @@ ${preamble}
         pumpLookupQueue();
       }
       if (unsupportedSeen) {
-        showNotice(`${unsupportedSeen} slabs aren't supported on Card Ladder and will be skipped when saving to Collection.`, "warn");
+        showNotice(`${unsupportedSeen} slabs aren't supported on Card Ladder and will be skipped in CSV export.`, "warn");
       }
       return addedCount;
     }
@@ -15240,37 +15218,6 @@ ${preamble}
         showNotice(err && err.message || "Could not export CSV.", "error");
       }
     });
-    saveBtn.addEventListener("click", async () => {
-      if (saving || closed) return;
-      const built = buildCurrentCsv();
-      if (!built.imported.length) {
-        showNotice("No Card Ladder-supported slabs to save to Collection.", "warn");
-        return;
-      }
-      saving = true;
-      showNotice("");
-      renderList();
-      try {
-        if (onSaveToCollection) {
-          await onSaveToCollection({
-            cards: built.imported,
-            csv: built.csv,
-            imported: built.imported,
-            skipped: built.skipped,
-            investment: built.investment,
-            notes: built.notes
-          });
-        }
-        saving = false;
-        if (!closed) renderList();
-      } catch (err) {
-        saving = false;
-        if (!closed) {
-          renderList();
-          showNotice(err && err.message || "Failed to hand off CSV to Card Ladder Collection.", "error");
-        }
-      }
-    });
     function close() {
       if (closed) return;
       closed = true;
@@ -15333,87 +15280,6 @@ ${preamble}
         notes: notesInput.value.trim()
       })
     };
-  }
-
-  // src/cardladder/collection-scanner.js
-  function isCollectionPath(pathname) {
-    return /^\/collection(?:\/|$)/i.test(String(pathname || ""));
-  }
-  function findCollectionAddButton(doc = document) {
-    if (!doc || typeof doc.querySelector !== "function") return null;
-    return doc.querySelector(".collection-view button.add-card, .collection-view .add-card");
-  }
-  function findCertCsvOption(doc = document) {
-    if (!doc || typeof doc.querySelectorAll !== "function") return null;
-    const cards = doc.querySelectorAll('.cta-card, button, [role="button"]');
-    for (const node of cards) {
-      const heading = typeof node.querySelector === "function" ? node.querySelector("h5, h4, h3") : null;
-      if (heading && /^\s*Cert CSV\s*$/i.test(heading.textContent || "")) {
-        return node;
-      }
-      if (/^\s*Cert CSV\s*$/i.test(node.textContent || "")) {
-        return node;
-      }
-    }
-    return null;
-  }
-  function findCertCsvFileInput(doc = document) {
-    if (!doc || typeof doc.querySelector !== "function") return null;
-    return doc.querySelector('.file-upload input[type="file"][accept*=".csv"], input[type="file"][accept*=".csv"]');
-  }
-  function waitForElement(finder, timeoutMs = 3500, pollMs = 50) {
-    const immediate = finder();
-    if (immediate) return Promise.resolve(immediate);
-    return new Promise((resolve) => {
-      const start2 = Date.now();
-      const timer = setInterval(() => {
-        const hit = finder();
-        if (hit) {
-          clearInterval(timer);
-          resolve(hit);
-        } else if (Date.now() - start2 >= timeoutMs) {
-          clearInterval(timer);
-          resolve(null);
-        }
-      }, pollMs);
-    });
-  }
-  async function automateCardLadderCertCsvUpload(csvText, opts = {}) {
-    const doc = opts.document || document;
-    const timeoutMs = opts.timeoutMs || 3500;
-    const pollMs = opts.pollMs || 40;
-    const filename = opts.filename || "scanned-slabs.csv";
-    if (!findCertCsvFileInput(doc) && !findCertCsvOption(doc)) {
-      const addBtn = findCollectionAddButton(doc);
-      if (!addBtn) {
-        throw new Error("Could not find Card Ladder Add Card button on /collection.");
-      }
-      addBtn.click();
-    }
-    if (!findCertCsvFileInput(doc)) {
-      const certCsvBtn = await waitForElement(() => findCertCsvOption(doc), timeoutMs, pollMs);
-      if (!certCsvBtn) {
-        throw new Error('Could not find Card Ladder "Cert CSV" option in the Add Card modal.');
-      }
-      certCsvBtn.click();
-    }
-    const fileInput = await waitForElement(() => findCertCsvFileInput(doc), timeoutMs, pollMs);
-    if (!fileInput) {
-      throw new Error("Could not find Card Ladder Cert CSV file upload input.");
-    }
-    const FileCtor = opts.File || globalThis.File;
-    const DataTransferCtor = opts.DataTransfer || globalThis.DataTransfer;
-    if (typeof FileCtor !== "function" || typeof DataTransferCtor !== "function") {
-      throw new Error("This browser does not support programmatic File/DataTransfer CSV upload.");
-    }
-    const file = new FileCtor([csvText], filename, { type: "text/csv" });
-    const dt = new DataTransferCtor();
-    dt.items.add(file);
-    fileInput.files = dt.files;
-    const EventCtor = opts.Event || globalThis.Event || ((type, init) => ({ type, ...init }));
-    const changeEv = typeof EventCtor === "function" ? new EventCtor("change", { bubbles: true }) : { type: "change", bubbles: true };
-    fileInput.dispatchEvent(changeEv);
-    return { ok: true, filename, file, input: fileInput };
   }
 
   // src/cardladder/sidebar-scanner.js
@@ -15512,9 +15378,6 @@ ${preamble}
   }
   function mountSidebarScanner(opts = {}) {
     const createWorkspace = opts.createWorkspace || createScannerWorkspace;
-    const automate = opts.automateUpload || automateCardLadderCertCsvUpload;
-    const timeoutMs = opts.timeoutMs || 5e3;
-    const pollMs = opts.pollMs || 50;
     let navBtn = null;
     let navCountBadge = null;
     let boundNav = null;
@@ -15569,46 +15432,6 @@ ${preamble}
       if (navBtn) navBtn.classList.remove("psa-cf-cl-nav-active");
       updateNavCount();
     }
-    async function handleSaveToCollection(payload) {
-      const csv = payload && payload.csv;
-      if (!csv) throw new Error("No Cert CSV data to save.");
-      const backupItems = workspace ? workspace.getState().items : [...preservedItems];
-      const backupInv = payload.investment || "";
-      const backupNotes = payload.notes || "";
-      closeWorkspace();
-      if (!isCollectionPath(location.pathname)) {
-        const colLink = findCollectionNavLink(document);
-        if (colLink && typeof colLink.click === "function") {
-          colLink.click();
-        } else {
-          location.assign("/collection");
-        }
-        const addBtn = await waitForElement(() => findCollectionAddButton(document), timeoutMs, pollMs);
-        if (!addBtn) {
-          preservedItems = backupItems;
-          preservedInvestment = backupInv;
-          preservedNotes = backupNotes;
-          openWorkspace({ autoStartCamera: false });
-          if (workspace) {
-            workspace.showNotice("Could not reach Card Ladder Collection page — your scanned list is still safe here.", "error");
-          }
-          throw new Error("Could not find Card Ladder Add Card button on /collection.");
-        }
-      }
-      try {
-        await automate(csv, opts);
-        updateNavCount();
-      } catch (err) {
-        preservedItems = backupItems;
-        preservedInvestment = backupInv;
-        preservedNotes = backupNotes;
-        openWorkspace({ autoStartCamera: false });
-        if (workspace) {
-          workspace.showNotice(err && err.message || "Failed to hand off CSV to Card Ladder Collection.", "error");
-        }
-        throw err;
-      }
-    }
     function openWorkspace(extraOpts = {}) {
       if (tornDown) return null;
       const nav = findSidebarNav(document);
@@ -15639,7 +15462,6 @@ ${preamble}
           preservedItems = items;
           updateNavCount();
         },
-        onSaveToCollection: handleSaveToCollection,
         onClose: (snap) => {
           if (snap) {
             preservedItems = snap.items || preservedItems;

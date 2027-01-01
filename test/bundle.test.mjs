@@ -108,7 +108,6 @@ describe('bundle & static architecture invariants', () => {
       'SCANNER_WORKSPACE_CSS',
       'lookupCardLadderSlab',
       'readCardLadderTokens',
-      'automateCardLadderCertCsvUpload',
       'buildCardLadderCertCsv',
       'detectCandidateLabels',
       'parseScannerBarcode',
@@ -122,6 +121,7 @@ describe('bundle & static architecture invariants', () => {
     for (const removed of [
       'mountQuickCompsScanner',
       'mountCollectionScanner',
+      'automateCardLadderCertCsvUpload',
       'FEATURE_CL_COLLECTION_SCANNER',
       'FEATURE_CL_QUICK_COMPS',
       'demuxMp4',

@@ -4,17 +4,10 @@
  * Injects a native-styled `<button class="nav-item">` into `#app > nav` (working on both
  * desktop sidebar and mobile slide-in drawer), renders the centered Shadow DOM scanner
  * workspace inside `<section id="content">` while keeping `<nav>` and `<header>` live,
- * preserves scanned items across route switches, and automates in-SPA `/collection`
- * Cert CSV handoff on "Save to Collection".
+ * and preserves scanned items across route switches and reloads.
  */
 import { el } from '../ui/dom.js';
 import { createScannerWorkspace, loadCachedScannerItems, makeScanBarcodeIcon } from '../scanner/overlay.js';
-import {
-  automateCardLadderCertCsvUpload,
-  findCollectionAddButton,
-  isCollectionPath,
-  waitForElement,
-} from './collection-scanner.js';
 
 export const SIDEBAR_SCAN_BTN_ID = 'psa-cf-cl-nav-scan-btn';
 export const SIDEBAR_SCAN_STYLE_ID = 'psa-cf-cl-nav-scan-style';
@@ -123,9 +116,6 @@ function dismissMobileDrawer(doc, nav) {
  */
 export function mountSidebarScanner(opts = {}) {
   const createWorkspace = opts.createWorkspace || createScannerWorkspace;
-  const automate = opts.automateUpload || automateCardLadderCertCsvUpload;
-  const timeoutMs = opts.timeoutMs || 5000;
-  const pollMs = opts.pollMs || 50;
 
   let navBtn = null;
   let navCountBadge = null;
@@ -185,52 +175,6 @@ export function mountSidebarScanner(opts = {}) {
     updateNavCount();
   }
 
-  async function handleSaveToCollection(payload) {
-    const csv = payload && payload.csv;
-    if (!csv) throw new Error('No Cert CSV data to save.');
-
-    // Save current items in case handoff throws so nothing is lost
-    const backupItems = workspace ? workspace.getState().items : [...preservedItems];
-    const backupInv = payload.investment || '';
-    const backupNotes = payload.notes || '';
-
-    closeWorkspace();
-
-    if (!isCollectionPath(location.pathname)) {
-      const colLink = findCollectionNavLink(document);
-      if (colLink && typeof colLink.click === 'function') {
-        colLink.click();
-      } else {
-        location.assign('/collection');
-      }
-      const addBtn = await waitForElement(() => findCollectionAddButton(document), timeoutMs, pollMs);
-      if (!addBtn) {
-        preservedItems = backupItems;
-        preservedInvestment = backupInv;
-        preservedNotes = backupNotes;
-        openWorkspace({ autoStartCamera: false });
-        if (workspace) {
-          workspace.showNotice('Could not reach Card Ladder Collection page — your scanned list is still safe here.', 'error');
-        }
-        throw new Error('Could not find Card Ladder Add Card button on /collection.');
-      }
-    }
-
-    try {
-      await automate(csv, opts);
-      updateNavCount();
-    } catch (err) {
-      preservedItems = backupItems;
-      preservedInvestment = backupInv;
-      preservedNotes = backupNotes;
-      openWorkspace({ autoStartCamera: false });
-      if (workspace) {
-        workspace.showNotice((err && err.message) || 'Failed to hand off CSV to Card Ladder Collection.', 'error');
-      }
-      throw err;
-    }
-  }
-
   function openWorkspace(extraOpts = {}) {
     if (tornDown) return null;
     const nav = findSidebarNav(document);
@@ -265,7 +209,6 @@ export function mountSidebarScanner(opts = {}) {
         preservedItems = items;
         updateNavCount();
       },
-      onSaveToCollection: handleSaveToCollection,
       onClose: (snap) => {
         if (snap) {
           preservedItems = snap.items || preservedItems;

@@ -32,7 +32,6 @@ import {
 } from '../src/scanner/overlay.js';
 import { LIVE_TARGET_ROI, getLiveTargetRoi } from '../src/scanner/multi-slab.js';
 import { SCANNER_WORKSPACE_CSS } from '../src/scanner/overlay-styles.js';
-import { automateCardLadderCertCsvUpload } from '../src/cardladder/collection-scanner.js';
 import {
   SIDEBAR_SCAN_BTN_ID,
   SIDEBAR_SCAN_STYLE_ID,
@@ -40,29 +39,6 @@ import {
   readCardLadderTheme,
 } from '../src/cardladder/sidebar-scanner.js';
 import { CSS as DOM_CSS } from '../src/ui/dom.js';
-
-class MockDataTransfer {
-  constructor() {
-    this._files = [];
-    this.items = {
-      add: (file) => { this._files.push(file); },
-    };
-  }
-  get files() {
-    return this._files;
-  }
-}
-
-class MockFile {
-  constructor(parts, name, opts = {}) {
-    this.parts = parts;
-    this.name = name;
-    this.type = opts.type || '';
-  }
-  async text() {
-    return this.parts.join('');
-  }
-}
 
 function makeFakeBridge(scanImpl = async () => ({ detections: [], candidateLabels: [] })) {
   let terminated = 0;
@@ -401,7 +377,6 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       return { ok: false, reason: 'not_found', grader, cert };
     };
 
-    let savedPayload = null;
     let exportedPayload = null;
 
     const ws = createScannerWorkspace({
@@ -409,7 +384,6 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       bridge,
       getUserMedia: fakeGetUserMedia,
       lookupSlab,
-      onSaveToCollection: async (payload) => { savedPayload = payload; },
       onExportCsv: (payload) => { exportedPayload = payload; },
     });
 
@@ -618,21 +592,20 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       bgsRow.querySelector('.ws-row-rm').click();
       assert.equal(ws.getState().items.length, 2);
 
-      // Fill optional Investment & Notes, test Export CSV and Save to Collection
+      // Fill optional Investment & Notes, test Export CSV (primary action; Save to Collection removed)
       const inputs = ws.shadowRoot.querySelectorAll('.ws-input');
       inputs[0].value = '1750';
       inputs[1].value = 'Card show';
 
-      ws.shadowRoot.querySelector('.ws-btn-export').click();
+      assert.equal(ws.shadowRoot.querySelector('.ws-btn-save'), null);
+      const exportBtn = ws.shadowRoot.querySelector('.ws-btn-export');
+      assert.equal(exportBtn.classList.contains('ws-btn-primary'), true);
+      exportBtn.click();
       assert.ok(exportedPayload);
       assert.match(exportedPayload.csv, /,123456789,PSA,1750,Card show/);
-
-      ws.shadowRoot.querySelector('.ws-btn-save').click();
-      await new Promise((r) => setTimeout(r, 10));
-      assert.ok(savedPayload);
-      assert.equal(savedPayload.imported.length, 1);
-      assert.equal(savedPayload.skipped.length, 1);
-      assert.equal(savedPayload.skipped[0].grader, 'TAG');
+      assert.equal(exportedPayload.imported.length, 1);
+      assert.equal(exportedPayload.skipped.length, 1);
+      assert.equal(exportedPayload.skipped[0].grader, 'TAG');
 
       ws.close();
       assert.equal(ws.getState().closed, true);
@@ -1294,7 +1267,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
     const backImg = 'https://d1htnxwo4o0jhw.cloudfront.net/cert/111/back.jpg';
     let lookupCalls = [];
     let centeringCalls = [];
-    let saveCalls = 0;
+    let exportedCount = 0;
 
     const lookupSlab = async (grader, cert) => {
       lookupCalls.push(`${grader}:${cert}`);
@@ -1338,14 +1311,14 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       };
     };
 
-    // 1. Scan 2 items, resolve lookups & centering, Save to Collection, then close() -> cache stays intact
+    // 1. Scan 2 items, resolve lookups & centering, Export CSV, then close() -> cache stays intact
     const ws1 = createScannerWorkspace({
       mountContainer: content,
       bridge: makeFakeBridge(),
       getUserMedia: null,
       lookupSlab,
       analyzeCentering,
-      onSaveToCollection: async () => { saveCalls++; },
+      onExportCsv: () => { exportedCount++; },
     });
     try {
       ws1.addDetections([
@@ -1356,9 +1329,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.deepEqual(lookupCalls, ['PSA:11111111', 'PSA:22222222']);
       assert.deepEqual(centeringCalls, [`front:${frontImg}`]);
 
-      ws1.shadowRoot.querySelector('.ws-btn-save').click();
-      await new Promise((r) => setTimeout(r, 15));
-      assert.equal(saveCalls, 1);
+      assert.equal(ws1.shadowRoot.querySelector('.ws-btn-save'), null);
+      ws1.shadowRoot.querySelector('.ws-btn-export').click();
+      assert.equal(exportedCount, 1);
 
       const rawSaved = env.window.localStorage.getItem(SCANNER_ITEMS_KEY);
       assert.ok(rawSaved, 'localStorage should contain cached scans');
@@ -1388,8 +1361,9 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.deepEqual(centeringCalls, [], 'already-centered cached items must not re-analyze');
       assert.deepEqual(ws2.getState().items.map((x) => x.key), ['PSA:22222222', 'PSA:11111111']);
       assert.match(ws2.shadowRoot.querySelector('.ws-total').textContent, /\$5,050/);
-      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-save').disabled, false);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-save'), null);
       assert.equal(ws2.shadowRoot.querySelector('.ws-btn-export').disabled, false);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-export').classList.contains('ws-btn-primary'), true);
       assert.equal(
         ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:11111111').querySelector('.ws-centering-pill').textContent,
         'Centering: PSA 10 · 50/50 · 50/50',
@@ -1468,7 +1442,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
   });
 });
 
-describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to Collection & pure-DOM Cert CSV upload', () => {
+describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent scan cache & Export CSV', () => {
   let env;
   beforeEach(() => { env = null; });
   afterEach(() => {
@@ -1553,82 +1527,36 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to
     assert.equal(panelView.style.display, '');
   });
 
-  it('navigates in-SPA to /collection via sidebar link and runs pure-DOM Add -> Cert CSV upload on Save to Collection', async () => {
+  it('renders Export CSV without Save to Collection and retains cached scans across reload until user presses Clear', async () => {
     env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
-    const { colLink, panelView } = buildCardLadderShell(env.document);
+    buildCardLadderShell(env.document);
 
-    let receivedCsv = null;
-    let receivedFileName = null;
-
-    // Simulate Vue Router clicking Collection sidebar link -> mounts .collection-view with button.add-card
-    colLink.addEventListener('click', () => {
-      env.location.setUrl('https://app.cardladder.com/collection');
-      const view = env.document.createElement('div');
-      view.className = 'collection-view';
-      const addBtn = env.document.createElement('button');
-      addBtn.className = 'icon-button add-card';
-      addBtn.addEventListener('click', () => {
-        const modal = env.document.createElement('div');
-        modal.className = 'other-options';
-        const certCsvCard = env.document.createElement('div');
-        certCsvCard.className = 'cta-card card';
-        const h5 = env.document.createElement('h5');
-        h5.textContent = 'Cert CSV';
-        certCsvCard.appendChild(h5);
-        modal.appendChild(certCsvCard);
-        env.document.body.appendChild(modal);
-
-        certCsvCard.addEventListener('click', () => {
-          const uploadWrap = env.document.createElement('div');
-          uploadWrap.className = 'file-upload';
-          const input = env.document.createElement('input');
-          input.setAttribute('type', 'file');
-          input.setAttribute('accept', '.csv');
-          input.addEventListener('change', async () => {
-            const f = input.files && input.files[0];
-            if (f) {
-              receivedFileName = f.name;
-              receivedCsv = await f.text();
-            }
-          });
-          uploadWrap.appendChild(input);
-          env.document.body.appendChild(uploadWrap);
-        });
-      });
-      view.appendChild(addBtn);
-      panelView.appendChild(view);
-    });
-
+    let exportedPayload = null;
     const ctl = mountSidebarScanner({
-      File: MockFile,
-      DataTransfer: MockDataTransfer,
-      Event: class MockEvent { constructor(type, init) { this.type = type; Object.assign(this, init); } },
-      timeoutMs: 500,
-      pollMs: 5,
       workspaceOptions: {
         bridge: makeFakeBridge(),
         getUserMedia: null,
         lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
+        onExportCsv: (payload) => { exportedPayload = payload; },
       },
     });
 
     env.document.getElementById(SIDEBAR_SCAN_BTN_ID).click();
     const ws = ctl.getWorkspace();
+    assert.equal(ws.shadowRoot.querySelector('.ws-btn-save'), null, 'Save to Collection button must be removed');
+    const exportBtn = ws.shadowRoot.querySelector('.ws-btn-export');
+    assert.ok(exportBtn && exportBtn.classList.contains('ws-btn-primary'), 'Export CSV should be primary action');
+
     ws.addDetections([
       { grader: 'PSA', cert: '123456789' },
       { grader: 'BGS', cert: '0015432109' },
     ], [], 640, 480);
 
-    ws.shadowRoot.querySelector('.ws-btn-save').click();
-    await new Promise((r) => setTimeout(r, 40));
-
-    assert.equal(env.location.pathname, '/collection');
-    assert.equal(ctl.getWorkspace(), null, 'workspace closes before /collection Cert CSV handoff');
-    assert.equal(panelView.style.display, '', '.panel-view restored for /collection');
-    assert.equal(receivedFileName, 'scanned-slabs.csv');
-    assert.match(receivedCsv, /123456789,PSA/);
-    assert.match(receivedCsv, /0015432109,Beckett/);
-    assert.equal(ctl.getPreservedItems().length, 2, 'preserved list stays cached after successful save until user presses Clear');
+    exportBtn.click();
+    assert.ok(exportedPayload);
+    assert.match(exportedPayload.csv, /123456789,PSA/);
+    assert.match(exportedPayload.csv, /0015432109,Beckett/);
+    assert.equal(ctl.getPreservedItems().length, 2, 'cached scans stay intact after Export CSV');
     ctl.teardown();
 
     // Fresh sidebar mount (simulating full page reload) restores cached items + nav badge count until user clicks Clear
@@ -1648,27 +1576,6 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, SPA Save to
     assert.equal(ctl2.getPreservedItems().length, 0);
     assert.equal(env.window.localStorage.getItem(SCANNER_ITEMS_KEY), null);
     ctl2.teardown();
-  });
-
-  it('automateCardLadderCertCsvUpload throws a clear error when Card Ladder Cert CSV modal is not present', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
-    const view = env.document.createElement('div');
-    view.className = 'collection-view';
-    const addBtn = env.document.createElement('button');
-    addBtn.className = 'icon-button add-card';
-    view.appendChild(addBtn);
-    env.document.body.appendChild(view);
-
-    await assert.rejects(
-      () => automateCardLadderCertCsvUpload('Date Purchased,Cert #,Grader,Investment,Notes', {
-        document: env.document,
-        File: MockFile,
-        DataTransfer: MockDataTransfer,
-        timeoutMs: 80,
-        pollMs: 10,
-      }),
-      /Cert CSV/i,
-    );
   });
 });
 
