@@ -883,7 +883,7 @@ export function createScannerWorkspace(options = {}) {
   }, makeDownloadIcon(), 'Export CSV');
   const clearBtn = el('button', {
     type: 'button',
-    className: 'ws-btn ws-btn-ghost ws-btn-clear',
+    className: 'ws-btn ws-btn-clear',
     disabled: true,
   }, 'Clear');
 

@@ -403,6 +403,8 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.match(SCANNER_WORKSPACE_CSS, /:host\s*\{[^}]*flex:\s*1\s+0\s+100%;/);
       assert.match(SCANNER_WORKSPACE_CSS, /\.ws-scanner-card\s*\{[^}]*flex-shrink:\s*0;/);
       assert.match(SCANNER_WORKSPACE_CSS, /\.ws-stage\s*\{[^}]*flex-shrink:\s*0;/);
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-btn-clear\s*\{[^}]*background:\s*#dc2626;[^}]*color:\s*#ffffff;/);
+      assert.equal(ws.shadowRoot.querySelector('.ws-btn-clear').classList.contains('ws-btn-ghost'), false);
       assert.equal(ws.host.style.width, '100%');
       assert.equal(ws.host.style.flex, '1 0 100%');
       assert.equal(cameraStarts, 1);

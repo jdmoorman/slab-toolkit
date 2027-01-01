@@ -401,6 +401,17 @@ export const SCANNER_WORKSPACE_CSS = `
   color: var(--ws-fg);
   background: var(--ws-surface);
 }
+.ws-btn-clear {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+  font-weight: 700;
+}
+.ws-btn-clear:hover:not(:disabled),
+.ws-btn-clear:active:not(:disabled) {
+  background: #b91c1c;
+  border-color: #dc2626;
+}
 .ws-btn-torch[data-active="1"] {
   background: rgba(245, 158, 11, 0.18);
   border-color: rgba(245, 158, 11, 0.55);
