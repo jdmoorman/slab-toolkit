@@ -331,7 +331,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
   });
 
   it('mounts inside #content, supports Stop Camera -> Resume Scanning, enriches rows live with expandable Pop Report, and runs Save/Export/Clear', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard', innerWidth: 390, innerHeight: 844 });
     const { content } = buildCardLadderShell(env.document);
 
     let trackStopped = 0;
@@ -397,7 +397,8 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.match(SCANNER_WORKSPACE_CSS, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
       assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*opacity\s+450ms\s+ease-out;/);
       assert.match(SCANNER_WORKSPACE_CSS, /transition:\s*border-color\s+450ms\s+ease-out/);
-      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-video\s*\{[^}]*object-fit:\s*contain;/);
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-video\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*object-fit:\s*contain;[^}]*z-index:\s*0;/);
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-reticle-layer\s*\{[^}]*z-index:\s*1;/);
       assert.doesNotMatch(SCANNER_WORKSPACE_CSS, /object-fit:\s*cover/);
       assert.doesNotMatch(SCANNER_WORKSPACE_CSS, /svh/);
       assert.match(SCANNER_WORKSPACE_CSS, /:host\s*\{[^}]*flex:\s*1\s+0\s+100%;/);
@@ -418,10 +419,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       const reticleLayer = ws.shadowRoot.querySelector('.ws-reticle-layer');
       const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
       assert.ok(reticleLayer && reticleBox, 'reticle layer & box should render inside viewfinder');
-      assert.equal(stageEl.style.aspectRatio, '4 / 3');
-      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), (4 / 3).toFixed(6));
+      assert.equal(stageEl.style.aspectRatio, '3 / 4');
+      assert.equal(stageEl.style.getPropertyValue('--ws-aspect'), (3 / 4).toFixed(6));
 
-      const defaultRoi = getLiveTargetRoi(4, 3);
+      const defaultRoi = getLiveTargetRoi(3, 4);
       assert.equal(reticleBox.style.width, `${defaultRoi.w * 100}%`);
       assert.equal(reticleBox.style.height, `${defaultRoi.h * 100}%`);
 
@@ -628,7 +629,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
   });
 
   it('clamps extreme transient camera aspect ratios to [0.45, 2.2] and unlocks only on camera restart', async () => {
-    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard', innerWidth: 390, innerHeight: 844 });
     const { content } = buildCardLadderShell(env.document);
     const bridge = makeFakeBridge();
     const ws = createScannerWorkspace({
@@ -674,6 +675,83 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(stageEl.getAttribute('data-orientation'), 'landscape');
     } finally {
       if (!ws.getState().closed) ws.close();
+    }
+  });
+
+  it('corrects a transient startup orientation mismatch once within 1500ms of startCamera and ignores subsequent mid-session resizes', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard', innerWidth: 390, innerHeight: 844 });
+    const { content } = buildCardLadderShell(env.document);
+    const bridge = makeFakeBridge();
+    const origNow = Date.now;
+    let fakeNow = 10000;
+    Date.now = () => fakeNow;
+
+    let ws;
+    try {
+      ws = createScannerWorkspace({
+        mountContainer: content,
+        bridge,
+        getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }),
+        lookupSlab: async () => ({ ok: false }),
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const stageEl = ws.shadowRoot.querySelector('.ws-stage');
+      const videoEl = ws.shadowRoot.querySelector('.ws-video');
+      const reticleBox = ws.shadowRoot.querySelector('.ws-reticle-box');
+
+      // Initial transient unrotated landscape frame arrives on portrait viewport at t+50ms
+      fakeNow = 10050;
+      videoEl.videoWidth = 1920;
+      videoEl.videoHeight = 1080;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'landscape');
+
+      // Safari delivers rotated portrait frame on resize within 1500ms -> corrects once to portrait and locks
+      fakeNow = 10200;
+      videoEl.videoWidth = 2160;
+      videoEl.videoHeight = 3840;
+      videoEl.dispatchEvent({ type: 'resize' });
+      assert.equal(stageEl.style.aspectRatio, '2160 / 3840');
+      assert.equal(stageEl.getAttribute('data-orientation'), 'portrait');
+      const portraitRoi = getLiveTargetRoi(2160, 3840);
+      assert.equal(reticleBox.style.width, `${portraitRoi.w * 100}%`);
+      assert.equal(reticleBox.style.height, `${portraitRoi.h * 100}%`);
+
+      // Further resizes (even still within 1500ms) must be permanently ignored for this session
+      fakeNow = 10400;
+      videoEl.videoWidth = 1280;
+      videoEl.videoHeight = 720;
+      videoEl.dispatchEvent({ type: 'resize' });
+      assert.equal(stageEl.style.aspectRatio, '2160 / 3840');
+
+      // After restarting camera, a mismatch arriving >1500ms after startup stays locked
+      const stopBtn = ws.shadowRoot.querySelector('.ws-btn-stop');
+      const resumeBtn = ws.shadowRoot.querySelector('.ws-header .ws-btn-primary');
+      stopBtn.click();
+      videoEl.videoWidth = 0;
+      videoEl.videoHeight = 0;
+      fakeNow = 20000;
+      resumeBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      videoEl.videoWidth = 1920;
+      videoEl.videoHeight = 1080;
+      videoEl.dispatchEvent({ type: 'loadedmetadata' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080');
+
+      fakeNow = 22000; // >1500ms elapsed
+      videoEl.videoWidth = 1080;
+      videoEl.videoHeight = 1920;
+      videoEl.dispatchEvent({ type: 'resize' });
+      assert.equal(stageEl.style.aspectRatio, '1920 / 1080', 'expired >1500ms startup window must not unlock stage');
+    } finally {
+      if (ws && !ws.getState().closed) ws.close();
+      Date.now = origNow;
     }
   });
 
@@ -979,12 +1057,26 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(tStart.preventedCount, 1);
       assert.equal(pill.getAttribute('data-pinching'), '1');
 
+      // Deadband (< 10px delta) prevents Safari page-zoom without triggering applyConstraints or changing zoom
+      const tJitter = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 107, clientY: 0 });
+      stage.dispatchEvent(tJitter);
+      assert.equal(tJitter.preventedCount, 1);
+      assert.deepEqual(appliedZooms, [], 'sub-10px pinch jitter must not call applyConstraints');
+      assert.equal(ws.getState().zoom, 1);
+
+      // Crossing >= 10px deadband re-anchors cleanly from 1.0x with zero sudden jump
+      const tCross = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 110, clientY: 0 });
+      stage.dispatchEvent(tCross);
+      assert.equal(tCross.preventedCount, 1);
+      assert.deepEqual(appliedZooms, [], 'crossing deadband re-anchors without jumping');
+      assert.equal(ws.getState().zoom, 1);
+
       // Coalesced rapid touchmoves while first applyConstraints is pending:
-      // Move 1 -> 1.4x (starts in-flight); Move 2 -> 1.8x; Move 3 -> 2.3x (coalesced to latest!)
+      // Move 1 -> 1.4x (154/110); Move 2 -> 1.8x (198/110); Move 3 -> 2.3x (253/110, coalesced to latest!)
       resolveDeferred = 'defer';
-      const tMove1 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 140, clientY: 0 });
-      const tMove2 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 180, clientY: 0 });
-      const tMove3 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 230, clientY: 0 });
+      const tMove1 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 154, clientY: 0 });
+      const tMove2 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 198, clientY: 0 });
+      const tMove3 = makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 253, clientY: 0 });
       stage.dispatchEvent(tMove1);
       stage.dispatchEvent(tMove2);
       stage.dispatchEvent(tMove3);
@@ -1022,9 +1114,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(pill.hasAttribute('data-pinching'), false);
       assert.equal(ws.getState().zoom, 0.5);
 
-      // Zoom to custom 1.6x, then tap pill -> snaps back to 1×, then cycles 1× -> 2× -> 3× -> 1×
+      // Zoom to custom 1.6x (cross 10px deadband at 110, then 0.5 * 352 / 110 = 1.6), then tap pill -> snaps back to 1×
       stage.dispatchEvent(makeTouchEv('touchstart', { clientX: 0, clientY: 0 }, { clientX: 100, clientY: 0 }));
-      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 320, clientY: 0 }));
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 110, clientY: 0 }));
+      stage.dispatchEvent(makeTouchEv('touchmove', { clientX: 0, clientY: 0 }, { clientX: 352, clientY: 0 }));
       stage.dispatchEvent(makeTouchEv('touchend'));
       await Promise.resolve();
       await Promise.resolve();

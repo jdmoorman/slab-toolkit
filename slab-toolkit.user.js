@@ -10807,10 +10807,13 @@ ${preamble}
   max-width: 100%;
 }
 .ws-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
+  z-index: 0;
 }
 .ws-video[hidden] {
   display: none;
@@ -10834,6 +10837,7 @@ ${preamble}
 .ws-reticle-layer {
   position: absolute;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
   overflow: hidden;
 }
@@ -10892,6 +10896,7 @@ ${preamble}
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 2;
   max-width: calc(100% - 28px);
   padding: 5px 12px;
   border-radius: 999px;
@@ -10944,6 +10949,8 @@ ${preamble}
   transform: scale(1.06);
 }
 .ws-fallback {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -13682,6 +13689,8 @@ ${preamble}
     let lastFrameH = 0;
     let lastAspectRatio = 0;
     let stageSizeLocked = false;
+    let stageOrientationMismatch = false;
+    let cameraStartedAt = 0;
     let torchSupported = false;
     let torchOn = false;
     let torchBusy = false;
@@ -13694,6 +13703,7 @@ ${preamble}
     let zoomInFlight = false;
     let pendingZoom = null;
     let pinchActive = false;
+    let pinchEngaged = false;
     let pinchStartDist = 0;
     let pinchStartZoom = 1;
     let activeVideoTrack = null;
@@ -14049,7 +14059,10 @@ ${preamble}
       reticleBox.style.width = `${currentTargetRoi.w * 100}%`;
       reticleBox.style.height = `${currentTargetRoi.h * 100}%`;
     }
-    const isPortraitViewport = typeof window !== "undefined" && Number(window.innerHeight) > Number(window.innerWidth);
+    function isViewportPortrait() {
+      return typeof window !== "undefined" && Number(window.innerWidth) > 0 && Number(window.innerHeight) > Number(window.innerWidth);
+    }
+    const isPortraitViewport = isViewportPortrait();
     const defaultAspectRatio = isPortraitViewport ? 3 / 4 : 4 / 3;
     function applyStageAspectRatio(ratio, ratioStr, vw, vh) {
       const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
@@ -14061,13 +14074,24 @@ ${preamble}
       applyReticleRoi(useExactDims ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
     }
     function syncVideoAspectRatio() {
-      if (stageSizeLocked) return;
       const vw = videoEl.videoWidth;
       const vh = videoEl.videoHeight;
       if (!vw || !vh) return;
-      stageSizeLocked = true;
       const ratio = vw / vh;
       const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
+      const hasViewportDims = typeof window !== "undefined" && Number(window.innerWidth) > 0 && Number(window.innerHeight) > 0;
+      const vpPortrait = isViewportPortrait();
+      const matchesViewport = vw === vh ? true : vpPortrait ? vw < vh : vw > vh;
+      if (stageSizeLocked) {
+        const withinStartup = cameraStartedAt > 0 && Date.now() - cameraStartedAt <= 1500;
+        if (stageOrientationMismatch && withinStartup && matchesViewport) {
+          stageOrientationMismatch = false;
+          applyStageAspectRatio(ratio, `${vw} / ${vh}`, vw, vh);
+        }
+        return;
+      }
+      stageSizeLocked = true;
+      stageOrientationMismatch = hasViewportDims && vw !== vh && !matchesViewport;
       if (lastAspectRatio > 0 && Math.abs(clampedRatio - lastAspectRatio) <= 0.01) {
         stage.setAttribute("data-orientation", clampedRatio < 1 ? "portrait" : "landscape");
         applyReticleRoi(clampedRatio === ratio ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
@@ -14868,6 +14892,8 @@ ${preamble}
     function stopCamera() {
       cameraActive = false;
       stageSizeLocked = false;
+      stageOrientationMismatch = false;
+      cameraStartedAt = 0;
       roiMissStreak = 0;
       lastMfsrFrames = 0;
       if (typeof bridge.resetMfsr === "function") bridge.resetMfsr();
@@ -14892,6 +14918,7 @@ ${preamble}
       lastAppliedZoom = 1;
       pendingZoom = null;
       pinchActive = false;
+      pinchEngaged = false;
       pinchStartDist = 0;
       if (trackToReset && wasTorchOn && typeof trackToReset.applyConstraints === "function") {
         try {
@@ -14929,6 +14956,8 @@ ${preamble}
       if (closed) return;
       cameraActive = true;
       stageSizeLocked = false;
+      stageOrientationMismatch = false;
+      cameraStartedAt = Date.now();
       activeVideoTrack = null;
       torchSupported = false;
       torchOn = false;
@@ -14942,6 +14971,7 @@ ${preamble}
       lastAppliedZoom = 1;
       pendingZoom = null;
       pinchActive = false;
+      pinchEngaged = false;
       pinchStartDist = 0;
       roiMissStreak = 0;
       lastMfsrFrames = 0;
@@ -15013,6 +15043,7 @@ ${preamble}
           lastAppliedZoom = currentZoom;
         }
         renderZoomState();
+        cameraStartedAt = Date.now();
         videoEl.srcObject = stream;
         if (typeof videoEl.play === "function") {
           try {
@@ -15091,6 +15122,7 @@ ${preamble}
       const dy = (touches[1].clientY || 0) - (touches[0].clientY || 0);
       return Math.hypot(dx, dy);
     }
+    const PINCH_DEADBAND_PX = 10;
     function onStageTouchStart(e) {
       if (closed || !cameraActive || !zoomSupported) return;
       if (e.touches && e.touches.length === 2) {
@@ -15098,6 +15130,7 @@ ${preamble}
         const dist = getTouchDist(e.touches);
         if (dist > 0) {
           pinchActive = true;
+          pinchEngaged = false;
           pinchStartDist = dist;
           pinchStartZoom = currentZoom;
           renderZoomState();
@@ -15112,6 +15145,7 @@ ${preamble}
         if (!pinchActive || pinchStartDist <= 0) {
           if (dist > 0) {
             pinchActive = true;
+            pinchEngaged = false;
             pinchStartDist = dist;
             pinchStartZoom = currentZoom;
             renderZoomState();
@@ -15119,14 +15153,23 @@ ${preamble}
           return;
         }
         if (dist > 0) {
+          if (!pinchEngaged) {
+            if (Math.abs(dist - pinchStartDist) < PINCH_DEADBAND_PX) return;
+            pinchEngaged = true;
+            pinchStartDist = dist;
+            pinchStartZoom = currentZoom;
+            renderZoomState();
+            return;
+          }
           queueZoom(pinchStartZoom * (dist / pinchStartDist));
         }
       }
     }
     function onStageTouchEnd(e) {
       if (!e.touches || e.touches.length < 2) {
-        if (pinchActive) {
+        if (pinchActive || pinchEngaged) {
           pinchActive = false;
+          pinchEngaged = false;
           pinchStartDist = 0;
           renderZoomState();
         }

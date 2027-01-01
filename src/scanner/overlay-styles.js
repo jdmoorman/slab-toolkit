@@ -159,10 +159,13 @@ export const SCANNER_WORKSPACE_CSS = `
   max-width: 100%;
 }
 .ws-video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
+  z-index: 0;
 }
 .ws-video[hidden] {
   display: none;
@@ -186,6 +189,7 @@ export const SCANNER_WORKSPACE_CSS = `
 .ws-reticle-layer {
   position: absolute;
   inset: 0;
+  z-index: 1;
   pointer-events: none;
   overflow: hidden;
 }
@@ -244,6 +248,7 @@ export const SCANNER_WORKSPACE_CSS = `
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
+  z-index: 2;
   max-width: calc(100% - 28px);
   padding: 5px 12px;
   border-radius: 999px;
@@ -296,6 +301,8 @@ export const SCANNER_WORKSPACE_CSS = `
   transform: scale(1.06);
 }
 .ws-fallback {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;

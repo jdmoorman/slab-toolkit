@@ -452,6 +452,8 @@ export function createScannerWorkspace(options = {}) {
   let lastFrameH = 0;
   let lastAspectRatio = 0;
   let stageSizeLocked = false;
+  let stageOrientationMismatch = false;
+  let cameraStartedAt = 0;
   let torchSupported = false;
   let torchOn = false;
   let torchBusy = false;
@@ -464,6 +466,7 @@ export function createScannerWorkspace(options = {}) {
   let zoomInFlight = false;
   let pendingZoom = null;
   let pinchActive = false;
+  let pinchEngaged = false;
   let pinchStartDist = 0;
   let pinchStartZoom = 1;
   let activeVideoTrack = null;
@@ -839,7 +842,12 @@ export function createScannerWorkspace(options = {}) {
     reticleBox.style.height = `${currentTargetRoi.h * 100}%`;
   }
 
-  const isPortraitViewport = typeof window !== 'undefined' && Number(window.innerHeight) > Number(window.innerWidth);
+  function isViewportPortrait() {
+    return typeof window !== 'undefined'
+      && Number(window.innerWidth) > 0
+      && Number(window.innerHeight) > Number(window.innerWidth);
+  }
+  const isPortraitViewport = isViewportPortrait();
   const defaultAspectRatio = isPortraitViewport ? (3 / 4) : (4 / 3);
   function applyStageAspectRatio(ratio, ratioStr, vw, vh) {
     const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
@@ -851,13 +859,27 @@ export function createScannerWorkspace(options = {}) {
     applyReticleRoi(useExactDims ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
   }
   function syncVideoAspectRatio() {
-    if (stageSizeLocked) return;
     const vw = videoEl.videoWidth;
     const vh = videoEl.videoHeight;
     if (!vw || !vh) return;
-    stageSizeLocked = true;
     const ratio = vw / vh;
     const clampedRatio = Math.max(0.45, Math.min(2.2, ratio));
+    const hasViewportDims = typeof window !== 'undefined' && Number(window.innerWidth) > 0 && Number(window.innerHeight) > 0;
+    const vpPortrait = isViewportPortrait();
+    const matchesViewport = vw === vh ? true : (vpPortrait ? vw < vh : vw > vh);
+
+    if (stageSizeLocked) {
+      const withinStartup = cameraStartedAt > 0 && (Date.now() - cameraStartedAt) <= 1500;
+      if (stageOrientationMismatch && withinStartup && matchesViewport) {
+        stageOrientationMismatch = false;
+        applyStageAspectRatio(ratio, `${vw} / ${vh}`, vw, vh);
+      }
+      return;
+    }
+
+    stageSizeLocked = true;
+    stageOrientationMismatch = hasViewportDims && vw !== vh && !matchesViewport;
+
     if (lastAspectRatio > 0 && Math.abs(clampedRatio - lastAspectRatio) <= 0.01) {
       stage.setAttribute('data-orientation', clampedRatio < 1 ? 'portrait' : 'landscape');
       applyReticleRoi(clampedRatio === ratio ? getLiveTargetRoi(vw, vh) : getLiveTargetRoi(clampedRatio, 1));
@@ -1746,6 +1768,8 @@ export function createScannerWorkspace(options = {}) {
   function stopCamera() {
     cameraActive = false;
     stageSizeLocked = false;
+    stageOrientationMismatch = false;
+    cameraStartedAt = 0;
     roiMissStreak = 0;
     lastMfsrFrames = 0;
     if (typeof bridge.resetMfsr === 'function') bridge.resetMfsr();
@@ -1770,6 +1794,7 @@ export function createScannerWorkspace(options = {}) {
     lastAppliedZoom = 1;
     pendingZoom = null;
     pinchActive = false;
+    pinchEngaged = false;
     pinchStartDist = 0;
     if (trackToReset && wasTorchOn && typeof trackToReset.applyConstraints === 'function') {
       try {
@@ -1793,6 +1818,8 @@ export function createScannerWorkspace(options = {}) {
     if (closed) return;
     cameraActive = true;
     stageSizeLocked = false;
+    stageOrientationMismatch = false;
+    cameraStartedAt = Date.now();
     activeVideoTrack = null;
     torchSupported = false;
     torchOn = false;
@@ -1806,6 +1833,7 @@ export function createScannerWorkspace(options = {}) {
     lastAppliedZoom = 1;
     pendingZoom = null;
     pinchActive = false;
+    pinchEngaged = false;
     pinchStartDist = 0;
     roiMissStreak = 0;
     lastMfsrFrames = 0;
@@ -1875,6 +1903,7 @@ export function createScannerWorkspace(options = {}) {
       }
       renderZoomState();
 
+      cameraStartedAt = Date.now();
       videoEl.srcObject = stream;
       if (typeof videoEl.play === 'function') {
         try { await videoEl.play(); } catch { /* autoplay fallback */ }
@@ -1955,6 +1984,8 @@ export function createScannerWorkspace(options = {}) {
     return Math.hypot(dx, dy);
   }
 
+  const PINCH_DEADBAND_PX = 10;
+
   function onStageTouchStart(e) {
     if (closed || !cameraActive || !zoomSupported) return;
     if (e.touches && e.touches.length === 2) {
@@ -1962,6 +1993,7 @@ export function createScannerWorkspace(options = {}) {
       const dist = getTouchDist(e.touches);
       if (dist > 0) {
         pinchActive = true;
+        pinchEngaged = false;
         pinchStartDist = dist;
         pinchStartZoom = currentZoom;
         renderZoomState();
@@ -1977,6 +2009,7 @@ export function createScannerWorkspace(options = {}) {
       if (!pinchActive || pinchStartDist <= 0) {
         if (dist > 0) {
           pinchActive = true;
+          pinchEngaged = false;
           pinchStartDist = dist;
           pinchStartZoom = currentZoom;
           renderZoomState();
@@ -1984,6 +2017,14 @@ export function createScannerWorkspace(options = {}) {
         return;
       }
       if (dist > 0) {
+        if (!pinchEngaged) {
+          if (Math.abs(dist - pinchStartDist) < PINCH_DEADBAND_PX) return;
+          pinchEngaged = true;
+          pinchStartDist = dist;
+          pinchStartZoom = currentZoom;
+          renderZoomState();
+          return;
+        }
         queueZoom(pinchStartZoom * (dist / pinchStartDist));
       }
     }
@@ -1991,8 +2032,9 @@ export function createScannerWorkspace(options = {}) {
 
   function onStageTouchEnd(e) {
     if (!e.touches || e.touches.length < 2) {
-      if (pinchActive) {
+      if (pinchActive || pinchEngaged) {
         pinchActive = false;
+        pinchEngaged = false;
         pinchStartDist = 0;
         renderZoomState();
       }
