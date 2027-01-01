@@ -619,6 +619,8 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
 
       const saveBtn = ws.shadowRoot.querySelector('.ws-btn-save');
       assert.ok(saveBtn && saveBtn.classList.contains('ws-btn-primary'), 'Save to Collection should be primary button');
+      assert.equal(saveBtn.textContent.trim(), 'Save to Collection', 'Save to Collection must not include scanned item count');
+      assert.match(SCANNER_WORKSPACE_CSS, /\.ws-action-row\s*\{[^}]*flex-wrap:\s*nowrap;/);
       const saveSvg = saveBtn.querySelector('svg');
       assert.ok(saveSvg && saveSvg.querySelector('path[d*="M15.2 3"]'), 'Save to Collection must include Lucide floppy save icon');
       saveBtn.click();

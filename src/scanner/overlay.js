@@ -1188,11 +1188,7 @@ export function createScannerWorkspace(options = {}) {
     clearChildren(saveBtn);
     saveBtn.append(
       makeSaveIcon(),
-      document.createTextNode(
-        saving
-          ? 'Saving…'
-          : (importable.length ? `Save ${importable.length} to Collection` : 'Save to Collection'),
-      ),
+      document.createTextNode(saving ? 'Saving…' : 'Save to Collection'),
     );
     exportBtn.disabled = importable.length === 0;
     clearBtn.disabled = items.length === 0;

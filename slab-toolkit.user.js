@@ -11240,7 +11240,8 @@ ${preamble}
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  max-width: 100%;
 }
 .ws-defaults {
   display: grid;
@@ -11771,6 +11772,24 @@ ${preamble}
   .ws-title {
     font-size: 20px;
   }
+  .ws-summary-card {
+    padding: 12px;
+  }
+  .ws-action-row {
+    gap: 6px;
+  }
+  .ws-action-row .ws-btn {
+    padding: 7px 9px;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .ws-action-row .ws-btn svg {
+    width: 14px;
+    height: 14px;
+  }
   .ws-defaults {
     grid-template-columns: 1fr;
   }
@@ -11804,6 +11823,12 @@ ${preamble}
   }
   .ws-row-body {
     padding: 12px 10px 14px;
+  }
+}
+@media (max-width: 399px) {
+  .ws-action-row .ws-btn {
+    padding: 7px 7px;
+    font-size: 11.5px;
   }
 }
 `;
@@ -14367,9 +14392,7 @@ ${preamble}
       clearChildren(saveBtn);
       saveBtn.append(
         makeSaveIcon(),
-        document.createTextNode(
-          saving ? "Saving…" : importable.length ? `Save ${importable.length} to Collection` : "Save to Collection"
-        )
+        document.createTextNode(saving ? "Saving…" : "Save to Collection")
       );
       exportBtn.disabled = importable.length === 0;
       clearBtn.disabled = items.length === 0;
