@@ -26,7 +26,7 @@ The userscript bundle lives at:
 
 - **Market Insights (`$`)**: Click `$` on any badge for eBay Price Guide PSA 10 / 9 / 8 values, population counts, and recent sales.
 - **PSA Cert Page (`psacard.com/cert/*`)**: Enable **PSA centering guides** in settings for draggable centering guides that calculate `L/R` & `T/B` percentages and show the approximate PSA centering grade.
-- **Card Ladder Scan Slabs (`app.cardladder.com`)**: Tap **Scan Slabs** in the sidebar to scan slabs via live camera with live Card Ladder values, Pop Report grades, and Card Ladder Cert CSV export.
+- **Card Ladder Scan Slabs (`app.cardladder.com`)**: Tap **Scan Slabs** in the sidebar to scan slabs via live camera with live Card Ladder values, Pop Report grades, **Save to Collection** (stages Card Ladder's Cert CSV upload modal for review), and **Export CSV**.
 
 ## Development, Building & Testing
 
@@ -43,7 +43,7 @@ The userscript bundle lives at:
 | `src/market/` | On-click eBay Price Guide, population report, and recent sales popover |
 | `src/centering/` | Pure-JS front & back slab/card border detection and centering analysis |
 | `src/psa/` | PSA cert page full-res upgrade, hover zoom loupe, and optional centering overlays |
-| `src/cardladder/` | Card Ladder sidebar scanner workspace, live `httpcertlookup`/`httpprofile` client, and Pop Report auto-navigation |
+| `src/cardladder/` | Card Ladder sidebar scanner workspace, live `httpcertlookup`/`httpprofile` client, Collection Cert CSV staging, and Pop Report auto-navigation |
 | `src/scanner/` | Multi-slab camera/photo/video scanner engine and Shadow DOM workspace UI |
 | `src/ui/` | Trusted-Types-safe DOM/SVG builders and injected CSS |
 | `scripts/` | `esbuild` bundler (`build.mjs`) and README demo generator (`generate-demo.mjs`) |

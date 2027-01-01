@@ -8,6 +8,12 @@
  */
 import { el } from '../ui/dom.js';
 import { createScannerWorkspace, loadCachedScannerItems, makeScanBarcodeIcon } from '../scanner/overlay.js';
+import {
+  automateCardLadderCertCsvUpload,
+  findCollectionAddButton,
+  isCollectionPath,
+  waitForElement,
+} from './collection-scanner.js';
 
 export const SIDEBAR_SCAN_BTN_ID = 'psa-cf-cl-nav-scan-btn';
 export const SIDEBAR_SCAN_STYLE_ID = 'psa-cf-cl-nav-scan-style';
@@ -116,6 +122,9 @@ function dismissMobileDrawer(doc, nav) {
  */
 export function mountSidebarScanner(opts = {}) {
   const createWorkspace = opts.createWorkspace || createScannerWorkspace;
+  const automate = opts.automateUpload || automateCardLadderCertCsvUpload;
+  const timeoutMs = opts.timeoutMs || 5000;
+  const pollMs = opts.pollMs || 50;
 
   let navBtn = null;
   let navCountBadge = null;
@@ -175,6 +184,63 @@ export function mountSidebarScanner(opts = {}) {
     updateNavCount();
   }
 
+  async function handleSaveToCollection(payload) {
+    const csv = payload && payload.csv;
+    if (!csv) return { ok: false, error: 'No Cert CSV data to save.' };
+
+    // Always keep scanned items cached until the user explicitly presses Clear
+    const backupItems = workspace ? workspace.getState().items : [...preservedItems];
+    const backupInv = payload.investment || '';
+    const backupNotes = payload.notes || '';
+
+    closeWorkspace();
+
+    if (!isCollectionPath(location.pathname)) {
+      const colLink = findCollectionNavLink(document);
+      if (colLink && typeof colLink.click === 'function') {
+        colLink.click();
+      } else {
+        location.assign('/collection');
+      }
+      const addBtn = await waitForElement(() => findCollectionAddButton(document), timeoutMs, pollMs);
+      if (!addBtn) {
+        preservedItems = backupItems;
+        preservedInvestment = backupInv;
+        preservedNotes = backupNotes;
+        openWorkspace({ autoStartCamera: false });
+        if (workspace) {
+          workspace.showNotice('Could not reach Card Ladder Collection page — your scanned list is still safe here.', 'error');
+        }
+        return { ok: false, error: 'Could not find visible Card Ladder Add Card button on /collection.' };
+      }
+    }
+
+    try {
+      const res = await automate(csv, opts);
+      if (res && res.ok === false) {
+        preservedItems = backupItems;
+        preservedInvestment = backupInv;
+        preservedNotes = backupNotes;
+        openWorkspace({ autoStartCamera: false });
+        if (workspace) {
+          workspace.showNotice(res.error || 'Failed to stage Cert CSV in Card Ladder Collection.', 'error');
+        }
+        return res;
+      }
+      updateNavCount();
+      return res || { ok: true };
+    } catch (err) {
+      preservedItems = backupItems;
+      preservedInvestment = backupInv;
+      preservedNotes = backupNotes;
+      openWorkspace({ autoStartCamera: false });
+      if (workspace) {
+        workspace.showNotice((err && err.message) || 'Failed to stage Cert CSV in Card Ladder Collection.', 'error');
+      }
+      throw err;
+    }
+  }
+
   function openWorkspace(extraOpts = {}) {
     if (tornDown) return null;
     const nav = findSidebarNav(document);
@@ -209,6 +275,7 @@ export function mountSidebarScanner(opts = {}) {
         preservedItems = items;
         updateNavCount();
       },
+      onSaveToCollection: handleSaveToCollection,
       onClose: (snap) => {
         if (snap) {
           preservedItems = snap.items || preservedItems;

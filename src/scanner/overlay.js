@@ -4,7 +4,7 @@
  * Mounts centered inside `<section id="content">` (keeping Card Ladder's sidebar & header
  * live), streams 4K->1080p rear camera scans, enriches each slab live via
  * `httpcertlookup` -> `httpprofile`, and lets the user stop the camera to review rows,
- * inspect per-grade Pop Reports, and export Card Ladder Cert CSV.
+ * inspect per-grade Pop Reports, export CSV, or stage cards in Card Ladder's Cert CSV modal.
  */
 import { el, svgEl } from '../ui/dom.js';
 import {
@@ -74,6 +74,14 @@ function makeCameraIcon() {
 function makeStopIcon() {
   return makeIcon([
     ['rect', { x: '6', y: '6', width: '12', height: '12', rx: '2' }],
+  ], 15);
+}
+
+function makeSaveIcon() {
+  return makeIcon([
+    ['path', { d: 'M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z' }],
+    ['path', { d: 'M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7' }],
+    ['path', { d: 'M7 3v4a1 1 0 0 0 1 1h7' }],
   ], 15);
 }
 
@@ -426,6 +434,7 @@ export function createScannerWorkspace(options = {}) {
   const mountContainer = options.mountContainer
     || (typeof document !== 'undefined' && (document.getElementById('content') || document.body || document.documentElement));
   const allowedGraders = options.allowedGraders || ALL_SCANNER_GRADERS;
+  const onSaveToCollection = typeof options.onSaveToCollection === 'function' ? options.onSaveToCollection : null;
   const onExportCsv = typeof options.onExportCsv === 'function' ? options.onExportCsv : null;
   const onClose = typeof options.onClose === 'function' ? options.onClose : null;
   const onItemsChange = typeof options.onItemsChange === 'function' ? options.onItemsChange : null;
@@ -441,6 +450,7 @@ export function createScannerWorkspace(options = {}) {
 
   let closed = false;
   let cameraActive = options.autoStartCamera !== false;
+  let saving = false;
   let stream = null;
   let scanTimer = null;
   let scanInFlight = false;
@@ -898,9 +908,14 @@ export function createScannerWorkspace(options = {}) {
   const totalLabel = el('span', { className: 'ws-total' }, 'Total CL Value: —');
   const skippedLabel = el('span', { className: 'ws-skipped', hidden: true }, '');
 
+  const saveBtn = el('button', {
+    type: 'button',
+    className: 'ws-btn ws-btn-primary ws-btn-save',
+    disabled: true,
+  }, makeSaveIcon(), 'Save to Collection');
   const exportBtn = el('button', {
     type: 'button',
-    className: 'ws-btn ws-btn-primary ws-btn-export',
+    className: 'ws-btn ws-btn-export',
     disabled: true,
   }, makeDownloadIcon(), 'Export CSV');
   const clearBtn = el('button', {
@@ -932,7 +947,7 @@ export function createScannerWorkspace(options = {}) {
       'div',
       { className: 'ws-summary-top' },
       el('div', { className: 'ws-metrics' }, countLabel, totalLabel, skippedLabel),
-      el('div', { className: 'ws-action-row' }, exportBtn, clearBtn),
+      el('div', { className: 'ws-action-row' }, saveBtn, exportBtn, clearBtn),
     ),
     el('div', { className: 'ws-defaults' }, investmentInput, notesInput),
   );
@@ -1169,6 +1184,16 @@ export function createScannerWorkspace(options = {}) {
       skippedLabel.textContent = '';
     }
 
+    saveBtn.disabled = saving || importable.length === 0;
+    clearChildren(saveBtn);
+    saveBtn.append(
+      makeSaveIcon(),
+      document.createTextNode(
+        saving
+          ? 'Saving…'
+          : (importable.length ? `Save ${importable.length} to Collection` : 'Save to Collection'),
+      ),
+    );
     exportBtn.disabled = importable.length === 0;
     clearBtn.disabled = items.length === 0;
     renderCameraUiState();
@@ -1665,7 +1690,7 @@ export function createScannerWorkspace(options = {}) {
       pumpLookupQueue();
     }
     if (unsupportedSeen) {
-      showNotice(`${unsupportedSeen} slabs aren't supported on Card Ladder and will be skipped in CSV export.`, 'warn');
+      showNotice(`${unsupportedSeen} slabs aren't supported on Card Ladder and will be skipped when saving to Collection.`, 'warn');
     }
     return addedCount;
   }
@@ -2135,6 +2160,46 @@ export function createScannerWorkspace(options = {}) {
       showNotice(`Exported ${built.imported.length} ${built.imported.length === 1 ? 'slab' : 'slabs'} to CSV.`, 'ok');
     } catch (err) {
       showNotice((err && err.message) || 'Could not export CSV.', 'error');
+    }
+  });
+
+  saveBtn.addEventListener('click', async () => {
+    if (saving || closed) return;
+    const built = buildCurrentCsv();
+    if (!built.imported.length) {
+      showNotice('No Card Ladder-supported slabs to save to Collection.', 'warn');
+      return;
+    }
+    saving = true;
+    showNotice('');
+    renderList();
+    try {
+      if (onSaveToCollection) {
+        const res = await onSaveToCollection({
+          cards: built.imported,
+          csv: built.csv,
+          imported: built.imported,
+          skipped: built.skipped,
+          investment: built.investment,
+          notes: built.notes,
+        });
+        if (res && res.ok === false) {
+          saving = false;
+          if (!closed) {
+            renderList();
+            showNotice(res.error || 'Failed to hand off CSV to Card Ladder Collection.', 'error');
+          }
+          return;
+        }
+      }
+      saving = false;
+      if (!closed) renderList();
+    } catch (err) {
+      saving = false;
+      if (!closed) {
+        renderList();
+        showNotice((err && err.message) || 'Failed to hand off CSV to Card Ladder Collection.', 'error');
+      }
     }
   });
 

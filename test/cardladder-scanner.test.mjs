@@ -38,6 +38,12 @@ import {
   mountSidebarScanner,
   readCardLadderTheme,
 } from '../src/cardladder/sidebar-scanner.js';
+import {
+  automateCardLadderCertCsvUpload,
+  findCertCsvFileInput,
+  findCertCsvOption,
+  isElementVisible,
+} from '../src/cardladder/collection-scanner.js';
 import { CSS as DOM_CSS } from '../src/ui/dom.js';
 
 function makeFakeBridge(scanImpl = async () => ({ detections: [], candidateLabels: [] })) {
@@ -377,6 +383,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       return { ok: false, reason: 'not_found', grader, cert };
     };
 
+    let savedPayload = null;
     let exportedPayload = null;
 
     const ws = createScannerWorkspace({
@@ -384,6 +391,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       bridge,
       getUserMedia: fakeGetUserMedia,
       lookupSlab,
+      onSaveToCollection: async (payload) => { savedPayload = payload; return { ok: true }; },
       onExportCsv: (payload) => { exportedPayload = payload; },
     });
 
@@ -604,14 +612,26 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       bgsRow.querySelector('.ws-row-rm').click();
       assert.equal(ws.getState().items.length, 2);
 
-      // Fill optional Investment & Notes, test Export CSV (primary action; Save to Collection removed)
+      // Fill optional Investment & Notes, test primary Save to Collection (floppy icon) & secondary Export CSV (download icon)
       const inputs = ws.shadowRoot.querySelectorAll('.ws-input');
       inputs[0].value = '1750';
       inputs[1].value = 'Card show';
 
-      assert.equal(ws.shadowRoot.querySelector('.ws-btn-save'), null);
+      const saveBtn = ws.shadowRoot.querySelector('.ws-btn-save');
+      assert.ok(saveBtn && saveBtn.classList.contains('ws-btn-primary'), 'Save to Collection should be primary button');
+      const saveSvg = saveBtn.querySelector('svg');
+      assert.ok(saveSvg && saveSvg.querySelector('path[d*="M15.2 3"]'), 'Save to Collection must include Lucide floppy save icon');
+      saveBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.ok(savedPayload);
+      assert.match(savedPayload.csv, /,123456789,PSA,1750,Card show/);
+      assert.equal(savedPayload.imported.length, 1);
+
       const exportBtn = ws.shadowRoot.querySelector('.ws-btn-export');
-      assert.equal(exportBtn.classList.contains('ws-btn-primary'), true);
+      assert.ok(exportBtn);
+      assert.equal(exportBtn.classList.contains('ws-btn-primary'), false, 'Export CSV should be secondary button');
+      assert.ok(exportBtn.querySelector('svg polyline[points="7 10 12 15 17 10"]'), 'Export CSV must include Lucide download icon');
       exportBtn.click();
       assert.ok(exportedPayload);
       assert.match(exportedPayload.csv, /,123456789,PSA,1750,Card show/);
@@ -1433,7 +1453,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.deepEqual(lookupCalls, ['PSA:11111111', 'PSA:22222222']);
       assert.deepEqual(centeringCalls, [`front:${frontImg}`]);
 
-      assert.equal(ws1.shadowRoot.querySelector('.ws-btn-save'), null);
+      assert.equal(ws1.shadowRoot.querySelector('.ws-btn-save').disabled, false);
       ws1.shadowRoot.querySelector('.ws-btn-export').click();
       assert.equal(exportedCount, 1);
 
@@ -1465,9 +1485,10 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.deepEqual(centeringCalls, [], 'already-centered cached items must not re-analyze');
       assert.deepEqual(ws2.getState().items.map((x) => x.key), ['PSA:22222222', 'PSA:11111111']);
       assert.match(ws2.shadowRoot.querySelector('.ws-total').textContent, /\$5,050/);
-      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-save'), null);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-save').disabled, false);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-save').classList.contains('ws-btn-primary'), true);
       assert.equal(ws2.shadowRoot.querySelector('.ws-btn-export').disabled, false);
-      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-export').classList.contains('ws-btn-primary'), true);
+      assert.equal(ws2.shadowRoot.querySelector('.ws-btn-export').classList.contains('ws-btn-primary'), false);
       assert.equal(
         ws2.shadowRoot.querySelectorAll('.ws-row').find((r) => r.dataset.key === 'PSA:11111111').querySelector('.ws-centering-pill').textContent,
         'Centering: PSA 10 · 50/50 · 50/50',
@@ -1546,7 +1567,7 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
   });
 });
 
-describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent scan cache & Export CSV', () => {
+describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent scan cache & Option B Save to Collection', () => {
   let env;
   beforeEach(() => { env = null; });
   afterEach(() => {
@@ -1555,6 +1576,156 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent 
       env.restore();
     }
   });
+
+  class MockFile {
+    constructor(parts, name, opts = {}) {
+      this._text = parts.map((p) => String(p)).join('');
+      this.name = name;
+      this.type = opts.type || '';
+      this.size = this._text.length;
+    }
+    async text() { return this._text; }
+  }
+
+  class MockDataTransfer {
+    constructor() {
+      const files = [];
+      this.files = files;
+      this.items = { add: (f) => { files.push(f); } };
+    }
+  }
+
+  /**
+   * Mirrors Card Ladder's real `/collection` DOM where BOTH `CollectionEditModal` ("Cert CSV")
+   * and `CollectionUploadModal` (`<input type="file" accept=".csv">`, default regular mode
+   * "Upload your CSV") are permanently mounted in the DOM with `v-show` (`style="display: none;"`).
+   */
+  function mountRealisticCollectionDom(doc, panelView, opts = {}) {
+    const view = doc.createElement('div');
+    view.className = 'collection-view';
+    const addBtn = doc.createElement('button');
+    addBtn.className = 'add-card icon-button';
+    view.appendChild(addBtn);
+
+    // 1. Permanently mounted closed CollectionEditModal (v-show display:none)
+    const editBackdrop = doc.createElement('div');
+    editBackdrop.className = 'modal-backdrop backdrop full';
+    editBackdrop.style.display = 'none';
+    const editModal = doc.createElement('div');
+    editModal.className = 'modal full';
+    editModal.setAttribute('role', 'dialog');
+    editModal.style.display = 'none';
+    const certCsvCard = doc.createElement('div');
+    certCsvCard.className = 'cta-card card';
+    const certH5 = doc.createElement('h5');
+    certH5.textContent = 'Cert CSV';
+    certCsvCard.appendChild(certH5);
+    editModal.appendChild(certCsvCard);
+    editBackdrop.appendChild(editModal);
+
+    // 2. Permanently mounted closed CollectionUploadModal (v-show display:none, starts in regular CSV mode!)
+    const uploadBackdrop = doc.createElement('div');
+    uploadBackdrop.className = 'modal-backdrop backdrop full';
+    uploadBackdrop.style.display = 'none';
+    const uploadModal = doc.createElement('div');
+    uploadModal.className = 'modal full';
+    uploadModal.setAttribute('role', 'dialog');
+    uploadModal.style.display = 'none';
+    const uploadHeader = doc.createElement('header');
+    uploadHeader.className = 'modal-header';
+    const uploadTitle = doc.createElement('h4');
+    uploadTitle.textContent = 'Upload Collection';
+    uploadHeader.appendChild(uploadTitle);
+    const uploadBody = doc.createElement('section');
+    uploadBody.className = 'modal-body';
+    const uploadDesc = doc.createElement('p');
+    uploadDesc.className = 'description';
+    uploadDesc.textContent = 'In order to get your collection uploaded accurately we need you to format your spreadsheet.';
+    const fileUploadWrap = doc.createElement('div');
+    fileUploadWrap.className = 'file-upload';
+    const fileInput = doc.createElement('input');
+    fileInput.setAttribute('type', 'file');
+    fileInput.setAttribute('accept', '.csv');
+    const placeholder = doc.createElement('div');
+    placeholder.className = 'placeholder';
+    placeholder.textContent = 'Upload your CSV';
+    fileUploadWrap.append(fileInput, placeholder);
+    uploadBody.append(uploadDesc, fileUploadWrap);
+    uploadModal.append(uploadHeader, uploadBody);
+    uploadBackdrop.appendChild(uploadModal);
+
+    view.append(editBackdrop, uploadBackdrop);
+    panelView.appendChild(view);
+
+    const state = {
+      addClicks: 0,
+      certCsvClicks: 0,
+      uploadBtnClicks: 0,
+      isCertUpload: false,
+      receivedFileName: null,
+      receivedCsv: null,
+      uploadBtn: null,
+      editBackdrop,
+      uploadBackdrop,
+      fileInput,
+      addBtn,
+      certCsvCard,
+    };
+
+    addBtn.addEventListener('click', () => {
+      state.addClicks++;
+      if (!opts.blockEditModal) {
+        editBackdrop.style.display = '';
+        editModal.style.display = '';
+      }
+    });
+
+    certCsvCard.addEventListener('click', () => {
+      state.certCsvClicks++;
+      editBackdrop.style.display = 'none';
+      editModal.style.display = 'none';
+      state.isCertUpload = true;
+      uploadTitle.textContent = 'Upload Certs';
+      uploadDesc.textContent = 'In order to get your PSA, BGS, SGC or CGC cards uploaded accurately we need you to format your spreadsheet.';
+      placeholder.textContent = 'Upload your Graded Certs';
+      uploadBackdrop.style.display = '';
+      uploadModal.style.display = '';
+    });
+
+    fileInput.addEventListener('change', async () => {
+      const f = fileInput.files && fileInput.files[0];
+      if (!f) return;
+      state.receivedFileName = f.name;
+      state.receivedCsv = await f.text();
+
+      const oldOut = uploadBody.querySelector('.output');
+      if (oldOut) oldOut.remove();
+
+      const outDiv = doc.createElement('div');
+      outDiv.className = 'output';
+      const p = doc.createElement('p');
+      if (!state.isCertUpload) {
+        p.textContent = 'You are missing the following columns: Player, Year, Set, Category, Condition';
+        outDiv.appendChild(p);
+      } else if (opts.validationError) {
+        p.textContent = opts.validationError;
+        outDiv.appendChild(p);
+      } else {
+        const rows = state.receivedCsv.trim().split(/\r?\n/).length - 1;
+        p.textContent = `We successfully read in ${rows} cards for you to upload`;
+        const upBtn = doc.createElement('button');
+        upBtn.className = 'btn primary';
+        upBtn.textContent = ' Upload ';
+        upBtn.addEventListener('click', () => { state.uploadBtnClicks++; });
+        state.uploadBtn = upBtn;
+        fileUploadWrap.style.display = 'none';
+        outDiv.append(p, upBtn);
+      }
+      uploadBody.insertBefore(outDiv, fileUploadWrap);
+    });
+
+    return state;
+  }
 
   it('injects Scan Slabs after Collection nav item, mirrors collapsed state, dismisses mobile drawer, and preserves list across nav switches', async () => {
     env = installMockBrowser({ url: 'https://app.cardladder.com/sales-history' });
@@ -1640,39 +1811,74 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent 
     assert.equal(panelView.style.display, '');
   });
 
-  it('renders Export CSV without Save to Collection and retains cached scans across reload until user presses Clear', async () => {
+  it('ignores hidden v-show modals, stages Cert CSV for review without clicking Upload, and keeps localStorage scans cached until Clear', async () => {
     env = installMockBrowser({ url: 'https://app.cardladder.com/dashboard' });
-    buildCardLadderShell(env.document);
+    const { colLink, panelView } = buildCardLadderShell(env.document);
 
-    let exportedPayload = null;
+    let clState = null;
+    colLink.addEventListener('click', () => {
+      env.location.setUrl('https://app.cardladder.com/collection');
+      clState = mountRealisticCollectionDom(env.document, panelView);
+    });
+
     const ctl = mountSidebarScanner({
+      File: MockFile,
+      DataTransfer: MockDataTransfer,
+      Event: class MockEvent { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+      timeoutMs: 500,
+      pollMs: 5,
       workspaceOptions: {
         bridge: makeFakeBridge(),
         getUserMedia: null,
         lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
-        onExportCsv: (payload) => { exportedPayload = payload; },
       },
     });
 
     env.document.getElementById(SIDEBAR_SCAN_BTN_ID).click();
     const ws = ctl.getWorkspace();
-    assert.equal(ws.shadowRoot.querySelector('.ws-btn-save'), null, 'Save to Collection button must be removed');
+    const saveBtn = ws.shadowRoot.querySelector('.ws-btn-save');
     const exportBtn = ws.shadowRoot.querySelector('.ws-btn-export');
-    assert.ok(exportBtn && exportBtn.classList.contains('ws-btn-primary'), 'Export CSV should be primary action');
+    const clearBtn = ws.shadowRoot.querySelector('.ws-btn-clear');
+    assert.ok(saveBtn && saveBtn.classList.contains('ws-btn-primary'), 'Save to Collection should be primary action');
+    assert.ok(saveBtn.querySelector('svg path[d*="M15.2 3"]'), 'Save to Collection should have floppy icon');
+    assert.ok(exportBtn && !exportBtn.classList.contains('ws-btn-primary'), 'Export CSV should be secondary action');
+    assert.ok(exportBtn.querySelector('svg polyline[points="7 10 12 15 17 10"]'), 'Export CSV should have download icon');
+    assert.ok(clearBtn && clearBtn.querySelector('svg'), 'Clear should keep red button with X icon');
 
     ws.addDetections([
       { grader: 'PSA', cert: '123456789' },
       { grader: 'BGS', cert: '0015432109' },
     ], [], 640, 480);
 
-    exportBtn.click();
-    assert.ok(exportedPayload);
-    assert.match(exportedPayload.csv, /123456789,PSA/);
-    assert.match(exportedPayload.csv, /0015432109,Beckett/);
-    assert.equal(ctl.getPreservedItems().length, 2, 'cached scans stay intact after Export CSV');
+    saveBtn.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(env.location.pathname, '/collection');
+    assert.equal(ctl.getWorkspace(), null, 'workspace closes to reveal staged Card Ladder modal');
+    assert.equal(panelView.style.display, '', '.panel-view restored for /collection');
+    assert.ok(clState, 'Collection DOM mounted');
+    // Must click through real v-show hidden modals (NOT skip straight to hidden input!)
+    assert.equal(clState.addClicks, 1, 'must click visible Add Card button despite hidden v-show modals');
+    assert.equal(clState.certCsvClicks, 1, 'must click visible Cert CSV option to enable Cert mode');
+    assert.equal(clState.isCertUpload, true, 'upload modal must be in Cert CSV mode');
+    assert.equal(isElementVisible(clState.uploadBackdrop), true, 'upload modal must stay open for user review');
+    assert.equal(clState.receivedFileName, 'scanned-slabs.csv');
+    assert.match(clState.receivedCsv, /123456789,PSA/);
+    assert.match(clState.receivedCsv, /0015432109,Beckett/);
+    assert.equal(clState.uploadBtnClicks, 0, 'Option B review-first must NEVER auto-click Upload');
+    assert.ok(clState.uploadBtn && isElementVisible(clState.uploadBtn), 'Upload button must be visible and ready for user confirmation');
+
+    // CRITICAL: Save to Collection must NEVER clear preservedItems or localStorage cache!
+    assert.equal(ctl.getPreservedItems().length, 2, 'Save to Collection must preserve scanned items');
+    assert.equal(env.document.querySelector(`#${SIDEBAR_SCAN_BTN_ID} .psa-cf-cl-nav-count`).textContent, '2');
+    assert.deepEqual(
+      JSON.parse(env.window.localStorage.getItem(SCANNER_ITEMS_KEY)).map((x) => x.key),
+      ['BGS:0015432109', 'PSA:123456789'],
+      'localStorage cached scans must remain intact after Save to Collection',
+    );
     ctl.teardown();
 
-    // Fresh sidebar mount (simulating full page reload) restores cached items + nav badge count until user clicks Clear
+    // Fresh sidebar mount (simulating reload) still has cached scans until user explicitly presses Clear
     const ctl2 = mountSidebarScanner({
       workspaceOptions: {
         bridge: makeFakeBridge(),
@@ -1681,14 +1887,55 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent 
       },
     });
     assert.equal(ctl2.getPreservedItems().length, 2);
-    assert.equal(env.document.querySelector(`#${SIDEBAR_SCAN_BTN_ID} .psa-cf-cl-nav-count`).textContent, '2');
     env.document.getElementById(SIDEBAR_SCAN_BTN_ID).click();
-    const wsReopened = ctl2.getWorkspace();
-    assert.equal(wsReopened.getState().items.length, 2);
-    wsReopened.shadowRoot.querySelector('.ws-btn-clear').click();
+    ctl2.getWorkspace().shadowRoot.querySelector('.ws-btn-clear').click();
     assert.equal(ctl2.getPreservedItems().length, 0);
     assert.equal(env.window.localStorage.getItem(SCANNER_ITEMS_KEY), null);
     ctl2.teardown();
+  });
+
+  it('rejects regular non-Cert CSV upload modal and returns { ok: false, error } cleanly on Card Ladder validation error or missing Cert CSV option', async () => {
+    env = installMockBrowser({ url: 'https://app.cardladder.com/collection' });
+    const { panelView } = buildCardLadderShell(env.document);
+
+    // 1. Pre-mounted hidden v-show modals must NOT match visibility finders
+    const clState = mountRealisticCollectionDom(env.document, panelView, {
+      validationError: 'You are missing the following columns: Cert #, Grader',
+    });
+    assert.equal(findCertCsvOption(env.document), null, 'hidden v-show Cert CSV card must be ignored');
+    assert.equal(findCertCsvFileInput(env.document), null, 'hidden v-show file input must be ignored');
+
+    // Even if upload modal is opened in REGULAR Collection CSV mode ("Upload your CSV"), findCertCsvFileInput must reject it!
+    clState.uploadBackdrop.style.display = '';
+    clState.uploadBackdrop.querySelector('.modal').style.display = '';
+    assert.equal(findCertCsvFileInput(env.document), null, 'regular Upload Collection modal must never be mistaken for Cert CSV mode');
+    clState.uploadBackdrop.style.display = 'none';
+    clState.uploadBackdrop.querySelector('.modal').style.display = 'none';
+
+    // 2. Card Ladder validation error in .output returns { ok: false, error } cleanly
+    const valRes = await automateCardLadderCertCsvUpload('Date Purchased,Cert #,Grader,Investment,Notes\r\n,123456789,PSA,,', {
+      document: env.document,
+      File: MockFile,
+      DataTransfer: MockDataTransfer,
+      Event: class MockEvent { constructor(type, init) { this.type = type; Object.assign(this, init); } },
+      timeoutMs: 120,
+      pollMs: 10,
+    });
+    assert.equal(valRes.ok, false);
+    assert.match(valRes.error, /missing the following columns/i);
+
+    // 3. Missing visible Cert CSV modal times out with { ok: false, error } cleanly
+    panelView.replaceChildren();
+    mountRealisticCollectionDom(env.document, panelView, { blockEditModal: true });
+    const missRes = await automateCardLadderCertCsvUpload('Date Purchased,Cert #,Grader,Investment,Notes\r\n,123456789,PSA,,', {
+      document: env.document,
+      File: MockFile,
+      DataTransfer: MockDataTransfer,
+      timeoutMs: 80,
+      pollMs: 10,
+    });
+    assert.equal(missRes.ok, false);
+    assert.match(missRes.error, /Cert CSV/i);
   });
 });
 
