@@ -453,6 +453,12 @@ describe('scanner/overlay: centered Shadow DOM workspace, stop/resume camera, li
       assert.equal(stopBtns.length, 1, 'should render only a single Stop Camera button');
       assert.equal(ws.shadowRoot.querySelector('.ws-controls'), null, 'Photo/Video/Done controls bar should be removed');
       assert.equal(ws.shadowRoot.querySelectorAll('input[type="file"]').length, 0, 'no file inputs should be rendered');
+      assert.equal(ws.shadowRoot.querySelector('.ws-btn-close'), null, 'workspace header must not render .ws-btn-close');
+      assert.equal(
+        ws.shadowRoot.querySelectorAll('.ws-header-actions button').some((b) => b.textContent.includes('Close')),
+        false,
+        'workspace header must not render a Close button',
+      );
       assert.equal(scannerCard.hidden, false);
       assert.equal(stopBtn.hidden, false);
       assert.equal(resumeBtn.hidden, true);
@@ -1470,10 +1476,14 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent 
     assert.equal(theme.mode, 'dark');
     assert.equal(theme.bg, '#13151B');
 
+    let navTracksStopped = 0;
     const ctl = mountSidebarScanner({
       workspaceOptions: {
         bridge: makeFakeBridge(),
-        getUserMedia: null,
+        getUserMedia: async () => ({
+          getTracks: () => [{ stop: () => { navTracksStopped++; } }],
+          getVideoTracks: () => [],
+        }),
         lookupSlab: async (grader, cert) => ({ ok: false, reason: 'offline', grader, cert }),
       },
     });
@@ -1493,23 +1503,28 @@ describe('cardladder/sidebar-scanner: nav injection, drawer dismiss, persistent 
     ctl.sync();
     assert.equal(navBtn.classList.contains('collapsed'), false);
 
-    // Click Scan Slabs -> dismisses mobile drawer, hides .panel-view, mounts workspace
+    // Click Scan Slabs -> dismisses mobile drawer, hides .panel-view, mounts workspace without header Close button
     navBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
     assert.equal(maskClicked, 1, 'mobile drawer mask should be clicked to dismiss drawer');
     assert.equal(panelView.style.display, 'none');
     assert.equal(navBtn.classList.contains('psa-cf-cl-nav-active'), true);
 
     const ws = ctl.getWorkspace();
     assert.ok(ws);
+    assert.equal(ws.shadowRoot.querySelector('.ws-btn-close'), null);
     ws.addDetections([{ grader: 'PSA', cert: '123456789' }], [], 640, 480);
     assert.equal(ctl.getPreservedItems().length, 1);
 
-    // Clicking another sidebar nav link closes workspace, restores .panel-view, and preserves items
+    // Clicking another sidebar nav link closes workspace, stops camera, restores .panel-view, and keeps cached scans intact
     salesLink.click();
     assert.equal(ctl.getWorkspace(), null);
+    assert.equal(navTracksStopped, 1, 'navigating away via sidebar must stop active camera');
     assert.equal(panelView.style.display, '');
     assert.equal(navBtn.classList.contains('psa-cf-cl-nav-active'), false);
     assert.equal(ctl.getPreservedItems().length, 1);
+    assert.ok(env.window.localStorage.getItem(SCANNER_ITEMS_KEY), 'navigating away via sidebar must preserve cached scans');
 
     // Re-opening Scan Slabs restores the preserved card list cleanly
     navBtn.click();

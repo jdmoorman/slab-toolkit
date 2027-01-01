@@ -13850,12 +13850,6 @@ ${preamble}
       "aria-label": "Scanner settings",
       title: "Settings"
     }, makeSettingsIcon());
-    const closeWorkspaceBtn = el("button", {
-      type: "button",
-      className: "ws-btn ws-btn-ghost",
-      "aria-label": "Close Scan Slabs workspace",
-      title: "Close workspace"
-    }, makeCloseIcon(16), "Close");
     const header = el(
       "div",
       { className: "ws-header" },
@@ -13866,7 +13860,7 @@ ${preamble}
         el("h1", { className: "ws-title" }, "Scan Slabs"),
         statusPill
       ),
-      el("div", { className: "ws-header-actions" }, torchBtn, stopCameraBtn, resumeCameraBtn, settingsBtn, closeWorkspaceBtn)
+      el("div", { className: "ws-header-actions" }, torchBtn, stopCameraBtn, resumeCameraBtn, settingsBtn)
     );
     const gradeToggleBtns = /* @__PURE__ */ new Map();
     const gradeBtnList = [];
@@ -15191,7 +15185,6 @@ ${preamble}
     });
     stopCameraBtn.addEventListener("click", () => stopCamera());
     resumeCameraBtn.addEventListener("click", () => startCamera());
-    closeWorkspaceBtn.addEventListener("click", () => close());
     clearBtn.addEventListener("click", () => {
       closeActiveLightbox();
       centeringQueue.length = 0;
